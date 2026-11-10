@@ -46,7 +46,7 @@ class AliyunFcDeployer extends AbstractDeployer
     {
         return [
             ['key' => 'region', 'label' => '地域', 'type' => 'string', 'required' => true],
-            ['key' => 'service_version', 'label' => '服务版本', 'type' => 'select', 'required' => false, 'default' => '3.0', 'options' => [
+            ['key' => 'service_version', 'label' => '服务版本', 'tip' => '当前部署插件支持 FC 3.0。选择 2.0 会在部署时失败。', 'type' => 'select', 'required' => false, 'default' => '3.0', 'options' => [
                 ['label' => '2.0', 'value' => '2.0'],
                 ['label' => '3.0', 'value' => '3.0'],
             ]],

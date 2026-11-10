@@ -70,7 +70,7 @@ class AliyunWafDeployer extends AbstractDeployer
             ['key' => 'resource_product', 'label' => '云产品类型', 'type' => 'string', 'required' => false, 'visible_when' => ['key' => 'service_type', 'equals' => 'cloudresource'], 'required_when' => ['key' => 'service_type', 'equals' => 'cloudresource']],
             ['key' => 'resource_id', 'label' => '云产品资源 ID', 'type' => 'string', 'required' => false, 'visible_when' => ['key' => 'service_type', 'equals' => 'cloudresource'], 'required_when' => ['key' => 'service_type', 'equals' => 'cloudresource']],
             ['key' => 'resource_port', 'label' => '云产品资源端口', 'type' => 'number', 'required' => false, 'visible_when' => ['key' => 'service_type', 'equals' => 'cloudresource'], 'required_when' => ['key' => 'service_type', 'equals' => 'cloudresource']],
-            ['key' => 'domain', 'label' => '扩展域名', 'type' => 'string', 'required' => false],
+            ['key' => 'domain', 'label' => '扩展域名', 'tip' => '填写扩展证书对应的具体域名，如 app.example.com。留空会更新默认证书。', 'type' => 'string', 'required' => false],
         ];
     }
 

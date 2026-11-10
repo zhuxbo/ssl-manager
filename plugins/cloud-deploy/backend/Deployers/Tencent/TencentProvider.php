@@ -22,7 +22,7 @@ class TencentProvider implements ProviderInterface
             ['key' => 'secret_id', 'label' => 'SecretId', 'required' => true],
             ['key' => 'secret_key', 'label' => 'SecretKey', 'required' => true, 'secret' => true],
             ['key' => 'project_id', 'label' => '项目 ID（选填）', 'type' => 'number', 'required' => false],
-            ['key' => 'api_token', 'label' => 'EdgeOne Makers API Token（选填）', 'required' => false, 'secret' => true],
+            ['key' => 'api_token', 'label' => 'EdgeOne Makers API Token', 'tip' => '使用 EdgeOne Makers 时必须填写项目可用的 API Token；其他腾讯云产品可留空。', 'required' => false, 'secret' => true],
         ];
     }
 }

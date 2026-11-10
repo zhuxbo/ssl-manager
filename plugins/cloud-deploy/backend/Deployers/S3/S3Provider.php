@@ -28,7 +28,7 @@ class S3Provider implements ProviderInterface
         return [
             ['key' => 'access_key_id', 'label' => 'AccessKey ID', 'required' => true],
             ['key' => 'secret_access_key', 'label' => 'SecretAccessKey', 'required' => true, 'secret' => true],
-            ['key' => 'region', 'label' => '地域（如 us-east-1；MinIO/R2 任填）', 'required' => true],
+            ['key' => 'region', 'label' => '地域', 'tip' => '填写服务要求的签名地域代码。AWS S3 使用桶所在地域，如 us-east-1；其他 S3 兼容服务按其接入配置填写。', 'required' => true],
             ['key' => 'endpoint', 'label' => '自定义 Endpoint（选填，S3 兼容服务必填）', 'required' => false, 'destination' => true],
             ['key' => 'allow_insecure_connections', 'label' => '允许不安全连接（跳过 TLS 校验）', 'required' => false],
         ];

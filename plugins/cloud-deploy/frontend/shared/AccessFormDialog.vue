@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import SchemaFieldLabel from "./SchemaFieldLabel.vue";
+import { formHelp } from "./schemaLabel";
 import {
   configForVisibleSchema,
   isSchemaFieldRequired,
@@ -208,9 +209,15 @@ async function submit() {
   >
     <el-form label-width="120px">
       <el-form-item label="凭证名">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.name }" />
+        </template>
         <el-input v-model="form.name" />
       </el-form-item>
       <el-form-item label="云平台">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.provider }" />
+        </template>
         <el-select
           v-model="form.provider"
           style="width: 100%"

@@ -61,7 +61,7 @@ class TencentGa2Deployer extends AbstractDeployer
         return [
             ['key' => 'accelerator_id', 'label' => '全球加速实例 ID', 'type' => 'string', 'required' => true],
             ['key' => 'listener_id', 'label' => '监听器 ID', 'type' => 'string', 'required' => true],
-            ['key' => 'endpoint', 'label' => '接口端点（选填，国际站填 ga2.intl.tencentcloudapi.com）', 'type' => 'string', 'required' => false, 'destination' => true],
+            ['key' => 'endpoint', 'label' => '接口端点（选填，国际站填 ga2.intl.tencentcloudapi.com）', 'tip' => '国内站可留空，国际站填 ga2.intl.tencentcloudapi.com。只填主机名，不加协议或路径。', 'type' => 'string', 'required' => false, 'destination' => true],
         ];
     }
 

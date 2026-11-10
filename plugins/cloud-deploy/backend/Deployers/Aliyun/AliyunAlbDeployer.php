@@ -59,7 +59,7 @@ class AliyunAlbDeployer extends AbstractDeployer implements ReceivesRemoteCertif
             ]],
             ['key' => 'load_balancer_id', 'label' => '负载均衡实例 ID', 'type' => 'string', 'required' => false, 'visible_when' => ['key' => 'deploy_target', 'equals' => 'loadbalancer'], 'required_when' => ['key' => 'deploy_target', 'equals' => 'loadbalancer']],
             ['key' => 'listener_id', 'label' => '监听 ID', 'type' => 'string', 'required' => false, 'visible_when' => ['key' => 'deploy_target', 'equals' => 'listener'], 'required_when' => ['key' => 'deploy_target', 'equals' => 'listener']],
-            ['key' => 'domain', 'label' => 'SNI 域名', 'type' => 'string', 'required' => false, 'visible_when' => ['any' => [['key' => 'deploy_target', 'equals' => 'loadbalancer'], ['key' => 'deploy_target', 'equals' => 'listener']]]],
+            ['key' => 'domain', 'label' => 'SNI 域名', 'tip' => '留空更新监听器的默认证书。要更新扩展证书时填写对应的域名，如 api.example.com。', 'type' => 'string', 'required' => false, 'visible_when' => ['any' => [['key' => 'deploy_target', 'equals' => 'loadbalancer'], ['key' => 'deploy_target', 'equals' => 'listener']]]],
         ];
     }
 

@@ -47,7 +47,7 @@ class RatpanelSiteDeployer extends AbstractDeployer
             ['key' => 'site_names', 'label' => '站点名（多个用分号/换行分隔）', 'type' => 'string', 'required' => false,
                 'visible_when' => ['key' => 'deploy_target', 'equals' => 'website'],
                 'required_when' => ['key' => 'deploy_target', 'equals' => 'website']],
-            ['key' => 'certificate_id', 'label' => '证书 ID', 'type' => 'number', 'required' => false,
+            ['key' => 'certificate_id', 'label' => '证书 ID', 'tip' => '填写面板中已有证书的正整数 ID。', 'type' => 'number', 'required' => false,
                 'visible_when' => ['key' => 'deploy_target', 'equals' => 'certificate'],
                 'required_when' => ['key' => 'deploy_target', 'equals' => 'certificate']],
         ];

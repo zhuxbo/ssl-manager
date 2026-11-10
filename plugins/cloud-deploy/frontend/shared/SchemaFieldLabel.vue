@@ -79,8 +79,17 @@ onBeforeUnmount(() => {
         >{{ label }}</span
       >
     </el-tooltip>
-    <el-tooltip v-if="help" :content="help" placement="top">
+    <el-tooltip
+      v-if="help"
+      placement="top"
+      :trigger="['hover', 'focus']"
+      :popper-style="{ maxWidth: 'min(360px, 85vw)', whiteSpace: 'pre-line' }"
+    >
+      <template #content>{{ help }}</template>
       <el-icon
+        tabindex="0"
+        role="img"
+        :aria-label="label + '填写说明'"
         style="flex: 0 0 auto; color: var(--el-color-info); cursor: help"
       >
         <InfoFilled />

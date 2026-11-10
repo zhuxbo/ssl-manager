@@ -56,7 +56,7 @@ class AliyunEsaSaasDeployer extends AbstractDeployer implements ReceivesRemoteCe
     public function configSchema(): array
     {
         return [
-            ['key' => 'site_id', 'label' => 'ESA 站点 ID', 'type' => 'string', 'required' => true],
+            ['key' => 'site_id', 'label' => 'ESA 站点 ID', 'tip' => '从 ESA 站点详情复制纯数字站点 ID。', 'type' => 'string', 'required' => true],
             ['key' => 'domain', 'label' => 'SaaS 域名', 'type' => 'string', 'required' => false, 'visible_when' => ['key' => 'domain_match_pattern', 'not_equals' => 'certsan'], 'required_when' => ['key' => 'domain_match_pattern', 'not_equals' => 'certsan']],
             ['key' => 'region', 'label' => '地域', 'type' => 'string', 'required' => false],
             ['key' => 'domain_match_pattern', 'label' => '域名匹配模式', 'type' => 'select', 'required' => false, 'default' => 'exact', 'options' => [

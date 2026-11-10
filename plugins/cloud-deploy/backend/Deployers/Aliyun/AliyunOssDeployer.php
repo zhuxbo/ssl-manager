@@ -48,9 +48,9 @@ class AliyunOssDeployer extends AbstractDeployer
     public function configSchema(): array
     {
         return [
-            ['key' => 'bucket', 'label' => '存储桶名', 'type' => 'string', 'required' => true],
-            ['key' => 'domain', 'label' => '自定义域名', 'type' => 'string', 'required' => true],
-            ['key' => 'region', 'label' => '地域', 'type' => 'string', 'required' => true],
+            ['key' => 'bucket', 'label' => '存储桶名', 'tip' => '复制 OSS 控制台的 Bucket 名称，如 my-bucket。不要附带 oss://、接入域名或目录。', 'type' => 'string', 'required' => true],
+            ['key' => 'domain', 'label' => '自定义域名', 'tip' => '填绑定到该桶的具体自定义域名，如 oss.example.com。省略 https://、端口和路径，此处不支持 *.example.com。', 'type' => 'string', 'required' => true],
+            ['key' => 'region', 'label' => '地域', 'tip' => '填存储桶所在地域的代码。华东 2（上海）填 cn-shanghai，省略 oss- 前缀和 .aliyuncs.com 后缀。', 'type' => 'string', 'required' => true],
         ];
     }
 

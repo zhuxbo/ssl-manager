@@ -283,6 +283,24 @@ test('catalog() 的 providers/products 与实际注册集完全一致（数量 +
     }
 });
 
+test('目录中每个凭证和产品字段都提供填写说明，产品专属格式优先', function () {
+    $providers = collect(app(Registry::class)->catalog()['providers'])->keyBy('key');
+    foreach ($providers as $provider) {
+        $schemas = array_column($provider['products'], 'configSchema', 'product');
+        $schemas['credentials'] = $provider['credentialSchema'];
+        foreach ($schemas as $name => $fields) {
+            foreach ($fields as $field) {
+                expect(trim($field['tip'] ?? ''))->not->toBe('', "{$provider['key']}.$name.{$field['key']}");
+            }
+        }
+    }
+
+    $oss = collect($providers['aliyun']['products'])->firstWhere('product', 'oss');
+    $fields = array_column($oss['configSchema'], 'tip', 'key');
+    expect($fields['region'])->toContain('cn-shanghai')
+        ->and($fields['domain'])->toContain('oss.example.com');
+});
+
 test('全量配置及凭证 schema 的控件、选项、默认值和条件引用必须自洽', function () {
     $errors = [];
     $check = function (string $name, array $schema) use (&$errors) {

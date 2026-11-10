@@ -54,7 +54,7 @@ class AliyunClbDeployer extends AbstractDeployer
             ]],
             ['key' => 'load_balancer_id', 'label' => '负载均衡实例 ID', 'type' => 'string', 'required' => true],
             ['key' => 'listener_port', 'label' => '监听端口', 'type' => 'number', 'required' => false, 'visible_when' => ['key' => 'deploy_target', 'equals' => 'listener'], 'required_when' => ['key' => 'deploy_target', 'equals' => 'listener']],
-            ['key' => 'domain', 'label' => 'SNI 域名', 'type' => 'string', 'required' => false, 'visible_when' => ['any' => [['key' => 'deploy_target', 'equals' => 'loadbalancer'], ['key' => 'deploy_target', 'equals' => 'listener']]]],
+            ['key' => 'domain', 'label' => 'SNI 域名', 'tip' => '留空更新监听器的默认证书。要更新扩展证书时填写对应的域名，如 api.example.com。', 'type' => 'string', 'required' => false, 'visible_when' => ['any' => [['key' => 'deploy_target', 'equals' => 'loadbalancer'], ['key' => 'deploy_target', 'equals' => 'listener']]]],
             ['key' => 'region', 'label' => '地域', 'type' => 'string', 'required' => true],
         ];
     }
