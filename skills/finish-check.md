@@ -520,7 +520,7 @@ git status --short | grep "^??"
 
 从 `skills/review-checklist.md` 的“Reviewer Subagent 任务模板”填入目标、可复跑 diff、相关文件、当前 gate 证据和已知问题。只审查本次 diff、直接调用链和受影响的对称实现；无 plan 就填“无”，不为审核创建或搜索历史计划。
 
-完整检查报告写入 `.superpowers/reviews/<本次运行>/round-<N>.md`，记录当前 generation/fingerprint、核验的 gate 和具体发现。Reviewer 可以与耗时门禁并行阅读代码；签字前通过执行器核验当前证据。已有门禁覆盖的测试不再运行；缺少失败/绕过证据且涉及该风险时才补对应场景，不凑测试或抽查数量。
+完整检查报告写入 `.plans/reviews/<本次运行>/round-<N>.md`，记录当前 generation/fingerprint、核验的 gate 和具体发现。Reviewer 可以与耗时门禁并行阅读代码；签字前通过执行器核验当前证据。已有门禁覆盖的测试不再运行；缺少失败/绕过证据且涉及该风险时才补对应场景，不凑测试或抽查数量。
 
 用户单独要求独立代码审核而未要求完整检查时，可直接使用该模板并说明验证范围；不因此强制重跑所有 gate。没有完整门禁证据时报告代码审核结论，不生成用于发布的 `REVIEW_PASS:` 签字。
 

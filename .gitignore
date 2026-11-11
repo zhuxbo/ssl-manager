@@ -61,7 +61,8 @@ deploy/release-server/
 # 版本文件（构建时生成）
 version.json
 
-# Superpowers specs/plans（本地开发文档，不入版本库）
+# 过程文档（软链接到 agent-plans 文档库）与工具运行数据，均不入版本库
+.plans
 .superpowers/
 
 # Claude Code 本地目录：worktree / 个人配置不入库，仅放行共享的 commands/
