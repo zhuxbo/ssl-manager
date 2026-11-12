@@ -83,8 +83,10 @@ class ApiExceptions
                 [$module, $action] = $this->routeContext($request);
             }
 
+            // 按字节上限截断但不切开 UTF-8 多字节字符：CLI argv 可能含中文，半个字符会让
+            // MySQL 以 1366 拒写整条错误日志。
             if (strlen($url) > 2000) {
-                $url = substr($url, 0, 1997).'...';
+                $url = mb_strcut($url, 0, 1997, 'UTF-8').'...';
             }
 
             // 截断过长的错误信息，防止数据库字段溢出
