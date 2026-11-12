@@ -1140,6 +1140,83 @@ class MutationShardsTest(unittest.TestCase):
             self.assertEqual(1, result)
             self.assertFalse((Path(temp_dir) / "fund.json").exists())
 
+    def test_timeout_floor_marker_is_required_for_formal_results(self) -> None:
+        module = load_module()
+        base = (
+            "10 Mutations for 1 Files created\n"
+            "Mutations: 10 tested\n"
+            "Score: 100.00%\n"
+            "Duration: 1.00s\n"
+        )
+        result = module.parse_mutation_output(base)
+        applied = (
+            "\nMUTATION_TIMEOUT_FLOOR floor=90 baseline=13.21 timeout=108 applied=1\n"
+        )
+
+        module.validate_timeout_floor(base + applied, result)
+        for broken, message in (
+            ("", "缺少唯一"),
+            (applied + applied, "缺少唯一"),
+            (applied.replace("applied=1", "applied=0"), "未被 Pest 采用"),
+            (applied.replace("floor=90", "floor=30"), "不是固定 90 秒"),
+            (applied.replace("timeout=108", "timeout=20"), "低于固定下限"),
+        ):
+            with self.subTest(broken=broken):
+                with self.assertRaisesRegex(ValueError, message):
+                    module.validate_timeout_floor(base + broken, result)
+
+        # 标记只在最后一次 Pest 尝试后有效；前一次尝试的标记不能冒充。
+        with self.assertRaisesRegex(ValueError, "缺少唯一"):
+            module.validate_timeout_floor(applied + base, result)
+
+        uncovered = (
+            "2 Mutations for 1 Files created\n"
+            "UNCOVERED app/Models/Fund.php > Line 10: RemoveArrayItem - ID: aaaaaaaaaaaaaaaa\n"
+            "UNCOVERED app/Models/Fund.php > Line 11: RemoveArrayItem - ID: bbbbbbbbbbbbbbbb\n"
+            "Mutations: 2 uncovered\n"
+            "Score: 0.00%\n"
+            "Duration: 0.10s\n"
+        )
+        module.validate_timeout_floor(
+            uncovered + applied.replace("applied=1", "applied=0"),
+            module.parse_mutation_output(uncovered),
+        )
+
+    def test_run_rejects_formal_output_without_timeout_floor_marker(self) -> None:
+        module = load_module()
+        inputs = {
+            "common": "a",
+            "dependencies": "b",
+            "tests": {"backend/tests/Unit/FundTest.php": "c"},
+        }
+        output = (
+            "10 Mutations for 1 Files created\n"
+            "Mutations: 10 tested\n"
+            "Score: 100.00%\n"
+            "Duration: 1.00s\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"MUTATE_TARGET_CLASSES": "App\\Models\\Fund"},
+                    clear=False,
+                ),
+                mock.patch.object(module, "build_inputs", return_value=inputs),
+                mock.patch.object(
+                    module,
+                    "run_shard",
+                    return_value=(0, output, 1.1),
+                ),
+                mock.patch.object(module, "load_min_msi", return_value=0.0),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                result = module.command_run(SimpleNamespace(cache_dir=temp_dir))
+
+            self.assertEqual(1, result)
+            self.assertIn("超时下限", stderr.getvalue())
+            self.assertFalse((Path(temp_dir) / "fund.json").exists())
+
     def test_safe_new_test_hit_promotes_test_manifest(self) -> None:
         module = load_module()
         old_inputs = {

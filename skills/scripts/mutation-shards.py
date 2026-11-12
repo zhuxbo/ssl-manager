@@ -50,6 +50,11 @@ PROFILE_RE = re.compile(
     r"([0-9][0-9,]*(?:\.[0-9]+)?)s\s*$",
     re.IGNORECASE,
 )
+TIMEOUT_FLOOR_RE = re.compile(
+    r"(?m)^MUTATION_TIMEOUT_FLOOR floor=(\d+) baseline=([0-9]+(?:\.[0-9]+)?) "
+    r"timeout=(\d+) applied=([01])\s*$"
+)
+FORMAL_TIMEOUT_FLOOR_SECONDS = 90
 SKIP_DIR_NAMES = {
     ".git",
     "node_modules",
@@ -182,6 +187,34 @@ def parse_mutation_output(output: str) -> Dict[str, object]:
         "survivors": survivors,
         "slow_mutations": slow_mutations,
     }
+
+
+def validate_timeout_floor(output: str, result: Mapping[str, object]) -> None:
+    """正式分片必须证明 mutant 超时确实采用了固定下限。
+
+    下限由 backend/scripts/mutation-timeout-floor.php 注入外层 Pest；若 Pest 升级后
+    不再读取该绑定，超时会退回极短的并行基线时长，因此缺少 applied=1 标记即拒绝。
+    """
+    plain = strip_ansi(output)
+    generated_matches = list(re.finditer(
+        r"(?m)^\s*(\d+)\s+Mutations for\s+(\d+)\s+Files created\s*$",
+        plain,
+    ))
+    attempt = plain[generated_matches[-1].start():] if generated_matches else plain
+    matches = TIMEOUT_FLOOR_RE.findall(attempt)
+    if len(matches) != 1:
+        raise ValueError("mutation 输出缺少唯一的超时下限标记")
+    floor, _baseline, timeout, applied = matches[0]
+    started = sum(int(result.get(key, 0)) for key in ("tested", "untested", "timeout"))
+    if int(floor) != FORMAL_TIMEOUT_FLOOR_SECONDS:
+        raise ValueError("mutation 超时下限不是固定 90 秒")
+    minimum_timeout = int(
+        FORMAL_TIMEOUT_FLOOR_SECONDS + max(5, FORMAL_TIMEOUT_FLOOR_SECONDS * 0.2)
+    )
+    if int(timeout) < minimum_timeout:
+        raise ValueError("mutation 超时预算低于固定下限")
+    if started and applied != "1":
+        raise ValueError("mutation 超时下限未被 Pest 采用")
 
 
 def aggregate_results(
@@ -887,6 +920,7 @@ def command_run(args: argparse.Namespace) -> int:
                     return return_code or 1
                 try:
                     result = parse_mutation_output(output)
+                    validate_timeout_floor(output, result)
                 except ValueError as exc:
                     print(
                         f"mutation 分片 {shard_id} 证据无效：{exc}",
