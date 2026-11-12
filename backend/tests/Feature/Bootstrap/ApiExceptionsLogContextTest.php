@@ -64,3 +64,19 @@ test('CLI 超长中文参数按字节截断时不切开 UTF-8 字符，错误日
         ->and($log->url)->toStartWith('artisan x 中')
         ->and($log->url)->toEndWith('中...');
 });
+
+test('超长中文异常消息按字节截断时不切开 UTF-8 字符，错误日志仍能写入', function () {
+    $_SERVER['argv'] = ['artisan', 'schedule:purge'];
+    // "x " 占 2 字节，每个汉字 3 字节：第 997 字节落在汉字中间。
+    $message = 'x '.str_repeat('中', 400);
+    expect(mb_check_encoding(substr($message, 0, 997), 'UTF-8'))->toBeFalse();
+
+    (new ApiExceptions)->logException(new RuntimeException($message));
+    LogBuffer::flush();
+
+    $log = ErrorLog::query()->where('message', 'like', 'x 中%')->first();
+    expect($log)->not->toBeNull()
+        ->and(mb_check_encoding($log->message, 'UTF-8'))->toBeTrue()
+        ->and(strlen($log->message))->toBeLessThanOrEqual(1000)
+        ->and($log->message)->toEndWith('中...');
+});
