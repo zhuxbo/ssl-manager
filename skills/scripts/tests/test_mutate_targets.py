@@ -13,6 +13,14 @@ ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "backend" / "scripts" / "test-mutate.sh"
 
 
+# 包装脚本读取 Docker CPU 数、确认一次性 MySQL 仍在运行且无 OOM kill。
+FAKE_DOCKER_RESOURCE_PROBES = (
+    'if [ "$1" = "info" ]; then echo 10; exit 0; fi\n'
+    'if [ "$1" = "inspect" ] && [ "$2" = "-f" ]; then echo true; exit 0; fi\n'
+    'if [ "$1" = "exec" ] && [ "$3" = "awk" ]; then echo 0; exit 0; fi\n'
+)
+
+
 class MutateTargetsTest(unittest.TestCase):
     def run_dry(
         self,
@@ -107,11 +115,49 @@ class MutateTargetsTest(unittest.TestCase):
         self.assertEqual(script.count('--class="$MUTATE_CLASS_FILTER"'), 1)
         self.assertEqual(script.count('--path="$MUTATE_PATH_FILTER"'), 1)
         self.assertNotIn("MUTATE_CLASS_ARGS", script)
-        self.assertIn('PHP_INI_SCAN_DIR="$MUTATE_SCAN_DIR"', script)
         self.assertNotIn(
             'PCOV_INI="${PHP_INI_DIR:-/usr/local/etc/php}/conf.d/',
             script,
         )
+
+    def test_pcov_is_scoped_to_coverage_baseline_not_mutant_children(self) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+
+        # 写进 PHP_INI_SCAN_DIR 会被每个 mutant 子进程继承并拖慢全部测试。
+        self.assertNotIn("PHP_INI_SCAN_DIR=", script)
+        self.assertIn("-d pcov.enabled=1", script)
+        self.assertIn('PEST_LAUNCHER=(env "PHP_BINARY=$COVERAGE_PHP" "$COVERAGE_PHP")', script)
+        self.assertIn('"${PEST_LAUNCHER[@]}" ./vendor/bin/pest --mutate', script)
+
+    def test_timeout_floor_is_injected_without_sleep_or_processes_passthrough(self) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+        prepend = ROOT / "backend" / "scripts" / "mutation-timeout-floor.php"
+
+        self.assertTrue(prepend.is_file())
+        self.assertIn("MUTATE_TIMEOUT_FLOOR_SECONDS=90", script)
+        self.assertIn('-d "auto_prepend_file=$TIMEOUT_FLOOR_PREPEND"', script)
+        # --processes 会被 Pest 原样转给串行 mutant 子进程，导致其失败并被误计为击杀。
+        self.assertNotRegex(script, r"--processes=\$")
+        self.assertIn('export OMP_NUM_THREADS="$MUTATE_PROCESSES"', script)
+        floor = prepend.read_text(encoding="utf-8")
+        self.assertIn("TelemetryRepository", floor)
+        self.assertIn("max($this->measured, $this->floor)", floor)
+        self.assertIn("MUTATION_TIMEOUT_FLOOR floor=%d", floor)
+
+    def test_oom_kill_during_mutation_invalidates_the_run(self) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+        wrapper = (
+            ROOT / "skills" / "scripts" / "run-isolated-mutation.sh"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("/sys/fs/cgroup/memory.events", script)
+        before = script.index('OOM_KILLS_BEFORE="$(read_oom_kills)"')
+        pest = script.index('"${PEST_LAUNCHER[@]}" ./vendor/bin/pest --mutate')
+        after = script.index('OOM_KILLS_AFTER="$(read_oom_kills)"')
+        self.assertLess(before, pest)
+        self.assertLess(pest, after)
+        self.assertIn("{{.State.Running}}", wrapper)
+        self.assertIn("/sys/fs/cgroup/memory.events", wrapper)
 
     def test_pcov_probe_does_not_use_quiet_grep_with_pipefail(self) -> None:
         script = SCRIPT.read_text(encoding="utf-8")
@@ -166,12 +212,18 @@ class MutateTargetsTest(unittest.TestCase):
         self.assertNotIn('-v "$PROJECT_ROOT/plugins:/var/plugins:ro"', wrapper)
         self.assertIn('-e "DB_HOST=$DB_CONTAINER_NAME"', wrapper)
         self.assertIn('-e DB_DATABASE=ssl_manager_test', wrapper)
+        self.assertIn("-e APP_KEY=base64:AAAAAAAA", wrapper)
+        self.assertIn("-e JWT_SECRET=ssl-manager-mutation-testing-only-", wrapper)
+        self.assertIn("--exclude '/.env'", wrapper)
+        self.assertIn("--exclude '/.env.*'", wrapper)
+        self.assertIn("--exclude 'auth.json'", wrapper)
         self.assertIn(
             "php artisan migrate --force --no-interaction",
             wrapper,
         )
-        self.assertIn("MutationTimeoutBudgetTest.php", wrapper)
-        self.assertIn("sleep(90)", wrapper)
+        self.assertNotIn("MutationTimeoutBudgetTest.php", wrapper)
+        self.assertNotIn("sleep(90)", wrapper)
+        self.assertIn('-e "MUTATE_PROCESSES=$MUTATION_APP_CPUS"', wrapper)
         self.assertIn(
             "--testsuite=MutationScope --profile",
             wrapper,
@@ -192,6 +244,8 @@ class MutateTargetsTest(unittest.TestCase):
         self.assertIn("--innodb-doublewrite=OFF", service)
         self.assertNotIn("--skip-innodb", service)
         self.assertNotIn("--foreign-key-checks=0", service)
+        self.assertIn("cpus: ${MUTATION_MYSQL_CPUS:-6}", service)
+        self.assertIn("mem_limit:", service)
 
     def test_mutation_app_uses_native_volumes_and_tmpfs_hot_paths(self) -> None:
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
@@ -202,6 +256,8 @@ class MutateTargetsTest(unittest.TestCase):
 
         self.assertIn('profiles: ["tools"]', service)
         self.assertIn("read_only: true", service)
+        self.assertIn("cpus: ${MUTATION_APP_CPUS:-6}", service)
+        self.assertIn("mem_limit:", service)
         for mount in [
             "/tmp:size=256m",
             "/var/backups:size=1g",
@@ -234,7 +290,8 @@ class MutateTargetsTest(unittest.TestCase):
             fake_docker = Path(temp_dir) / "docker"
             fake_docker.write_text(
                 "#!/bin/sh\n"
-                'if [ "$1" = "inspect" ]; then\n'
+                + FAKE_DOCKER_RESOURCE_PROBES
+                + 'if [ "$1" = "inspect" ]; then\n'
                 '    echo "Error: No such object: $2" >&2\n'
                 "    exit 1\n"
                 "fi\n"
@@ -281,6 +338,8 @@ class MutateTargetsTest(unittest.TestCase):
             self.assertTrue(
                 (workspace / "pest-mutate-temp/mutations").is_dir()
             )
+            self.assertFalse((workspace / "backend/.env").exists())
+            self.assertTrue((workspace / "backend/.env.example").is_file())
 
     def test_isolated_wrapper_mounts_mutation_plugin_temp_writable(self) -> None:
         cache_root = ROOT / ".superpowers" / "mutation-pest-cache"
@@ -294,7 +353,8 @@ class MutateTargetsTest(unittest.TestCase):
             fake_docker.write_text(
                 "#!/bin/sh\n"
                 'printf "%s\\n" "$@" >> "$DOCKER_ARGS_LOG"\n'
-                'if [ "$1" = "inspect" ]; then\n'
+                + FAKE_DOCKER_RESOURCE_PROBES
+                + 'if [ "$1" = "inspect" ]; then\n'
                 '    echo "Error: No such object: $2" >&2\n'
                 "    exit 1\n"
                 "fi\n"
