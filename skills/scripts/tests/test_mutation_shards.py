@@ -1217,6 +1217,77 @@ class MutationShardsTest(unittest.TestCase):
             self.assertIn("超时下限", stderr.getvalue())
             self.assertFalse((Path(temp_dir) / "fund.json").exists())
 
+    def test_db_reuse_marker_must_cover_every_started_mutant(self) -> None:
+        module = load_module()
+        output = (
+            "10 Mutations for 1 Files created\n"
+            "UNTESTED app/Models/Fund.php > Line 10: RemoveArrayItem - ID: aaaaaaaaaaaaaaaa\n"
+            "UNCOVERED app/Models/Fund.php > Line 11: RemoveArrayItem - ID: bbbbbbbbbbbbbbbb\n"
+            "Mutations: 1 untested, 1 uncovered, 8 tested\n"
+            "Score: 80.00%\n"
+            "Duration: 1.00s\n"
+        )
+        result = module.parse_mutation_output(output)
+        marker = (
+            "MUTATION_DB_REUSE enabled=1 checked=9 reused=7 fresh=2 errors=0 "
+            "reset=12 check_ms=40.0\n"
+        )
+
+        # uncovered 不启动子进程：检查数 = tested + untested + timeout = 9。
+        self.assertEqual(
+            {"enabled": 1, "checked": 9, "reused": 7, "fresh": 2, "errors": 0, "reset": 12},
+            module.validate_db_reuse(output + marker, result),
+        )
+        for broken, message in (
+            ("", "缺少唯一"),
+            (marker + marker, "缺少唯一"),
+            (marker.replace("checked=9", "checked=8").replace("fresh=2", "fresh=1"), "不等于启动的 mutant 数"),
+            (marker.replace("fresh=2", "fresh=1"), "计数不闭合"),
+            (marker.replace("enabled=1", "enabled=0"), "未启用却跳过"),
+        ):
+            with self.subTest(broken=broken):
+                with self.assertRaisesRegex(ValueError, message):
+                    module.validate_db_reuse(output + broken, result)
+        disabled = marker.replace("enabled=1", "enabled=0").replace(
+            "reused=7 fresh=2", "reused=0 fresh=9"
+        )
+        self.assertEqual(0, module.validate_db_reuse(output + disabled, result)["reused"])
+        # 前一次 Pest 尝试的标记不能冒充最后一次尝试。
+        with self.assertRaisesRegex(ValueError, "缺少唯一"):
+            module.validate_db_reuse(marker + output, result)
+
+    def test_run_rejects_formal_output_without_db_reuse_marker(self) -> None:
+        module = load_module()
+        inputs = {
+            "common": "a",
+            "dependencies": "b",
+            "tests": {"backend/tests/Unit/FundTest.php": "c"},
+        }
+        output = (
+            "10 Mutations for 1 Files created\n"
+            "Mutations: 10 tested\n"
+            "Score: 100.00%\n"
+            "Duration: 1.00s\n"
+            "\nMUTATION_TIMEOUT_FLOOR floor=90 baseline=10.00 timeout=108 applied=1\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"MUTATE_TARGET_CLASSES": "App\\Models\\Fund"},
+                    clear=False,
+                ),
+                mock.patch.object(module, "build_inputs", return_value=inputs),
+                mock.patch.object(module, "run_shard", return_value=(0, output, 1.1)),
+                mock.patch.object(module, "load_min_msi", return_value=0.0),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                result = module.command_run(SimpleNamespace(cache_dir=temp_dir))
+
+            self.assertEqual(1, result)
+            self.assertIn("测试库复用检查标记", stderr.getvalue())
+            self.assertFalse((Path(temp_dir) / "fund.json").exists())
+
     def test_safe_new_test_hit_promotes_test_manifest(self) -> None:
         module = load_module()
         old_inputs = {

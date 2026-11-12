@@ -127,11 +127,15 @@ if [[ ! -f "$TIMEOUT_FLOOR_PREPEND" ]]; then
     exit 1
 fi
 COVERAGE_PHP_DIR=""
+MUTATE_DB_REUSE_DIR=""
 MUTATE_LOG="$(mktemp)"
 cleanup_mutate() {
     rm -f "$MUTATE_LOG"
     if [[ -n "$COVERAGE_PHP_DIR" ]]; then
         rm -rf "$COVERAGE_PHP_DIR"
+    fi
+    if [[ -n "$MUTATE_DB_REUSE_DIR" ]]; then
+        rm -rf "$MUTATE_DB_REUSE_DIR"
     fi
 }
 trap cleanup_mutate EXIT
@@ -185,6 +189,15 @@ read_oom_kills() {
 }
 OOM_KILLS_BEFORE="$(read_oom_kills)"
 
+# 正式 mutation 在 mutant 子进程之间复用已验证干净的测试库（scripts/mutation-db-reuse.php
+# 作为 phpunit.mutation.xml 的 bootstrap）。先用与 RefreshDatabase 相同的 migrate:fresh
+# 构建参考指纹；参考不可复现时只关闭复用。每个子进程都记录一次检查结果。
+if [[ "${MUTATE_DB_REUSE:-0}" == "1" ]]; then
+    MUTATE_DB_REUSE_DIR="$(mktemp -d)"
+    export MUTATE_DB_REUSE_DIR
+    php scripts/mutation-db-reuse.php reference phpunit.xml
+fi
+
 # bootstrap/cache TOCTOU flake 自愈：cache:clear-all / backup 类命令测试在 --parallel 下清掉所有 worker
 # 共享的 bootstrap/cache/{packages,services}.php，覆盖率放大窗口 → baseline 轮偶发 require 失败中断。
 # 仅对该签名自动重试（重建 cache + 重跑），不掩盖真实测试失败 / MSI 不达标。
@@ -194,6 +207,9 @@ while :; do
     attempt=$((attempt + 1))
     set +e
     php artisan package:discover --ansi >/dev/null 2>&1 # 每轮重建 cache；失败也不中断（在 set +e 区），pest 缺 cache 会命中下方 retry 自愈
+    if [[ -n "$MUTATE_DB_REUSE_DIR" ]]; then
+        : >"$MUTATE_DB_REUSE_DIR/decisions.log" # 只统计最后一次 Pest 尝试
+    fi
     "${PEST_LAUNCHER[@]}" ./vendor/bin/pest --mutate \
         --class="$MUTATE_CLASS_FILTER" \
         --path="$MUTATE_PATH_FILTER" \
@@ -210,6 +226,9 @@ while :; do
     fi
     break
 done
+if [[ -n "$MUTATE_DB_REUSE_DIR" ]]; then
+    php scripts/mutation-db-reuse.php summary
+fi
 OOM_KILLS_AFTER="$(read_oom_kills)"
 if [[ "${OOM_KILLS_AFTER:-0}" != "${OOM_KILLS_BEFORE:-0}" ]]; then
     echo "❌ mutation 期间容器发生 OOM kill（${OOM_KILLS_BEFORE:-0} → ${OOM_KILLS_AFTER:-0}），被杀进程会被误计为击杀，本轮结果无效" >&2
