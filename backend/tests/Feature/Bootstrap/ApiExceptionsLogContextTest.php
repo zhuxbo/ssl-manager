@@ -43,3 +43,24 @@ test('CLI 异常记录 Console module 和命令 action', function () {
         ->module->toBe('Console')
         ->action->toBe('schedule:purge');
 });
+
+test('CLI 超长中文参数按字节截断时不切开 UTF-8 字符，错误日志仍能写入', function () {
+    $originalArgv = $_SERVER['argv'] ?? null;
+    // "artisan x " 占 10 字节，每个汉字 3 字节：第 1997 字节落在汉字中间。
+    $_SERVER['argv'] = ['artisan', 'x', str_repeat('中', 700)];
+    expect(mb_check_encoding(substr(implode(' ', $_SERVER['argv']), 0, 1997), 'UTF-8'))->toBeFalse();
+
+    try {
+        (new ApiExceptions)->logException(new RuntimeException('long argv failure'));
+        LogBuffer::flush();
+    } finally {
+        $_SERVER['argv'] = $originalArgv;
+    }
+
+    $log = ErrorLog::query()->where('message', 'long argv failure')->first();
+    expect($log)->not->toBeNull()
+        ->and(mb_check_encoding($log->url, 'UTF-8'))->toBeTrue()
+        ->and(strlen($log->url))->toBeLessThanOrEqual(2000)
+        ->and($log->url)->toStartWith('artisan x 中')
+        ->and($log->url)->toEndWith('中...');
+});
