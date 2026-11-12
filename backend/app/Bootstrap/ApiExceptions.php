@@ -89,10 +89,10 @@ class ApiExceptions
                 $url = mb_strcut($url, 0, 1997, 'UTF-8').'...';
             }
 
-            // 截断过长的错误信息，防止数据库字段溢出
+            // 截断过长的错误信息，防止数据库字段溢出；同样不能切开 UTF-8 多字节字符。
             $message = $e->getMessage();
             if (strlen($message) > 1000) {
-                $message = substr($message, 0, 997).'...';
+                $message = mb_strcut($message, 0, 997, 'UTF-8').'...';
             }
 
             LogBuffer::add(ErrorLog::class, [
