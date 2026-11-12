@@ -100,6 +100,8 @@ mutation 容器有资源配额：应用容器默认 `min(6, Docker CPU 数 - 2)`
 
 mutant 超时仍由 Pest 按覆盖基线时长推导，`backend/scripts/mutation-timeout-floor.php` 只注入外层 Pest，把该时长取为 `max(实测, 90 秒)`（即 mutant 超时至少 108 秒），保持旧的“基线里 sleep 90 秒”同一下限，但不再让容器空等。正式结果必须带有唯一的 `MUTATION_TIMEOUT_FLOOR ... applied=1` 标记，缺失、下限不是 90 秒或未被采用时证据无效；下限只决定何时判 timeout，正式汇总仍要求 `timeout=0`。
 
+正式 mutation 在 mutant 子进程之间复用已验证干净的测试库：每个子进程原本都要在首个 RefreshDatabase 用例前 `migrate:fresh`（约 70 张表的 DROP/CREATE，是 mutation 期间 MySQL 的主要开销）。`backend/scripts/mutation-db-reuse.php` 先在随机参考库里用 RefreshDatabase 相同的 `migrate:fresh` 参数和 phpunit.xml 环境迁移两次，两次指纹一致才启用复用；随后作为正式配置的 PHPUnit bootstrap，在每个 mutant 子进程启动时检查本进程独占的 `<DB_DATABASE>_test_<TEST_TOKEN>`（Pest 串行复用同一 token 槽位，不会被并发进程共享）。表集合、表结构、精确行数、`CHECKSUM TABLE` 与 `AUTO_INCREMENT` 全部等于参考时才跳过迁移；仅自增值漂移（事务回滚不回收自增值）时先重置并 `ANALYZE` 再完整复核；其余差异、残留提交数据或任何异常都照常 `migrate:fresh`。每个子进程写一条决策记录，汇总为 `MUTATION_DB_REUSE ...` 标记；编排器要求检查记录数等于实际启动的 mutant 数（tested + untested + timeout），缺失即视为检查被跳过并拒绝证据。
+
 mutation 每次同时启动 `mutation-mysql` 一次性 MySQL 8.4，数据目录挂在 1 GiB `tmpfs`；正常测试实占应明显低于上限，若容量耗尽则门禁失败并调查异常数据膨胀，不通过扩大上限掩盖。该服务属于 Compose `tools` profile，日常 `docker compose up` 不会启动，也不会读写开发库。为减少反复建库/迁移的刷盘成本，该实例禁用 binlog/doublewrite 并使用 `innodb_flush_log_at_trx_commit=2`；InnoDB、事务、外键和唯一索引语义保持开启。包装脚本必须等待数据库就绪，且无论成功、失败或中断都同时删除 PHP 和 MySQL 临时容器。
 
 每个分片同时绑定唯一 FQCN 和 `--path`，并要求输出恰好 1 个文件；不能再用 `Action` 等短类名的前缀匹配结果充当范围证据。完整核心 mutation 只在 main 正式发布前强制运行；开发机器不设置定时或夜间任务。普通 finish-check 由 `derive-scope.sh` 确定性判定：改动 6 个默认核心类时自动加入对应类，plan 的其他目标必须通过可重复的 `--mutation-target-class <FQCN>` 显式声明。脚本输出 `MUTATION_REQUIRED`、最终目标以及可直接执行的 run/verify 参数。

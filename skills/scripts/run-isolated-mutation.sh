@@ -249,6 +249,8 @@ testsuites = root.find("testsuites")
 if testsuites is None:
     raise SystemExit("phpunit.xml 缺少 testsuites")
 testsuites.clear()
+# mutant 子进程启动时由该 bootstrap 校验并复用干净测试库（同时加载 vendor/autoload.php）。
+root.set("bootstrap", "scripts/mutation-db-reuse.php")
 suite = ET.SubElement(testsuites, "testsuite", {"name": "MutationScope"})
 for path in test_paths:
     if not path.startswith("tests/") or not path.endswith("Test.php"):
@@ -395,6 +397,7 @@ docker_args=(
     -e "MUTATE_TARGET_CLASSES=${MUTATE_TARGET_CLASSES:-}"
     -e "MUTATE_TARGET_PATHS=${MUTATE_TARGET_PATHS:-}"
     -e "MUTATION_FORMAL_SCOPE=${MUTATION_FORMAL_SCOPE:-0}"
+    -e "MUTATE_DB_REUSE=${MUTATION_FORMAL_SCOPE:-0}"
     -e COLUMNS=200
     -e "MUTATE_DRY_RUN=$DRY_RUN"
     -e "MUTATE_PROCESSES=$MUTATION_APP_CPUS"

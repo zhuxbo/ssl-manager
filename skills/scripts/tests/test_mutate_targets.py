@@ -144,6 +144,41 @@ class MutateTargetsTest(unittest.TestCase):
         self.assertIn("max($this->measured, $this->floor)", floor)
         self.assertIn("MUTATION_TIMEOUT_FLOOR floor=%d", floor)
 
+    def test_formal_runs_verify_and_reuse_clean_test_databases(self) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+        wrapper = (
+            ROOT / "skills" / "scripts" / "run-isolated-mutation.sh"
+        ).read_text(encoding="utf-8")
+        reuse = (ROOT / "backend" / "scripts" / "mutation-db-reuse.php").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('root.set("bootstrap", "scripts/mutation-db-reuse.php")', wrapper)
+        self.assertIn('-e "MUTATE_DB_REUSE=${MUTATION_FORMAL_SCOPE:-0}"', wrapper)
+        reference = script.index("php scripts/mutation-db-reuse.php reference phpunit.xml")
+        reset = script.index(': >"$MUTATE_DB_REUSE_DIR/decisions.log"')
+        pest = script.index('"${PEST_LAUNCHER[@]}" ./vendor/bin/pest --mutate')
+        summary = script.index("php scripts/mutation-db-reuse.php summary")
+        self.assertLess(reference, reset)
+        self.assertLess(reset, pest)
+        self.assertLess(pest, summary)
+        # 只有结构、精确行数、内容校验和与自增值全部一致才跳过迁移。
+        for required in [
+            "information_schema_stats_expiry = 0",
+            "CHECKSUM TABLE",
+            "COUNT(*)",
+            "SHOW CREATE TABLE",
+            "AUTO_INCREMENT",
+            "RefreshDatabaseState::$migrated = true;",
+            "getenv('PEST_MUTATION_TESTING') === false",
+            "'_test_'.$token",
+            "Artisan::call('migrate:fresh', $options)",
+            "'--drop-views' => false, '--drop-types' => false, '--seed' => false",
+        ]:
+            self.assertIn(required, reuse)
+        migrated = reuse.index("RefreshDatabaseState::$migrated = true;")
+        self.assertLess(reuse.index("if ($differences === [])"), migrated)
+
     def test_oom_kill_during_mutation_invalidates_the_run(self) -> None:
         script = SCRIPT.read_text(encoding="utf-8")
         wrapper = (
