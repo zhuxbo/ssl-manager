@@ -2027,7 +2027,7 @@ function prepareSwitchedDelegationForAction(Order $sourceOrder, Cert $sourceCert
     ]);
     $delegation = CnameDelegation::factory()->create([
         'user_id' => $sourceOrder->user_id,
-        'zone' => 'example.com',
+        'zone' => $sourceCert->common_name,
         'prefix' => '_dnsauth',
         'proxy_domain' => 'proxy.example.com',
     ]);
@@ -2245,7 +2245,7 @@ test('切换默认委托域后手工续费冻结新目标且保持绑定 ID', fu
         ->and($newCert->validation[0])->not->toHaveKey('delegation_pending_proxy_domain')
         ->and(CnameDelegation::where([
             'user_id' => $sourceOrder->user_id,
-            'zone' => 'example.com',
+            'zone' => $sourceCert->common_name,
             'prefix' => '_dnsauth',
         ])->count())->toBe(1);
 });

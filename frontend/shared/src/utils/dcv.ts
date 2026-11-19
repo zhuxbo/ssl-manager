@@ -14,10 +14,16 @@ interface DcvResponse {
 interface DnsResponse {
   code?: number;
   msg?: string;
-  data?: { records?: any[] };
+  data?: { records?: { type: string; value: string; name?: string }[] };
 }
 
 type DcvItem = { domain: string; [key: string]: any };
+type DnsType = "TXT" | "CNAME";
+type DnsPost = (
+  endpoint: string,
+  data: { domain: string; type: DnsType },
+  timeout: number
+) => Promise<DnsResponse>;
 type DcvPost = (
   endpoint: string,
   items: DcvItem[],
@@ -83,12 +89,8 @@ export async function verifyDcvWithFallback(
 /** 正常 HTTP 响应即终止，包含业务错误、空记录及缺少记录结构的响应。 */
 export async function queryDnsWithFallback(
   hosts: string[],
-  data: { domain: string; type: "TXT" | "CNAME" },
-  post: (
-    endpoint: string,
-    data: { domain: string; type: "TXT" | "CNAME" },
-    timeout: number
-  ) => Promise<DnsResponse>
+  data: { domain: string; type: DnsType },
+  post: DnsPost
 ): Promise<DnsResponse> {
   for (const host of [...hosts, ""]) {
     try {
@@ -98,4 +100,358 @@ export async function queryDnsWithFallback(
     }
   }
   throw new Error("检测服务不可用");
+}
+
+export function normalizeDnsName(name: string): string {
+  const normalized = name.trim().toLowerCase().replace(/\.$/, "");
+  if (!normalized || /[/\\?#:@]/.test(normalized)) return normalized;
+  try {
+    return new URL(`http://${normalized}`).hostname;
+  } catch {
+    return normalized;
+  }
+}
+
+type RootDomain = (domain: string) => string | null;
+type DnsRecord = {
+  owner: string;
+  zone: string;
+  host: string;
+  type: DnsType;
+  value: string;
+};
+
+export function dcvDnsRecord(
+  item: { domain: string; host?: string; method?: string; value?: string },
+  template: { host?: string; value?: string } | undefined,
+  getRootDomain: RootDomain,
+  ca?: string,
+  single = false
+): DnsRecord | undefined {
+  const method = item.method?.toLowerCase();
+  if (method !== "txt" && method !== "cname") return;
+  const domain = normalizeDnsName(item.domain.replace(/^\*\./, ""));
+  const zone = normalizeDnsName(getRootDomain(domain) || "");
+  if (
+    !zone ||
+    !domain ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(domain) ||
+    domain.includes(":")
+  )
+    return;
+
+  const certum = ca?.toLowerCase() === "certum";
+  const required = single && (!certum || method === "txt") ? zone : domain;
+  let owner = required;
+  if (certum) {
+    owner = `_certum.${required}`;
+  } else {
+    const host = item.host || template?.host || "";
+    const name = normalizeDnsName(host);
+    if (!name) return;
+    if (name !== "@") {
+      const absolute =
+        host.trim().endsWith(".") || name === zone || name.endsWith(`.${zone}`)
+          ? name
+          : `${name}.${zone}`;
+      // 历史快照的 host 可能是裸前缀、根域相对记录或 FQDN。
+      let suffix = domain;
+      while (absolute !== suffix && !absolute.endsWith(`.${suffix}`)) {
+        if (suffix === zone || !suffix.includes(".")) return;
+        suffix = suffix.slice(suffix.indexOf(".") + 1);
+      }
+      owner = absolute.slice(0, -suffix.length) + required;
+    }
+  }
+  return {
+    owner,
+    zone,
+    host: owner === zone ? "@" : owner.slice(0, -(zone.length + 1)),
+    type: method === "txt" ? "TXT" : "CNAME",
+    value: item.value ?? template?.value ?? ""
+  };
+}
+
+type DcvCert = {
+  common_name?: string;
+  alternative_names?: string;
+  validation?: DcvItem[] | null;
+  dcv?: {
+    method?: string;
+    ca?: string;
+    is_delegate?: boolean;
+    dns?: { host?: string; value?: string };
+  };
+};
+
+type DcvProduct = { ca?: string; total_max?: number | string };
+export type OrderDcvRow = DcvItem & {
+  record?: DnsRecord;
+  delegated?: boolean;
+  directTxt?: boolean;
+};
+
+/** 展示、复制和检测共用同一组预期记录，缺失的逐域快照保留为待就绪。 */
+export function orderDcvRows(
+  cert: DcvCert | undefined,
+  product: DcvProduct | undefined,
+  getRootDomain: RootDomain
+): OrderDcvRow[] {
+  const dcv = cert?.dcv;
+  const snapshots = cert?.validation || [];
+  const method = (dcv?.method || snapshots[0]?.method || "").toLowerCase();
+  if (!dcv?.is_delegate && !["txt", "cname"].includes(method)) return snapshots;
+  const ca = (dcv?.ca || product?.ca || "").toLowerCase();
+  const single = Number(product?.total_max) === 1;
+  const delegated = !!dcv?.is_delegate;
+  const rootOnly =
+    single && (ca !== "certum" || (!delegated && method === "txt"));
+  const names = (cert?.alternative_names || cert?.common_name || "")
+    .split(",")
+    .map(name => name.trim())
+    .filter(Boolean);
+  if (!names.length)
+    names.push(...snapshots.map(item => item.domain).filter(Boolean));
+
+  const identity = (name: string) => {
+    const domain = normalizeDnsName(name);
+    if (!single) return domain;
+    const ownerDomain = domain.replace(/^\*\./, "");
+    return rootOnly ? getRootDomain(ownerDomain) || ownerDomain : ownerDomain;
+  };
+  const required = new Map(names.map(name => [identity(name), name]));
+  if (
+    delegated &&
+    single &&
+    ca === "certum" &&
+    !names.some(name => name.startsWith("*."))
+  ) {
+    for (const name of names) {
+      const domain = normalizeDnsName(name);
+      const root = getRootDomain(domain);
+      if (root && (domain === root || domain === `www.${root}`)) {
+        for (const zone of [root, `www.${root}`]) {
+          if (!required.has(zone)) required.set(zone, zone);
+        }
+      }
+    }
+  }
+  const items = snapshots.filter(
+    item => item.domain && required.has(identity(item.domain))
+  );
+  const present = new Set(items.map(item => identity(item.domain)));
+  // 尚未收到逐域快照的单域订单可使用唯一主机的订单级 DNS 挑战。
+  const initialValue =
+    single && !delegated && !snapshots.length && required.size === 1
+      ? (dcv?.dns?.value ?? "")
+      : "";
+  const missing = [...required]
+    .filter(([key]) => !present.has(key))
+    .map(([, domain]) => ({
+      domain,
+      method,
+      value: initialValue,
+      verified: 0
+    }));
+  // 多个域的过往记录可能有不同 token；订单级值不能证明任一缺少值的记录。
+  const template = {
+    host: dcv?.dns?.host,
+    value: required.size === 1 ? dcv?.dns?.value : undefined
+  };
+  return [...items, ...missing].map((item: DcvItem) => {
+    const sameMethod = !item.method || item.method.toLowerCase() === method;
+    const value = sameMethod ? (item.value ?? template.value ?? "") : "";
+    if (!delegated) {
+      const record = dcvDnsRecord(
+        { ...item, method, value },
+        template,
+        getRootDomain,
+        ca,
+        single
+      );
+      return {
+        ...item,
+        method,
+        value,
+        record,
+        directTxt: single && ca === "certum" && method === "txt"
+      };
+    }
+    const domain = normalizeDnsName(item.domain.replace(/^\*\./, ""));
+    const zone = rootOnly ? getRootDomain(domain) : domain;
+    const bound =
+      sameMethod &&
+      item.is_delegate !== false &&
+      item.delegation_id &&
+      normalizeDnsName(item.delegation_zone || "") === zone;
+    const prefix =
+      ca === "certum"
+        ? "_certum"
+        : ca === "sectigo"
+          ? "_pki-validation"
+          : "_dnsauth";
+    const target = bound ? item.delegation_target || "" : "";
+    const record = dcvDnsRecord(
+      { domain, method: "cname", host: prefix, value: target },
+      undefined,
+      getRootDomain,
+      ca,
+      single
+    );
+    return {
+      ...item,
+      method,
+      value,
+      delegated,
+      delegation_target: target,
+      record
+    };
+  });
+}
+
+export function orderDnsRecords(rows: OrderDcvRow[]): DnsRecord[] {
+  const records = new Map<string, DnsRecord>();
+  for (const { record } of rows) {
+    if (record?.value)
+      records.set(
+        JSON.stringify([record.owner, record.type, record.value]),
+        record
+      );
+  }
+  return [...records.values()];
+}
+
+export function formatDnsRecords(records: DnsRecord[]): string {
+  return records
+    .map(
+      record =>
+        `域名：${record.zone}\n主机记录：${record.host}\n解析类型：${record.type}\n记录值：${record.value}`
+    )
+    .join("\n\n");
+}
+
+export function cachedDcvDnsQuery(hosts: string[], post: DnsPost) {
+  const queries = new Map<string, Promise<DnsResponse>>();
+  return (owner: string, type: DnsType) => {
+    const domain = normalizeDnsName(owner);
+    const key = `${type}:${domain}`;
+    const query =
+      queries.get(key) ?? queryDnsWithFallback(hosts, { domain, type }, post);
+    queries.set(key, query);
+    return query;
+  };
+}
+
+export async function verifyDnsRecord(
+  query: ReturnType<typeof cachedDcvDnsQuery>,
+  owner: string,
+  type: DnsType,
+  expected: string,
+  direct = type === "CNAME"
+) {
+  if (!owner || !expected) {
+    return { checked: undefined, value: "", error: "验证记录尚未就绪" };
+  }
+  try {
+    const response = await query(owner, type);
+    if (response.code !== 1 || !Array.isArray(response.data?.records)) {
+      return {
+        checked: undefined,
+        value: "",
+        error: response.msg || "未获取到 DNS 查询结果"
+      };
+    }
+    const values = response.data.records
+      .filter(
+        record =>
+          record.type === type &&
+          typeof record.value === "string" &&
+          (!direct ||
+            normalizeDnsName(record.name || "") === normalizeDnsName(owner))
+      )
+      .map(record => record.value);
+    const checked = values.some(value =>
+      type === "CNAME"
+        ? normalizeDnsName(value) === normalizeDnsName(expected)
+        : value.replace(/^"(.*)"$/, "$1") === expected
+    );
+    return {
+      checked,
+      value: values.join(", "),
+      error: checked ? "" : `${type} 记录不匹配`
+    };
+  } catch {
+    return { checked: undefined, value: "", error: "检测服务不可用" };
+  }
+}
+
+export async function verifyDcvDelegation(
+  query: ReturnType<typeof cachedDcvDnsQuery>,
+  owner: string,
+  target: string,
+  token: string
+) {
+  const [cname, txt, conflict] = await Promise.all([
+    verifyDnsRecord(query, owner, "CNAME", target),
+    verifyDnsRecord(query, target, "TXT", token, true),
+    owner ? query(owner, "TXT").catch(() => undefined) : undefined
+  ]);
+  const records = conflict?.data?.records;
+  const directTxt =
+    conflict?.code === 1 &&
+    Array.isArray(records) &&
+    records.some(
+      record =>
+        record.type === "TXT" &&
+        record.value &&
+        normalizeDnsName(record.name || "") === normalizeDnsName(owner)
+    );
+
+  return {
+    checked:
+      directTxt || cname.checked === false || txt.checked === false
+        ? false
+        : conflict?.code === 1 && Array.isArray(records)
+          ? cname.checked && txt.checked
+          : undefined,
+    delegation_cname_checked: cname.checked,
+    delegation_cname_detected: cname.value,
+    delegation_cname_error: cname.error,
+    delegation_txt_checked: txt.checked,
+    delegation_txt_detected: txt.value,
+    delegation_txt_error: txt.error,
+    delegation_txt_conflict: directTxt
+      ? `检测到 ${owner} 存在同名 TXT 记录，请删除后再配置 CNAME`
+      : "",
+    error: !token
+      ? "TXT 验证值尚未就绪"
+      : !Array.isArray(records) || conflict?.code !== 1
+        ? "未获取到同名 TXT 查询结果"
+        : ""
+  };
+}
+
+export async function verifyOrderDnsRow(
+  query: ReturnType<typeof cachedDcvDnsQuery>,
+  row: OrderDcvRow
+) {
+  const record = row.record;
+  if (row.delegated) {
+    if (!record?.value)
+      return { checked: undefined, error: "该域名的委托记录尚未就绪" };
+    return verifyDcvDelegation(query, record.owner, record.value, row.value);
+  }
+  const result = await verifyDnsRecord(
+    query,
+    record?.owner || "",
+    record?.type ?? "TXT",
+    record?.value ?? "",
+    record?.type === "CNAME" || row.directTxt
+  );
+  return {
+    checked: result.checked,
+    detected_value: result.value,
+    error: result.error,
+    query: record?.owner
+  };
 }

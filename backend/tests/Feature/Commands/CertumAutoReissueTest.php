@@ -9,6 +9,7 @@ use App\Models\Setting;
 use App\Models\SettingGroup;
 use App\Models\Task;
 use App\Models\User;
+use App\Services\Delegation\CnameDelegationService;
 use App\Services\Notification\NotificationCenter;
 use App\Services\Order\Action;
 use App\Services\Order\Api\Api;
@@ -76,6 +77,18 @@ test('Certum 复用原验证方法且即使产品允许复用也重新生成 CSR
     [['method' => 'email'], 'email'],
     [['method' => 'txt', 'is_delegate' => true], 'delegation'],
 ]);
+
+test('Certum 清空已签发挑战后仍按原文件方式自动重签', function () {
+    $this->cert->update(['dcv' => ['method' => 'http', 'file' => ['content' => 'old-token']]]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->andReturn(['code' => 1, 'data' => ['status' => 'active', 'dcv' => null, 'validation' => null]]);
+    app()->instance(Api::class, $api);
+    app(Action::class)->sync($this->order->id, true);
+
+    expect($this->cert->fresh()->dcv)->toBe(['method' => 'http']);
+    expectCertumReissueParameters('http');
+    $this->artisan('schedule:auto-renew')->assertSuccessful();
+});
 
 test('Certum 设置缺失或非法时仍走原委托检查', function (mixed $value, string $type) {
     if ($value === null) {
@@ -240,6 +253,7 @@ test('无效委托在验证复用窗口内经真实建单仍可提交到上游�
     $delegation = CnameDelegation::factory()->create([
         'user_id' => $this->order->user_id,
         'zone' => 'example.com',
+        'prefix' => CnameDelegationService::getDelegationPrefixForCa($ca),
         'valid' => false,
     ]);
     $keys = CsrUtil::generate(['domains' => 'example.com']);

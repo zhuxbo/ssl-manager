@@ -7,6 +7,7 @@ namespace App\Services\Delegation;
 use App\Models\Cert;
 use App\Models\CnameDelegation;
 use App\Models\Order;
+use App\Services\Order\Utils\DnsHost;
 use App\Services\Order\Utils\DomainUtil;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -136,13 +137,11 @@ class AutoDcvTxtService
             return false;
         }
 
-        // 检查是否所有TXT记录都已处理
-        if ($this->allTxtRecordsProcessed($validation)) {
+        // 即使旧订单已标记写入，也要核实其 ID 对应当条独立委托。
+        [$txtRecordsByDelegation, $updatedValidation, $hasChanges, $this->lastError] = $this->collectTxtRecords($order);
+        if (! $hasChanges && $this->lastError === null && $this->allTxtRecordsProcessed($updatedValidation)) {
             return true;
         }
-
-        // 收集需要写入的TXT记录（按delegation分组）
-        [$txtRecordsByDelegation, $updatedValidation, $hasChanges] = $this->collectTxtRecords($order);
 
         // 批量写入TXT记录（按delegation分组）
         if (! empty($txtRecordsByDelegation)) {
@@ -170,10 +169,16 @@ class AutoDcvTxtService
 
         // 保存更新后的validation
         if ($hasChanges) {
-            $cert->validation = $updatedValidation;
-            $cert->save();
+            // DNS 写入期间同步可能替换 host 或 token，旧快照的写入标记不能覆盖新记录。
+            $affected = Cert::whereKey($cert->id)
+                ->whereRaw('BINARY validation = ?', [$cert->getRawOriginal('validation')])
+                ->whereHas('order', fn ($query) => $query->whereColumn('orders.latest_cert_id', 'certs.id'))
+                ->update(['validation' => json_encode($updatedValidation, JSON_THROW_ON_ERROR)]);
+            if ($affected === 0) {
+                $this->lastError = '验证记录已变更，请重新检测';
+            }
 
-            return true;
+            return $affected === 1 && $this->lastError === null && $this->allTxtRecordsProcessed($updatedValidation);
         }
 
         $this->lastError ??= '未找到可写入的委托 TXT 记录';
@@ -199,7 +204,7 @@ class AutoDcvTxtService
      * 收集需要写入的TXT记录（按delegation分组）
      *
      * @param  Order  $order  订单实例
-     * @return array{0: array, 1: array, 2: bool} [txtRecordsByDelegation, updatedValidation, hasChanges]
+     * @return array{0: array, 1: array, 2: bool, 3: ?string} [txtRecordsByDelegation, updatedValidation, hasChanges, error]
      */
     protected function collectTxtRecords(Order $order): array
     {
@@ -212,9 +217,11 @@ class AutoDcvTxtService
         $updatedValidation = [];
         // 是否有记录被处理的标记，用于判断是否需要保存cert
         $hasChanges = false;
+        $error = null;
 
         foreach ($validation as $index => $item) {
-            if (($item['auto_txt_written'] ?? false) === true) {
+            if (($item['is_delegate'] ?? null) === false
+                || strtolower($item['method'] ?? 'txt') !== 'txt') {
                 $updatedValidation[$index] = $item;
 
                 continue;
@@ -225,7 +232,7 @@ class AutoDcvTxtService
             $host = $item['host'] ?? '';
 
             if (empty($domain) || empty($value)) {
-                $this->lastError = '验证记录缺少域名或 TXT 值';
+                $error = '验证记录缺少域名或 TXT 值';
                 Log::warning("订单 #$order->id validation[$index] 配置不完整", [
                     'order_id' => $order->id,
                     'index' => $index,
@@ -239,27 +246,10 @@ class AutoDcvTxtService
                 continue;
             }
 
-            // 优先使用 validation 内的 host，缺失时回退到 dcv.dns.host
-            if (empty($host)) {
-                $dcvHost = $cert->dcv['dns']['host'] ?? '';
-                if (empty($dcvHost)) {
-                    $this->lastError = '验证记录缺少主机记录';
-                    Log::warning("订单 #$order->id validation[$index] 缺少 host 且 dcv.dns.host 为空", [
-                        'order_id' => $order->id,
-                        'index' => $index,
-                        'domain' => $domain,
-                    ]);
-
-                    $updatedValidation[$index] = $item;
-
-                    continue;
-                }
-
-                $host = $dcvHost.'.'.ltrim($domain, '*.');
-            } elseif (! str_contains($host, '.')) {
-                // 仅前缀时补全域名
-                $host = $host.'.'.ltrim($domain, '*.');
-            }
+            $ca = strtolower($cert->dcv['ca'] ?? $order->product->ca ?? '');
+            $host = $host === ''
+                ? DnsHost::fromTemplate($cert->dcv['dns']['host'] ?? '', $domain)
+                : DnsHost::owner($host, $domain, legacyCertum: $ca === 'certum', legacyBare: $ca !== 'certum');
 
             // 设置 host 和 token
             $token = $value;
@@ -268,7 +258,7 @@ class AutoDcvTxtService
             [$prefix, $zone] = $this->splitPrefixAndZone($host);
 
             if (! $prefix || ! $zone) {
-                $this->lastError = '验证主机记录格式或前缀无效';
+                $error = '验证主机记录格式或前缀无效';
                 Log::warning("订单 #$order->id validation[$index] 无法解析host", [
                     'order_id' => $order->id,
                     'index' => $index,
@@ -280,30 +270,25 @@ class AutoDcvTxtService
                 continue;
             }
 
-            // 匹配委托记录（CA 驱动，与 ActionTrait::generateValidation 同口径）：
-            // 回落型 CA（sectigo/certum）委托记录建在根域，证书域名为子域时需回落根域匹配；
-            // 直接传 splitPrefixAndZone 得到的 zone（可能是子域），findDelegation 内部按 ca 回落。
-            // ca 取值源对齐 generateValidation 的创建期冻结快照 dcv['ca']（委托本就按 dcv['ca']
-            // 派生的 prefix 建）：若订单创建后 product.ca 改指别家 CA，用实时 product->ca 会以新
-            // prefix 查不到旧委托 → 静默 miss、TXT 不写。回落 product->ca 兜 legacy 订单缺 dcv['ca']。
-            $ca = strtolower($cert->dcv['ca'] ?? $order->product->ca ?? '');
-            $delegationId = $item['delegation_id'] ?? null;
-            $delegation = is_numeric($delegationId) && (int) $delegationId > 0
-                ? CnameDelegation::where('user_id', $order->user_id)->find((int) $delegationId)
-                : null;
+            $singleDomain = (int) $order->product->total_max === 1;
+            $requiredZone = CnameDelegationService::resolveZone($domain, $ca, $singleDomain);
+            $requiredPrefix = CnameDelegationService::getDelegationPrefixForCa($ca);
+            $exactSan = CnameDelegationService::resolveZone($domain, $ca);
+            // 历史非 Certum 单域记录可能仍使用 SAN 展开前缀。
+            if ($prefix !== $requiredPrefix || ($zone !== $requiredZone && ! ($singleDomain && $ca !== 'certum' && $zone === $exactSan))) {
+                $error = '验证主机与委托域不匹配';
+                $updatedValidation[$index] = $item;
 
-            // 正常委托订单始终带创建期写入的 delegation_id；仅旧数据缺失或引用失效时，
-            // 才按既有 CA 解析规则回落查找逻辑委托。
-            if (! $delegation) {
-                $delegation = $this->delegationService->findDelegation(
-                    $order->user_id,
-                    $zone,
-                    $ca
-                );
+                continue;
             }
 
+            $delegation = $this->delegationService->findExact($order->user_id, $requiredZone, $prefix);
+            $previousId = $item['delegation_id'] ?? null;
+            if (! $delegation && $previousId && ($cert->dcv['is_delegate'] ?? false)) {
+                $delegation = $this->delegationService->createOrGet($order->user_id, $requiredZone, $prefix);
+            }
             if (! $delegation) {
-                $this->lastError = '未匹配到委托配置';
+                $error = '未匹配到委托配置';
                 // 未命中委托配置（源分歧或真实配置缺口两种成因）：记 warning surface 静默 miss
                 Log::warning("订单 #$order->id validation[$index] 未命中委托配置，TXT 不写", [
                     'order_id' => $order->id,
@@ -317,12 +302,21 @@ class AutoDcvTxtService
                 continue;
             }
 
+            $sameBinding = (int) $previousId === $delegation->id;
+            if ($sameBinding && ($item['auto_txt_written'] ?? false) === true) {
+                $updatedValidation[$index] = $item;
+
+                continue;
+            }
             $target = $item['delegation_target'] ?? null;
             $writeProxyDomain = is_string($target) && $target !== ''
                 ? $this->delegationService->proxyDomainFromTarget($delegation, $target)
                 : $delegation->proxy_domain;
+            if (! $sameBinding && $previousId && $writeProxyDomain === null) {
+                $writeProxyDomain = $delegation->proxy_domain;
+            }
             if ($writeProxyDomain === null) {
-                $this->lastError = '委托目标无效';
+                $error = '委托目标无效';
                 Log::warning("订单 #$order->id validation[$index] 委托目标无效，TXT 不写", [
                     'order_id' => $order->id,
                     'delegation_id' => $delegation->id,
@@ -351,10 +345,17 @@ class AutoDcvTxtService
             $hasChanges = true;
 
             $item['delegation_id'] = $delegation->id;
+            $item['delegation_zone'] = $delegation->zone;
+            $item['delegation_target'] = $delegation->label.'.'.$writeProxyDomain;
+            $item['delegation_valid'] = $delegation->valid && $writeProxyDomain === $delegation->proxy_domain;
+            $item['host'] = DnsHost::relative(DnsHost::normalize("$prefix.$requiredZone"), $domain);
+            if (! $sameBinding) {
+                unset($item['verified'], $item['error']);
+            }
             $updatedValidation[$index] = $item;
         }
 
-        return [$txtRecordsByDelegation, $updatedValidation, $hasChanges];
+        return [$txtRecordsByDelegation, $updatedValidation, $hasChanges, $error];
     }
 
     /**

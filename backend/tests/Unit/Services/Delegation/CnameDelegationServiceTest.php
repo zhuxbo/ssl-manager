@@ -171,13 +171,6 @@ test('create or get different prefixes create different delegations', function (
     expect($delegation2->id)->not->toBe($delegation1->id);
 });
 
-// ==================== findDelegation（全 ca_map 驱动，传 ca 而非 prefix） ====================
-//
-// 重构说明：findDelegation/findValidDelegation 改为接收 ca（而非 prefix），
-// 行为由 ca_map 的 exact 决定。当前 ca_map 全部 exact=false（用户定稿），
-// 故所有 CA（含 _dnsauth 系 digicert）均为"子域优先 + 回落根域"。
-// 原 `_dnsauth` 精确匹配语义改用 exact=true 覆盖单独测（见文件末尾）。
-
 test('find delegation returns exact match', function () {
     $user = $this->createTestUser();
     $created = $this->createTestDelegation($user, [
@@ -205,43 +198,40 @@ test('find delegation strips wildcard prefix', function () {
     expect($found->id)->toBe($created->id);
 });
 
-test('find delegation dnsauth ca falls back to root when not exact', function () {
+test('find delegation dnsauth ca falls back to root for single domain', function () {
     $user = $this->createTestUser();
     $created = $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_dnsauth',
     ]);
 
-    // 有意语义变更：digicert（_dnsauth）现 exact=false，子域回落到根域委托
-    $found = $this->service->findDelegation($user->id, 'sub.example.com', 'digicert');
+    $found = $this->service->findDelegation($user->id, 'sub.example.com', 'digicert', true);
 
     expect($found)->not->toBeNull();
     expect($found->id)->toBe($created->id);
 });
 
-test('find delegation dnsauth ca normalizes www to root when not exact', function () {
+test('find delegation dnsauth ca normalizes www to root for single domain', function () {
     $user = $this->createTestUser();
     $created = $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_dnsauth',
     ]);
 
-    // 有意语义变更：digicert（_dnsauth）现 exact=false，www.根域 归一回落根域委托
-    $found = $this->service->findDelegation($user->id, 'www.example.com', 'digicert');
+    $found = $this->service->findDelegation($user->id, 'www.example.com', 'digicert', true);
 
     expect($found)->not->toBeNull();
     expect($found->id)->toBe($created->id);
 });
 
-test('find delegation other prefix falls back to root domain', function () {
+test('find delegation other prefix falls back to root domain for single domain', function () {
     $user = $this->createTestUser();
     $created = $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_pki-validation',
     ]);
 
-    // sectigo → _pki-validation，子域回落根域（行为不变）
-    $found = $this->service->findDelegation($user->id, 'sub.example.com', 'sectigo');
+    $found = $this->service->findDelegation($user->id, 'sub.example.com', 'sectigo', true);
 
     expect($found)->not->toBeNull();
     expect($found->id)->toBe($created->id);
@@ -318,7 +308,7 @@ test('find valid delegation returns null for invalid', function () {
     expect($found)->toBeNull();
 });
 
-test('find valid delegation dnsauth ca normalizes www to root when not exact', function () {
+test('find valid delegation dnsauth ca normalizes www to root for single domain', function () {
     $user = $this->createTestUser();
     $created = $this->createTestDelegation($user, [
         'zone' => 'example.com',
@@ -326,8 +316,7 @@ test('find valid delegation dnsauth ca normalizes www to root when not exact', f
         'valid' => true,
     ]);
 
-    // 有意语义变更：digicert（_dnsauth）现 exact=false，www 归一回落根域
-    $found = $this->service->findValidDelegation($user->id, 'www.example.com', 'digicert');
+    $found = $this->service->findValidDelegation($user->id, 'www.example.com', 'digicert', true);
 
     expect($found)->not->toBeNull();
     expect($found->id)->toBe($created->id);
@@ -658,37 +647,6 @@ test('get delegation prefix for ca falls back to default for unknown ca', functi
     expect(CnameDelegationService::getDelegationPrefixForCa('comodo'))->toBe('_dnsauth');
 });
 
-test('is exact for ca defaults to false for all configured cas', function () {
-    expect($this->service->isExactForCa('sectigo'))->toBeFalse();
-    expect($this->service->isExactForCa('certum'))->toBeFalse();
-    expect($this->service->isExactForCa('digicert'))->toBeFalse();
-    expect($this->service->isExactForCa('globalsign'))->toBeFalse();
-});
-
-test('is exact for ca falls back to default for unknown ca', function () {
-    // 未知 ca → config 返回 null → 回落 default.exact (false)
-    expect($this->service->isExactForCa('unknown'))->toBeFalse();
-    expect($this->service->isExactForCa(''))->toBeFalse();
-});
-
-test('is exact for ca honors env override true', function () {
-    // 在测试内覆盖 config，验证 exact=true 分支被读取（false ?? x 不回落、配置值直读）
-    config(['delegation.ca_map.digicert.exact' => true]);
-
-    expect($this->service->isExactForCa('digicert'))->toBeTrue();
-    // 其他未覆盖的仍 false
-    expect($this->service->isExactForCa('sectigo'))->toBeFalse();
-});
-
-test('is exact for ca honors default override true for unknown ca', function () {
-    config(['delegation.default.exact' => true]);
-
-    // 未知 ca → config 返回 null → 回落 default.exact (now true)
-    expect($this->service->isExactForCa('unknown'))->toBeTrue();
-    // 已配置的 ca（值仍为 false）不受 default 影响
-    expect($this->service->isExactForCa('sectigo'))->toBeFalse();
-});
-
 // ==================== supportedPrefixes（config 派生白名单） ====================
 
 test('supported prefixes derives from config and dedups', function () {
@@ -702,94 +660,52 @@ test('supported prefixes derives from config and dedups', function () {
     expect(array_count_values($prefixes)['_dnsauth'])->toBe(1);
 });
 
-// ==================== resolveZone（创建期 zone 解析，全 ca_map 驱动） ====================
+test('委托按产品、CA 与 SAN 计算独立域', function (string $domains, string $ca, bool $single, array $expected) {
+    expect(CnameDelegationService::requiredZones($domains, $ca, $single))->toBe($expected);
+})->with([
+    ['www.example.co.uk', 'sectigo', true, ['example.co.uk']],
+    ['shop.example.com', 'digicert', true, ['example.com']],
+    ['example.com', 'Certum', true, ['example.com', 'www.example.com']],
+    ['www.example.com', 'Certum', true, ['www.example.com', 'example.com']],
+    ['*.example.com,example.com', 'Certum', true, ['example.com']],
+    ['shop.example.com', 'Certum', true, ['shop.example.com']],
+    ['www.example.com,api.example.com', 'sectigo', false, ['www.example.com', 'api.example.com']],
+    ['WWW.XN--FIQ228C.COM.', 'certum', false, ['www.中文.com']],
+]);
 
-test('resolve zone returns root domain for non exact ca', function () {
-    // sectigo（_pki-validation, exact=false）→ 子域取根域
-    expect($this->service->resolveZone('sub.example.com', 'sectigo'))->toBe('example.com');
-    // digicert（_dnsauth, exact=false）→ 子域取根域（有意语义变更）
-    expect($this->service->resolveZone('sub.example.com', 'digicert'))->toBe('example.com');
-});
-
-test('resolve zone normalizes www to root for non exact ca', function () {
-    expect($this->service->resolveZone('www.example.com', 'sectigo'))->toBe('example.com');
-    expect($this->service->resolveZone('www.example.com', 'digicert'))->toBe('example.com');
-});
-
-test('resolve zone strips wildcard prefix', function () {
-    expect($this->service->resolveZone('*.example.com', 'sectigo'))->toBe('example.com');
-    expect($this->service->resolveZone('*.example.com', 'digicert'))->toBe('example.com');
-});
-
-test('resolve zone converts punycode to unicode', function () {
-    expect($this->service->resolveZone('xn--fiq228c.com', 'sectigo'))->toBe('中文.com');
-});
-
-test('resolve zone returns exact domain for exact ca', function () {
-    config(['delegation.ca_map.digicert.exact' => true]);
-
-    // exact=true：精确域名，不取根域、不归一 www
-    expect($this->service->resolveZone('sub.example.com', 'digicert'))->toBe('sub.example.com');
-    expect($this->service->resolveZone('www.example.com', 'digicert'))->toBe('www.example.com');
-    // 通配符仍去除
-    expect($this->service->resolveZone('*.example.com', 'digicert'))->toBe('example.com');
-});
-
-// ==================== exact=true 精确匹配（覆盖 config，拒绝回落） ====================
-
-test('find delegation exact ca rejects root fallback', function () {
-    config(['delegation.ca_map.digicert.exact' => true]);
-
+test('多域名子域独立保存状态且与根域共用 label，保留已有精确域的历史目标', function () {
     $user = $this->createTestUser();
-    $this->createTestDelegation($user, [
-        'zone' => 'example.com',
-        'prefix' => '_dnsauth',
-    ]);
-
-    // exact=true：子域查不到根域委托（拒绝回落）
-    expect($this->service->findDelegation($user->id, 'sub.example.com', 'digicert'))->toBeNull();
-    // 精确域名能命中
-    expect($this->service->findDelegation($user->id, 'example.com', 'digicert'))->not->toBeNull();
+    $root = $this->service->createOrGet($user->id, 'example.com', '_certum');
+    $root->update(['valid' => true, 'label' => str_repeat('a', 64)]);
+    expect($this->service->findDelegation($user->id, 'www.example.com', 'certum'))->toBeNull();
+    $www = $this->service->createOrGet($user->id, 'www.example.com', '_certum');
+    $legacy = $this->createTestDelegation($user, ['zone' => 'api.example.com', 'prefix' => '_certum']);
+    expect($www->id)->not->toBe($root->id)
+        ->and($www->label)->toBe($root->label)
+        ->and($www->valid)->toBeFalse()
+        ->and($this->service->createOrGet($user->id, 'api.example.com', '_certum')->target_fqdn)->toBe($legacy->target_fqdn);
 });
 
-test('find delegation exact ca does not normalize www', function () {
-    config(['delegation.ca_map.digicert.exact' => true]);
-
+test('补齐条目保留逐 SAN 的凭据边界与独立委托状态', function (string $domains, bool $single, string $reported, string $missing) {
     $user = $this->createTestUser();
-    $this->createTestDelegation($user, [
-        'zone' => 'example.com',
-        'prefix' => '_dnsauth',
-    ]);
-
-    // exact=true：www.example.com 不归一，查不到 example.com 记录
-    expect($this->service->findDelegation($user->id, 'www.example.com', 'digicert'))->toBeNull();
-});
-
-// ==================== 同前缀不同 exact：行为由 ca 而非 prefix 决定 ====================
-
-test('same prefix different exact behaves by ca not prefix', function () {
-    // digicert 与 globalsign 同为 _dnsauth；覆盖 digicert=exact、globalsign 保持 false
-    config(['delegation.ca_map.digicert.exact' => true]);
-    config(['delegation.ca_map.globalsign.exact' => false]);
-
-    $user = $this->createTestUser();
-    $this->createTestDelegation($user, [
-        'zone' => 'example.com',
-        'prefix' => '_dnsauth',
-    ]);
-
-    // 同一 _dnsauth 根域委托 + 同一子域查询：
-    // digicert(exact=true) 拒绝回落 → null
-    expect($this->service->findDelegation($user->id, 'sub.example.com', 'digicert'))->toBeNull();
-    // globalsign(exact=false) 回落根域 → 命中
-    expect($this->service->findDelegation($user->id, 'sub.example.com', 'globalsign'))->not->toBeNull();
-});
-
-test('same prefix different exact resolve zone behaves by ca not prefix', function () {
-    config(['delegation.ca_map.digicert.exact' => true]);
-    config(['delegation.ca_map.globalsign.exact' => false]);
-
-    // digicert(exact=true) → 精确子域；globalsign(exact=false) → 根域；二者同 prefix=_dnsauth
-    expect($this->service->resolveZone('sub.example.com', 'digicert'))->toBe('sub.example.com');
-    expect($this->service->resolveZone('sub.example.com', 'globalsign'))->toBe('example.com');
-});
+    $reportedZone = CnameDelegationService::resolveZone($reported, 'certum', $single);
+    $existing = $this->service->createOrGet($user->id, $reportedZone, '_certum');
+    $existing->update(['valid' => true]);
+    $rows = $this->service->completeValidation(
+        $user->id, $domains, [['domain' => $reported, 'method' => 'txt', 'value' => 'PrivateToken']],
+        ['ca' => 'certum', 'is_delegate' => true, 'method' => 'txt'], $single,
+    );
+    $rows = collect($rows)->keyBy('domain');
+    expect($rows)->toHaveCount(2)
+        ->and($rows[$reported]['value'])->toBe('PrivateToken')
+        ->and($rows[$missing])->not->toHaveKey('value');
+    if ($single) {
+        expect($rows[$missing]['delegation_id'])->not->toBe($rows[$reported]['delegation_id'])
+            ->and($rows[$missing]['delegation_valid'])->toBeFalse();
+    } else {
+        expect($rows[$missing]['delegation_id'])->toBe($rows[$reported]['delegation_id']);
+    }
+})->with([
+    ['example.com', true, 'example.com', 'www.example.com'],
+    ['*.example.com,example.com', false, '*.example.com', 'example.com'],
+]);

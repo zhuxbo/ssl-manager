@@ -80,6 +80,7 @@ test('handle order returns false when validation empty', function () {
 
 test('handle order returns true when all processed', function () {
     $user = $this->createTestUser();
+    $delegation = $this->createTestDelegation($user);
     $product = $this->createTestProduct();
     $order = $this->createTestOrder($user, $product);
     $this->createTestCert($order, [
@@ -90,6 +91,7 @@ test('handle order returns true when all processed', function () {
                 'domain' => 'example.com',
                 'value' => 'token123',
                 'auto_txt_written' => true,
+                'delegation_id' => $delegation->id,
             ],
         ],
     ]);
@@ -137,32 +139,64 @@ test('handle order routes each delegation write through its bound proxy domain',
         ->each->toHaveKey('auto_txt_written', true);
 });
 
-test('handle order uses the persisted delegation id instead of rematching the domain', function () {
+test('同步更换 Certum owner 时委托写入任务不覆盖新的验证记录', function () {
     $user = $this->createTestUser();
-    $product = $this->createTestProduct(['ca' => 'sectigo']);
+    $product = $this->createTestProduct(['ca' => 'certum']);
+    $order = $this->createTestOrder($user, $product);
+    $delegation = $this->createTestDelegation($user, ['zone' => 'api.example.com', 'prefix' => '_certum']);
+    $cert = $this->createTestCert($order, [
+        'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true],
+        'validation' => [[
+            'domain' => 'api.example.com', 'host' => '_certum.api', 'value' => 'OldToken', 'method' => 'txt',
+            'delegation_id' => $delegation->id,
+        ]],
+    ]);
+    $fresh = [[
+        'domain' => 'api.example.com', 'host' => '_certum.example.com', 'value' => 'NewToken', 'method' => 'txt',
+        'is_delegate' => false,
+    ]];
+    $dns = Mockery::mock(DelegationDnsService::class);
+    $dns->shouldReceive('setTxtByLabel')->once()->with($delegation->proxy_domain, $delegation->label, ['OldToken'])
+        ->andReturnUsing(function () use ($cert, $fresh) {
+            $cert->update(['validation' => $fresh]);
+
+            return true;
+        });
+    $property = new ReflectionProperty($this->service, 'dnsService');
+    $property->setValue($this->service, $dns);
+
+    expect($this->service->handleOrder($order->fresh()))->toBeFalse()
+        ->and($cert->fresh()->validation)->toBe($fresh)
+        ->and($this->service->shouldProcessDelegation($order->fresh()))->toBeFalse();
+});
+
+test('多域名旧订单写入前纠正跨域绑定，已有写入标记也需重写', function () {
+    $user = $this->createTestUser();
+    $product = $this->createTestProduct(['ca' => 'digicert']);
     $order = $this->createTestOrder($user, $product);
     $persisted = $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'proxy_domain' => 'persisted-proxy.example.com',
     ]);
-    $this->createTestDelegation($user, [
+    $exact = $this->createTestDelegation($user, [
         'zone' => 'sub.example.com',
         'proxy_domain' => 'rematched-proxy.example.com',
     ]);
     $this->createTestCert($order, [
-        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'sectigo', 'dns' => ['host' => '_dnsauth']],
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'digicert', 'dns' => ['host' => '_dnsauth']],
         'validation' => [[
             'host' => '_dnsauth.sub.example.com',
             'domain' => 'sub.example.com',
             'value' => 'PERSISTED-TOKEN',
             'delegation_id' => $persisted->id,
+            'auto_txt_written' => true,
         ]],
     ]);
 
     $dns = Mockery::mock(DelegationDnsService::class);
     $dns->shouldReceive('setTxtByLabel')
         ->once()
-        ->with('persisted-proxy.example.com', $persisted->label, ['PERSISTED-TOKEN'])
+        ->with('rematched-proxy.example.com', $exact->label, ['PERSISTED-TOKEN'])
         ->andReturnTrue();
     $property = new ReflectionProperty($this->service, 'dnsService');
     $property->setValue($this->service, $dns);
@@ -619,19 +653,12 @@ test('collect txt records skips when no delegation found', function () {
     expect($updatedValidation[0])->not->toHaveKey('auto_txt_written');
 });
 
-// ==================== CA 驱动回落（修复退化 bug 的核心）====================
-
-// 核心用例：回落型 CA（sectigo，exact=false）委托记录建在根域 example.com，
-// 证书域名是子域 sub.example.com，DCV host 为 _pki-validation.sub.example.com。
-// splitPrefixAndZone 得到 zone=sub.example.com（子域），必须按 ca 回落到根域委托。
-// 修复前用 findExact(sub.example.com) → 漏匹配 → 静默跳过；
-// 修复后用 findDelegation(sub.example.com, 'sectigo') → 回落根域 → 命中。
-test('collect txt records falls back to root delegation for subdomain (sectigo)', function () {
+test('非 Certum 单域名旧 SAN 主机按根域委托写入', function () {
     $user = $this->createTestUser();
-    $product = $this->createTestProduct(['ca' => 'sectigo']);
+    $product = $this->createTestProduct(['ca' => 'sectigo', 'total_max' => 1]);
     $order = $this->createTestOrder($user, $product);
 
-    // 委托记录建在根域（回落型 CA 一条覆盖所有子域）
+    // 委托记录建在根域（单域名产品）
     $delegation = $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_pki-validation',
@@ -666,13 +693,12 @@ test('collect txt records falls back to root delegation for subdomain (sectigo)'
     expect($hasChanges)->toBeTrue();
 });
 
-// 同样回落型 CA（certum，_certum 前缀），子域回落根域
-test('collect txt records falls back to root delegation for subdomain (certum)', function () {
+test('Certum 子域不能使用根域委托记录', function () {
     $user = $this->createTestUser();
     $product = $this->createTestProduct(['ca' => 'certum']);
     $order = $this->createTestOrder($user, $product);
 
-    $delegation = $this->createTestDelegation($user, [
+    $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_certum',
         'valid' => true,
@@ -697,10 +723,9 @@ test('collect txt records falls back to root delegation for subdomain (certum)',
     $order->refresh();
     [$txtRecords, $updatedValidation, $hasChanges] = $method->invoke($this->service, $order);
 
-    expect($txtRecords)->toHaveCount(1);
-    expect($updatedValidation[0]['delegation_id'])->toBe($delegation->id);
-    expect($updatedValidation[0]['auto_txt_written'])->toBeTrue();
-    expect($hasChanges)->toBeTrue();
+    expect($txtRecords)->toBeEmpty();
+    expect($updatedValidation[0])->not->toHaveKey('delegation_id');
+    expect($hasChanges)->toBeFalse();
 });
 
 // 根域证书也能命中（不回落也对，回归保护）
@@ -739,11 +764,7 @@ test('collect txt records matches root delegation for root domain (sectigo)', fu
     expect($hasChanges)->toBeTrue();
 });
 
-// exact=true 的 CA（用 config 覆盖 digicert 为 exact）：子域不回落根域 → miss
-// 证明 CA 驱动语义被正确传导（exact 行为与 findDelegation 一致）
-test('collect txt records does not fall back for exact ca subdomain', function () {
-    config()->set('delegation.ca_map.digicert.exact', true);
-
+test('多域名 DigiCert 子域不能使用根域委托', function () {
     $user = $this->createTestUser();
     $product = $this->createTestProduct(['ca' => 'digicert']);
     $order = $this->createTestOrder($user, $product);
@@ -922,8 +943,9 @@ test('精准清理保留其他 processing 证书引用的相同目标和值', fu
     $cert = $this->createTestCert($this->createTestOrder($user, $this->createTestProduct()), [
         'status' => 'active', 'validation' => $validation,
     ]);
+    $sibling = $this->createTestDelegation($user, ['zone' => 'www.example.com', 'label' => $delegation->label]);
     $this->createTestCert($this->createTestOrder($user, $this->createTestProduct()), [
-        'status' => $status, 'validation' => $validation,
+        'status' => $status, 'validation' => [['delegation_id' => $sibling->id, 'value' => 'shared-token']],
     ]);
     $dns = Mockery::mock(DelegationDnsService::class);
     if ($protected) {
@@ -974,12 +996,12 @@ test('异步清理任务序列化后仍使用入队时的原证书验证快照',
 
 test('委托任务返回服务商安全错误且不标记写入成功', function () {
     $user = $this->createTestUser();
-    $product = $this->createTestProduct(['ca' => 'sectigo']);
+    $product = $this->createTestProduct(['ca' => 'digicert']);
     $order = $this->createTestOrder($user, $product);
     configureAutoDcvProxyDomain('proxy.example.com');
     $delegation = $this->createTestDelegation($user, ['zone' => 'example.com', 'proxy_domain' => 'proxy.example.com']);
     $cert = $this->createTestCert($order, [
-        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'sectigo'],
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'digicert'],
         'validation' => [[
             'domain' => 'example.com', 'host' => '_dnsauth.example.com',
             'value' => 'test-token', 'delegation_id' => $delegation->id,

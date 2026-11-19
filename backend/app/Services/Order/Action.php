@@ -19,6 +19,7 @@ use App\Models\Task;
 use App\Models\Transaction;
 use App\Services\Acme\Api\Api as AcmeApi;
 use App\Services\Delegation\AutoDcvTxtService;
+use App\Services\Delegation\CnameDelegationService;
 use App\Services\Notification\CertificateProductType;
 use App\Services\Notification\DTOs\NotificationIntent;
 use App\Services\Notification\NotificationCenter;
@@ -30,6 +31,7 @@ use App\Services\Order\Traits\ActionDocumentTrait;
 use App\Services\Order\Traits\ActionFileTrait;
 use App\Services\Order\Traits\ActionTrait;
 use App\Services\Order\Utils\ChainVerifier;
+use App\Services\Order\Utils\DnsHost;
 use App\Services\Order\Utils\FindUtil;
 use App\Services\Order\Utils\OrderUtil;
 use App\Services\Order\Utils\VerifyUtil;
@@ -516,10 +518,13 @@ class Action
 
             $order->latestCert->api_id = $apiId;
             $order->latestCert->cert_apply_status = $result['data']['cert_apply_status'] ?? 0;
-            $order->latestCert->dcv = $this->mergeDcv($result['data']['dcv'] ?? null, $order->latestCert->dcv);
-            $order->latestCert->validation = isset($result['data']['validation'])
-                ? $this->mergeValidation($result['data']['validation'], $order->latestCert->validation ?? [])
-                : $order->latestCert->validation;
+            $apiDcv = $result['data']['dcv'] ?? null;
+            $previousDcv = $order->latestCert->dcv;
+            $order->latestCert->dcv = $this->mergeDcv($apiDcv, $previousDcv);
+            $order->latestCert->validation = $this->orderValidation(
+                $order, $result['data']['validation'] ?? null, $order->latestCert->validation, $apiDcv,
+                $previousDcv, $order->latestCert->dcv, $order->latestCert->alternative_names,
+            );
             $order->latestCert->status = 'processing';
             $order->latestCert->save();
 
@@ -605,12 +610,38 @@ class Action
         }
 
         // 合并 dcv（保留委托验证标记）
-        $data['dcv'] = $this->mergeDcv($data['dcv'] ?? null, $cert->dcv);
+        $apiDcv = $data['dcv'] ?? null;
+        $apiValidation = $data['validation'] ?? null;
+        $signedCertum = strtolower($cert->dcv['ca'] ?? $order->product->ca ?? '') === 'certum'
+            && (($data['status'] ?? null) === 'active' || (! empty($data['issued_at']) && ! empty($data['cert'])));
+        // 已签发快照显式清空时丢弃旧挑战。待验证响应可能暂未取得 DCV，仍按增量合并。
+        $emptySignedDcv = $signedCertum && array_key_exists('dcv', $data) && $apiDcv === null;
+        $emptySignedValidation = $signedCertum && array_key_exists('validation', $data) && $apiValidation === null;
+        $clearDcv = $apiDcv === null && ($emptySignedDcv || $emptySignedValidation);
+        $clearValidation = $apiValidation === null && ($emptySignedValidation || $emptySignedDcv);
+        // 保留重签会读取的原验证方式；已签发的历史挑战值和文件内容可以清除。
+        $methodOnly = array_intersect_key($cert->dcv ?? [], array_flip(['method', 'is_delegate', 'ca']));
+        $data['dcv'] = $clearDcv ? ($methodOnly ?: null) : $this->mergeDcv($apiDcv, $cert->dcv);
 
-        // 合并 validation
-        $data['validation'] = isset($data['validation'])
-            ? $this->mergeValidation($data['validation'], $cert->validation ?? [])
-            : $cert->validation;
+        if (! $clearValidation && $apiValidation === null && $cert->validation && isset($apiDcv['method'])) {
+            $domains = is_string($data['alternative_names'] ?? null)
+                ? explode(',', $data['alternative_names'])
+                : array_column($cert->validation, 'domain');
+            $apiValidation = array_map(fn (string $domain): array => ['domain' => $domain], array_filter($domains));
+        }
+        $data['validation'] = match (true) {
+            $clearValidation => null,
+            $apiValidation === null => $cert->validation,
+            default => $this->orderValidation(
+                $order, $apiValidation, $clearDcv ? [] : $cert->validation, $apiDcv,
+                $clearDcv ? null : $cert->dcv, $data['dcv'], $data['alternative_names'] ?? $cert->alternative_names,
+            ),
+        };
+        $hasDelegation = fn (array $item): bool => ! empty($item['delegation_id']) || ($item['is_delegate'] ?? null) === true;
+        if (! empty($data['dcv']['is_delegate']) && ! $clearValidation && ($apiValidation !== null
+            && array_filter($cert->validation ?? [], $hasDelegation) && ! array_filter($data['validation'], $hasDelegation))) {
+            unset($data['dcv']['is_delegate'], $data['dcv']['ca']);
+        }
 
         is_array($data['contact'] ?? null) && $order->contact = array_merge($order->contact ?? [], $data['contact']);
         is_array($data['organization'] ?? null) && $order->organization = array_merge($order->organization ?? [], $data['organization']);
@@ -1030,6 +1061,52 @@ class Action
         $this->success();
     }
 
+    private function orderValidation(
+        Order $order,
+        ?array $upstream,
+        ?array $previous,
+        ?array $apiDcv,
+        ?array $previousDcv,
+        ?array $dcv,
+        ?string $domains,
+    ): ?array {
+        if ($upstream === null) {
+            return $previous;
+        }
+
+        $delegated = ! empty($dcv['is_delegate']) && strtolower($dcv['method'] ?? '') === 'txt' && $domains;
+        if ($delegated) {
+            $dcv['ca'] ??= $order->product->ca ?? '';
+            // 在合并前提供本地所需主机，首次返回的赠送域也能绑定；实际主机变更仍由 mergeValidation 解绑。
+            $ca = $dcv['ca'];
+            $singleDomain = (int) $order->product->total_max === 1;
+            $zones = CnameDelegationService::requiredZones($domains, $ca, $singleDomain);
+            $previous ??= [];
+            $known = array_map(fn ($row) => DnsHost::normalize($row['domain'] ?? ''), $previous);
+            foreach ($upstream as $row) {
+                $domain = $row['domain'] ?? '';
+                $zone = CnameDelegationService::resolveZone($domain, $ca, $singleDomain);
+                if (! in_array(DnsHost::normalize($domain), $known, true) && in_array($zone, $zones, true)) {
+                    $owner = CnameDelegationService::getDelegationPrefixForCa($ca).'.'.$zone;
+                    $previous[] = ['domain' => $domain, 'method' => 'txt', 'host' => DnsHost::normalize($owner).'.'];
+                }
+            }
+        }
+
+        $validation = $this->mergeValidation(
+            $upstream, $previous ?? [], $apiDcv, $previousDcv, (int) $order->product->total_max === 1,
+            $dcv['ca'] ?? $order->product->ca ?? '',
+        );
+        if (! $delegated || ($validation && ! collect($validation)->contains(fn ($row) => strtolower($row['method'] ?? '') === 'txt' && ($row['is_delegate'] ?? null) !== false))) {
+            return $validation;
+        }
+
+        return app(CnameDelegationService::class)->completeValidation(
+            $order->user_id, $domains, $validation, $dcv, (int) $order->product->total_max === 1,
+            previous: $previous ?? [],
+        );
+    }
+
     /**
      * 修改验证方法
      */
@@ -1057,6 +1134,7 @@ class Action
                 $cert->alternative_names,
                 $order->user_id,
                 true,
+                (int) $order->product->total_max === 1,
             );
         } elseif ($cert->status === 'processing') {
             $newDcv = $this->generateDcv(
@@ -1067,16 +1145,19 @@ class Action
             );
             $apiMethod = $method === 'delegation' ? 'txt' : $method;
             $result = $this->api->updateDCV($orderId, $apiMethod);
-            $cert->dcv = $this->mergeDcv($result['data']['dcv'] ?? null, $newDcv);
+            $apiDcv = $result['data']['dcv'] ?? null;
+            $cert->dcv = $this->mergeDcv($apiDcv, $newDcv);
             $localValidation = $this->generateValidation(
                 $cert->dcv,
                 $cert->alternative_names,
                 $order->user_id,
                 true,
+                (int) $order->product->total_max === 1,
             ) ?? [];
-            $cert->validation = isset($result['data']['validation'])
-                ? $this->mergeValidation($result['data']['validation'], $localValidation)
-                : $localValidation;
+            $cert->validation = $this->orderValidation(
+                $order, $result['data']['validation'] ?? null, $localValidation, $apiDcv,
+                $cert->dcv, $cert->dcv, $cert->alternative_names,
+            );
         } else {
             $this->error('此订单状态不支持修改验证方法，请刷新页面查看');
         }
@@ -1094,7 +1175,7 @@ class Action
         // $result 仅在 processing 分支赋值，其他分支由 ?? 兜底
         $this->success([
             'dcv' => $result['data']['dcv'] ?? $cert->dcv,
-            'validation' => $result['data']['validation'] ?? $cert->validation,
+            'validation' => $method === 'delegation' ? $cert->validation : ($result['data']['validation'] ?? $cert->validation),
         ]);
     }
 

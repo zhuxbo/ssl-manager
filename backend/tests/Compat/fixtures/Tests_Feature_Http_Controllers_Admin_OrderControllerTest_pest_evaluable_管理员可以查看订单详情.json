@@ -43,6 +43,7 @@
                         "name": "string",
                         "product_type": "string",
                         "ca": "string",
+                        "total_max": "integer",
                         "refund_period": "integer",
                         "renew": "integer",
                         "reissue": "integer",

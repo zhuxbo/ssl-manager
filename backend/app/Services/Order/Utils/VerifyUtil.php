@@ -149,11 +149,12 @@ class VerifyUtil
      *  - 不可判定（含邮箱验证、本地未命中或外联失败）→ code=0 + dns_tools_down=true（触发连续 N 建 sync 安全网）。
      * dnsTools 有节点应答时不打 dns_tools_down 标记；本地也未命中时保留最后一个远端失败诊断。
      */
-    public static function verifyValidation(array $validation): array
+    public static function verifyValidation(array $validation, ?string $ca = null, bool $single = false, array $dcv = [], string $domains = ''): array
     {
         $urls = self::getDnsToolsUrls();
-
-        // dnsTools 是可选增强渠道；未配置是正常的纯本地模式，不应记录故障或触发 infra-down 安全网。
+        if (in_array(strtolower($dcv['method'] ?? $validation[0]['method'] ?? ''), ['cname', 'txt'], true)) {
+            return DnsValidation::verify($validation, $ca ?? '', $single, $dcv, $domains, $urls);
+        }
         if (empty($urls)) {
             return self::localValidationResult($validation, '本地 DCV 验证未通过');
         }
@@ -235,7 +236,14 @@ class VerifyUtil
         string $failureMsg,
         bool $dnsToolsDown = false,
     ): array {
-        $local = self::verifyValidationLocal($validation);
+        $local = $validation !== [];
+        foreach ($validation as $item) {
+            $method = strtolower($item['method'] ?? '');
+            if (! in_array($method, ['file', 'http', 'https'], true) || ! self::verifyFileValidationLocal($item, $method)) {
+                $local = false;
+                break;
+            }
+        }
 
         if ($local === true) {
             // 本地 DNS 确认有效 → 走既有 revalidate 自愈（CA 权威复核，本地 false-pass 仅多一次 revalidate、不误签）
@@ -254,87 +262,6 @@ class VerifyUtil
         }
 
         return $result;
-    }
-
-    /**
-     * 本地 DCV 兜底判定（F2-1）。
-     *
-     * TXT/CNAME 钉死 DnsResolver，绝不复用会重打 dnsTools 的 queryTxtRecords；file/http/https
-     * 直接读取验证链接，拒绝私网/保留地址、跨域链接、重定向和超大响应。全部项目命中才返回 true。
-     * 邮箱验证无法从本地观测 CA 收件人是否已确认，保持不可判定并交同步任务读取 CA 权威状态。
-     *
-     * @return bool|null true=全部命中；null=不可判定
-     */
-    private static function verifyValidationLocal(array $validation): ?bool
-    {
-        $resolver = null;
-        $sawVerifiableItem = false;
-
-        foreach ($validation as $item) {
-            $method = strtolower($item['method'] ?? '');
-
-            if (in_array($method, ['file', 'http', 'https'], true)) {
-                if (! self::verifyFileValidationLocal($item, $method)) {
-                    return null;
-                }
-                $sawVerifiableItem = true;
-
-                continue;
-            }
-
-            // 邮箱/admin 等验证依赖 CA 侧确认状态，本机无法直接判定
-            if (! in_array($method, ['txt', 'cname'], true)) {
-                return null;
-            }
-
-            $resolver ??= app(DnsResolver::class);
-
-            $expected = (string) ($item['value'] ?? '');
-            $host = (string) ($item['host'] ?? '');
-            if ($expected === '' || $host === '') {
-                return null; // 缺判据 → 不可判定
-            }
-
-            // 裸前缀（无点）host 用 domain 补全成 FQDN（镜像 AutoDcvTxtService::collectTxtRecords）：
-            // 主力 CA 的 host 常为裸前缀（_<md5>/_certum/_pki-validation），dns_get_record 查单标签名
-            // 恒空 → 本地兜底对这些订单结构性失效。已是 FQDN（含点）的 host 保持不变。
-            if (! str_contains($host, '.')) {
-                $domain = ltrim((string) ($item['domain'] ?? ''), '*.');
-                if ($domain === '') {
-                    return null; // 无 domain 可补 → 不可判定（不对无意义单标签查询、不 false-negative）
-                }
-                $host = $host.'.'.$domain;
-            }
-
-            $sawVerifiableItem = true;
-
-            if ($method === 'txt') {
-                $hit = false;
-                foreach ($resolver->txt($host) as $txtValue) {
-                    if (trim((string) $txtValue) === trim($expected)) {
-                        $hit = true;
-                        break;
-                    }
-                }
-                if (! $hit) {
-                    return null; // 未命中 → 不可判定（不 false-negative）
-                }
-            } else { // cname
-                $target = strtolower(rtrim($expected, '.'));
-                $hit = false;
-                foreach ($resolver->cname($host) as $cnameTarget) {
-                    if (strtolower(rtrim((string) $cnameTarget, '.')) === $target) {
-                        $hit = true;
-                        break;
-                    }
-                }
-                if (! $hit) {
-                    return null;
-                }
-            }
-        }
-
-        return $sawVerifiableItem ? true : null;
     }
 
     /**

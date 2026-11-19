@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Services\Delegation\DnsResolver;
+use App\Services\Order\Utils\DnsHost;
+use App\Services\Order\Utils\DnsValidation;
 use App\Services\Order\Utils\DomainUtil;
 use App\Services\Order\Utils\VerifyUtil;
 use Illuminate\Http\Request;
@@ -31,9 +33,11 @@ class DcvController extends Controller
     {
         $data = Validator::make(['items' => $request->json()->all()], [
             'items' => ['required', 'array', 'list', 'min:1', 'max:1'],
-            'items.*' => ['required', 'array:domain,method,host,value,link,name,content'],
+            'items.*' => ['required', 'array:domain,method,host,value,link,name,content,single_domain,ca'],
             'items.*.domain' => ['required', 'string', 'max:253'],
             'items.*.method' => ['required', 'in:txt,cname,file,http,https,email,admin'],
+            'items.*.single_domain' => ['sometimes', 'boolean'],
+            'items.*.ca' => ['nullable', 'string', 'max:100'],
             'items.*.host' => ['nullable', 'string', 'max:253'],
             'items.*.value' => ['nullable', 'string', 'max:8192'],
             'items.*.link' => ['nullable', 'string', 'max:2048'],
@@ -47,20 +51,17 @@ class DcvController extends Controller
             $method = $item['method'];
             $result = ['domain' => $domain, 'matched' => 'unknown', 'value' => '', 'error' => '此验证方式需由 CA 确认'];
             if (in_array($method, ['txt', 'cname'], true)) {
-                $host = $item['host'] ?? '@';
-                $zone = preg_replace('/^\*\./', '', $domain);
-                $host = $host === '@' ? $zone : (str_contains($host, '.') ? $host : "$host.$zone");
-                $host = $this->dnsHost($host);
+                $recordHost = $item['host'] ?? '@';
+                $prefix = explode('.', DnsHost::normalize($recordHost), 2)[0];
+                $ca = strtolower($item['ca'] ?? ($prefix === '_certum' ? 'certum' : ''));
+                $host = $this->dnsHost(DnsHost::validationOwner($recordHost, $domain, $ca, (bool) ($item['single_domain'] ?? false), $method));
                 $records = $resolver->queryRecords($host, strtoupper($method));
                 $result['query'] = $host;
                 $result['error'] = '本地 DNS 检测服务不可用';
                 if ($records !== null) {
                     $values = array_column($records, 'value');
                     $expected = trim($item['value'] ?? '');
-                    $normalize = $method === 'cname'
-                        ? fn (string $value): string => strtolower(rtrim(DomainUtil::convertToAscii(trim($value)), '.'))
-                        : fn (string $value): string => trim($value);
-                    $matched = $expected !== '' && in_array($normalize($expected), array_map($normalize, $values), true);
+                    $matched = DnsValidation::matches($records, $host, strtoupper($method), $expected, $method === 'cname' || (! empty($item['single_domain']) && $ca === 'certum'));
                     $result['value'] = implode(', ', $values);
                     $result['matched'] = $matched ? 'true' : 'false';
                     $result['error'] = $matched ? '' : '验证未通过';

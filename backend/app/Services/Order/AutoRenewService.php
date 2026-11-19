@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Services\Order;
 
-use App\Models\CnameDelegation;
 use App\Models\Order;
 use App\Models\User;
 use App\Services\Delegation\CnameDelegationService;
@@ -133,66 +132,20 @@ class AutoRenewService
      *
      * 设计目的：尽可能让自动续签成功发起，而非严格拦截。
      * - 缺失委托记录时自动创建（首次创建后 DNS 未配置会验证失败，下次执行时重试）
-     * - 创建/查找策略全 ca_map 驱动：exact 按精确域名；非 exact 按根域（一条覆盖所有子域）
-     * - DNS 验证采用宽松策略：所有 dnsTools + 本地检测全部尝试，任一匹配即有效
-     *
-     * @param  int  $userId  用户ID
-     * @param  string  $domains  域名列表（逗号分隔）
-     * @param  string  $ca  CA名称
-     * @param  array<int, array<string, mixed>>  $sourceValidation  源证书委托快照
-     * @return bool 是否所有域名都有有效委托
+     * - 逐个检测所需委托域，独立记录各个 CNAME 的状态。
      */
-    public function checkDelegationValidity(
-        int $userId,
-        string $domains,
-        string $ca,
-        array $sourceValidation = [],
-    ): bool {
+    public function checkDelegationValidity(int $userId, string $domains, string $ca, bool $singleDomain = false): bool
+    {
         $prefix = CnameDelegationService::getDelegationPrefixForCa($ca);
-        $domainList = explode(',', $domains);
-        $sourceDelegationIds = [];
-        foreach ($sourceValidation as $item) {
-            if (! is_numeric($item['delegation_id'] ?? null)) {
-                continue;
-            }
-
-            $sourceDomain = strtolower(trim((string) ($item['domain'] ?? '')));
-            if ($sourceDomain !== '') {
-                $sourceDelegationIds[$sourceDomain] = (int) $item['delegation_id'];
-            }
-        }
-        $checkedDelegationIds = [];
-
-        foreach ($domainList as $domain) {
-            $domain = trim($domain);
-            if (empty($domain)) {
-                continue;
-            }
-
-            $sourceDelegationId = $sourceDelegationIds[strtolower($domain)] ?? null;
-            $delegation = $sourceDelegationId
-                ? CnameDelegation::where('user_id', $userId)->find($sourceDelegationId)
-                : null;
-            $delegation ??= $this->delegationService->findDelegation($userId, $domain, $ca);
-
-            // 缺失则自动创建（zone 由 ca 派生：exact 精确域名 / 非 exact 根域）
-            if (! $delegation) {
-                $zone = $this->delegationService->resolveZone($domain, $ca);
-                $delegation = $this->delegationService->createOrGet($userId, $zone, $prefix);
-            }
-
-            if (isset($checkedDelegationIds[$delegation->id])) {
-                continue;
-            }
-            $checkedDelegationIds[$delegation->id] = true;
-
-            // 即时验证所有完整委托域，命中结果会校正共享 proxy_domain
+        $valid = true;
+        foreach (CnameDelegationService::requiredZones($domains, $ca, $singleDomain) as $zone) {
+            $delegation = $this->delegationService->createOrGet($userId, $zone, $prefix);
             if (! $this->delegationService->checkAndUpdateValidity($delegation)) {
-                return false;
+                $valid = false;
             }
         }
 
-        return true;
+        return $valid;
     }
 
     /**

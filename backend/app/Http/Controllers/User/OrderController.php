@@ -125,9 +125,9 @@ class OrderController extends BaseController
         $total = $query->count();
         $items = $query->with([
             'product' => function ($query) {
-                $query->select(['id', 'name', 'product_type', 'refund_period']);
+                $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period']);
             }, 'latestCert' => function ($query) {
-                $query->select(['id', 'common_name', 'channel', 'action', 'dcv', 'validation', 'updated_at', 'status', 'amount', 'issuer', 'issued_at', 'expires_at']);
+                $query->select(['id', 'common_name', 'alternative_names', 'channel', 'action', 'dcv', 'validation', 'updated_at', 'status', 'amount', 'issuer', 'issued_at', 'expires_at']);
             },
         ])
             ->select(['id', 'product_id', 'latest_cert_id', 'period', 'amount', 'period_from', 'period_till', 'created_at'])
@@ -174,7 +174,7 @@ class OrderController extends BaseController
     {
         $order = Order::with([
             'product' => function ($query) {
-                $query->select(['id', 'name', 'product_type', 'ca', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
+                $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
             }, 'latestCert',
         ])->find($id);
 
@@ -208,7 +208,7 @@ class OrderController extends BaseController
         $orders = Order::whereIn('id', $ids)
             ->with([
                 'product' => function ($query) {
-                    $query->select(['id', 'name', 'product_type', 'ca', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
+                    $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
                 }, 'latestCert',
             ])
             ->get();

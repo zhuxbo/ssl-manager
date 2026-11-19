@@ -55,7 +55,7 @@ class DelegationCheckCommand extends Command
             foreach ($delegations as $delegation) {
                 $totalCount++;
 
-                if (! $this->hasUsefulCertReference($delegation->user_id, $delegation->zone)) {
+                if (! $this->hasUsefulCertReference($delegation)) {
                     if ($dryRun) {
                         $deletedCount++;
                         $this->warn("✗ 委托 #$delegation->id ($delegation->zone) - 无有效证书引用，将删除 (dry-run)");
@@ -123,8 +123,10 @@ class DelegationCheckCommand extends Command
         }
     }
 
-    private function hasUsefulCertReference(int $userId, string $domain): bool
+    private function hasUsefulCertReference(CnameDelegation $delegation): bool
     {
+        $domain = $delegation->zone;
+        $userId = $delegation->user_id;
         $variants = array_values(array_unique(array_filter([
             strtolower(DomainUtil::convertToAscii($domain)),
             strtolower(DomainUtil::convertToUnicode($domain)),
@@ -133,7 +135,15 @@ class DelegationCheckCommand extends Command
         return Cert::query()
             ->whereIn('status', ['active', 'unpaid', 'pending', 'processing', 'approving', 'cancelling'])
             ->whereHas('order', fn ($query) => $query->where('user_id', $userId))
-            ->where(function ($query) use ($variants): void {
+            ->where(function ($query) use ($variants, $delegation): void {
+                // Certum 单域名仅存裸域 SAN 时仍需保留 www 委托，签发后 validation 可能已清空。
+                $root = DomainUtil::getRootDomain($delegation->zone);
+                if ($delegation->prefix === CnameDelegationService::getDelegationPrefixForCa('certum') && $delegation->zone === 'www.'.$root) {
+                    $query->orWhere(function ($query) use ($root): void {
+                        $query->whereHas('order.product', fn ($product) => $product->where('total_max', 1)->where('ca', 'certum'))
+                            ->whereIn('common_name', [$root, DomainUtil::convertToAscii($root)]);
+                    });
+                }
                 foreach ($variants as $domain) {
                     $query->orWhere(function ($query) use ($domain): void {
                         $query->where('common_name', $domain)

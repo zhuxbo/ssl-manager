@@ -18,6 +18,7 @@ use App\Services\Binary\Exceptions\BinaryNotFoundException;
 use App\Services\Delegation\CnameDelegationService;
 use App\Services\Delegation\DelegationDnsService;
 use App\Services\Order\Utils\CsrUtil;
+use App\Services\Order\Utils\DnsHost;
 use App\Services\Order\Utils\DomainUtil;
 use App\Services\Order\Utils\FilterUtil;
 use App\Services\Order\Utils\FindUtil;
@@ -343,25 +344,11 @@ trait ActionTrait
         }
 
         if ($productType === 'ssl') {
-            // SSL：处理域名、CSR、DCV 验证
-            $params['domains'] ??= '';
-            // 域名大小写不敏感，先 CA 无关地统一小写归一——否则经 API/Deploy 入口提交的
-            // 混合大小写域名会在 replace_san=0 合并时与旧证书小写值 array_unique 去重不掉，
-            // 产生幽灵 SAN 多扣费，并把混合大小写外发上游/CA。
-            $params['domains'] = DomainUtil::lowercaseDomains($params['domains']);
-            // 仅 Certum 产品把 punycode 域名转回中文（Unicode）；其他 CA 保持原样（punycode）
-            if (($params['product']['ca'] ?? '') === 'certum') {
-                $params['domains'] = DomainUtil::convertToUnicodeDomains($params['domains']);
-            }
-
-            if ($params['product']['gift_root_domain'] ?? 0) {
-                $cert['alternative_names'] = DomainUtil::addGiftDomain($params['domains']);
-                // 自动生成CSR还需要调用domains参数
-                $params['domains'] = $cert['alternative_names'];
-            } else {
-                $cert['alternative_names'] = $params['domains'];
-            }
-
+            $updating = in_array($cert['action'], ['renew', 'reissue'], true);
+            $params['domains'] = DomainUtil::certificateDomains(
+                $params['domains'] ?? '', $params['product'], $updating ? $params['last_cert']['alternative_names'] : null,
+            );
+            $cert['alternative_names'] = $params['domains'];
             $cert['common_name'] = explode(',', $cert['alternative_names'])[0];
 
             $san_count = OrderUtil::getSansFromDomains($cert['alternative_names'], $params['product']['gift_root_domain'] ?? 0);
@@ -369,25 +356,10 @@ trait ActionTrait
             $cert['standard_count'] = $san_count['standard_count'] ?? 0;
             $cert['wildcard_count'] = $san_count['wildcard_count'] ?? 0;
 
-            if (in_array($cert['action'], ['renew', 'reissue'])) {
-                // 如果产品不支持替换 SAN，则将原证书中 SAN 添加到当前证书中，重新检查 SAN 数量是否已经超过产品限制, 重新获取 SAN 数量
+            if ($updating) {
                 if (! ($params['product']['replace_san'] ?? 0)) {
-                    $cert['alternative_names'] = $cert['alternative_names'].','.$params['last_cert']['alternative_names'];
-
-                    // 去除重复域名
-                    $cert['alternative_names'] = implode(',', array_unique(explode(',', trim($cert['alternative_names'], ','))));
-
-                    // 重新验证 SAN 数量
                     $validation_result = ValidatorUtil::validateSansMaxCount($params['product'], $cert['alternative_names']);
                     empty(array_filter($validation_result)) || $this->error('SAN数量超过产品限制');
-
-                    // 合并完成后按最终域名集合重新计算，避免赠送根域名跨新旧集合时被重复计数
-                    $san_count = OrderUtil::getSansFromDomains(
-                        $cert['alternative_names'],
-                        $params['product']['gift_root_domain'] ?? 0
-                    );
-                    $cert['standard_count'] = $san_count['standard_count'];
-                    $cert['wildcard_count'] = $san_count['wildcard_count'];
                 }
 
                 if ($cert['action'] === 'reissue') {
@@ -445,15 +417,12 @@ trait ActionTrait
             );
 
             $automaticDelegation = in_array($cert['channel'], ['auto', 'deploy'], true);
-            $sourceValidation = $automaticDelegation && in_array($cert['action'], ['renew', 'reissue'], true)
-                ? ($params['last_cert']['validation'] ?? [])
-                : [];
             $cert['validation'] = $this->generateValidation(
                 $cert['dcv'],
                 $cert['alternative_names'],
                 $params['user_id'] ?? null,
                 ! $automaticDelegation,
-                is_array($sourceValidation) ? $sourceValidation : [],
+                (int) ($params['product']['total_max'] ?? 0) === 1,
             );
 
             // 如果是委托验证，尝试写入 TXT 记录
@@ -543,16 +512,16 @@ trait ActionTrait
      */
     protected function mergeDcv(?array $apiDcv, ?array $newDcv): ?array
     {
-        if ($apiDcv === null) {
+        if (empty($apiDcv)) {
             return $newDcv;
         }
 
-        if ($newDcv === null) {
-            return $apiDcv;
-        }
-
         // 从新 DCV 保留委托验证标记（根据用户当前选择生成）
-        if (! empty($newDcv['is_delegate'])) {
+        unset($apiDcv['is_delegate'], $apiDcv['ca']);
+        $method = strtolower($apiDcv['method'] ?? $newDcv['method'] ?? '');
+        // 历史订单将委托保存为 delegation，上游可返回旧方法名 dns。
+        $legacyDns = $method === 'dns' && in_array(strtolower($newDcv['method'] ?? ''), ['delegation', 'dns'], true);
+        if (($method === 'txt' || $legacyDns) && ! empty($newDcv['is_delegate'])) {
             $apiDcv['is_delegate'] = true;
             if (! empty($newDcv['ca'])) {
                 $apiDcv['ca'] = $newDcv['ca'];
@@ -633,90 +602,31 @@ trait ActionTrait
      * @param  string  $domains  域名列表（逗号分隔）
      * @param  int|null  $userId  用户ID（委托验证时需要）
      * @param  bool  $useDefaultTarget  手工操作是否为订单暂存当前默认委托目标
-     * @param  array  $sourceValidation  自动续费/重签的源证书委托绑定
+     * @param  bool  $singleDomain  产品是否为单域名
      */
     protected function generateValidation(
         array $dcv,
         string $domains,
         ?int $userId = null,
         bool $useDefaultTarget = false,
-        array $sourceValidation = [],
+        bool $singleDomain = false,
     ): ?array {
         $method = strtolower($dcv['method']);
         $isDelegate = $dcv['is_delegate'] ?? false;
-        $domains = explode(',', trim($domains, ','));
+        $domainList = explode(',', trim($domains, ','));
 
-        $sourceDelegationIds = [];
-        foreach ($sourceValidation as $item) {
-            if (! is_array($item) || ! is_numeric($item['delegation_id'] ?? null)) {
-                continue;
-            }
-
-            $sourceDomain = strtolower((string) ($item['domain'] ?? ''));
-            if ($sourceDomain !== '') {
-                $sourceDelegationIds[$sourceDomain] = (int) $item['delegation_id'];
-            }
-        }
-
-        // 委托验证时需要查找委托记录
-        $delegationService = $isDelegate && $userId ? app(CnameDelegationService::class) : null;
-
-        foreach ($domains as $k => $domain) {
+        foreach ($domainList as $k => $domain) {
             if (! $domain) {
                 continue;
             }
 
             $validation[$k] = ['domain' => $domain, 'method' => $method];
 
-            // 标记委托验证
-            if ($isDelegate) {
-                $validation[$k]['is_delegate'] = true;
-
-                // 查找或创建委托记录（全 ca_map 驱动，无 prefix 推断）
-                if ($delegationService) {
-                    $ca = $dcv['ca'] ?? '';
-
-                    // 根据 CA 确定委托前缀（不同 CA 使用不同的验证前缀）
-                    $prefix = CnameDelegationService::getDelegationPrefixForCa($ca);
-
-                    // 自动续费/重签优先沿用源证书已冻结的逻辑委托 ID；缺失时兼容旧数据，
-                    // 再按 CA 规则查找现有委托。手工操作只在订单 validation 暂存当前默认目标，
-                    // 不立即修改共享委托，避免未支付订单取消后破坏旧订单。
-                    $sourceDelegationId = $sourceDelegationIds[strtolower($domain)] ?? null;
-                    $delegation = $sourceDelegationId
-                        ? CnameDelegation::where('user_id', $userId)->find($sourceDelegationId)
-                        : null;
-                    $delegation ??= $delegationService->findDelegation($userId, $domain, $ca);
-
-                    // 找不到则自动创建（zone 由 ca 派生：exact 精确域名 / 非 exact 根域）
-                    if (! $delegation) {
-                        $zone = $delegationService->resolveZone($domain, $ca);
-                        $delegation = $delegationService->createOrGet(
-                            $userId,
-                            $zone,
-                            $prefix,
-                        );
-                    }
-
-                    // 始终保存委托信息（即使 valid=false）
-                    $validation[$k]['delegation_id'] = $delegation->id;
-                    $target = $delegation->target_fqdn;
-                    $valid = $delegation->valid;
-                    if ($useDefaultTarget) {
-                        $defaultProxyDomain = $delegationService->defaultProxyDomain();
-                        if ($delegation->proxy_domain !== $defaultProxyDomain) {
-                            $target = $delegationService->targetForProxyDomain($delegation, $defaultProxyDomain);
-                            $valid = false;
-                        }
-                    }
-                    $validation[$k]['delegation_target'] = $target;
-                    $validation[$k]['delegation_valid'] = $valid;
-                    $validation[$k]['delegation_zone'] = $delegation->zone;
-                }
-            }
-
             if (($method == 'cname' || $method == 'txt') && isset($dcv['dns']['value'])) {
-                $validation[$k]['host'] = $dcv['dns']['host'];
+                $owner = DnsHost::fromTemplate($dcv['dns']['host'] ?? '', $domain);
+                if ($owner !== '') {
+                    $validation[$k]['host'] = DnsHost::relative($owner, $domain);
+                }
                 $validation[$k]['value'] = $dcv['dns']['value'];
             }
 
@@ -730,6 +640,12 @@ trait ActionTrait
             if (in_array($method, ['admin', 'administrator', 'webmaster', 'hostmaster', 'postmaster'])) {
                 $validation[$k]['email'] = $method.'@'.DomainUtil::getRootDomain($domain);
             }
+        }
+
+        if ($isDelegate && $userId && ! empty($validation)) {
+            return app(CnameDelegationService::class)->completeValidation(
+                $userId, $domains, $validation, $dcv, $singleDomain, $useDefaultTarget,
+            );
         }
 
         return $validation ?? null;
@@ -862,9 +778,10 @@ trait ActionTrait
     /**
      * 合并验证信息
      */
-    protected function mergeValidation(array $apiValidation, array $certValidation): array
+    protected function mergeValidation(array $apiValidation, array $certValidation, ?array $apiDcv = null, ?array $certDcv = null, bool $singleDomain = false, string $ca = ''): array
     {
         $localOnlyKeys = [
+            'is_delegate',
             'delegation_id',
             'delegation_target',
             'delegation_zone',
@@ -874,7 +791,7 @@ trait ActionTrait
         ];
         $indexed = [];
         foreach ($certValidation as $item) {
-            $domain = $item['domain'] ?? '';
+            $domain = DnsHost::normalize($item['domain'] ?? '');
             $indexed[$domain] = $item;
         }
 
@@ -885,18 +802,62 @@ trait ActionTrait
             }
 
             $domain = $item['domain'] ?? '';
-            if (isset($indexed[$domain])) {
-                $indexedDomain = $indexed[$domain];
+            $previous = $indexed[DnsHost::normalize($domain)] ?? [];
+            $previousMethod = $previous['method'] ?? $certDcv['method'] ?? '';
+            $item['method'] ??= $apiDcv['method'] ?? ($previousMethod ?: 'admin');
+            $method = strtolower($item['method']);
+            $sameMethod = $previousMethod === '' || strtolower($previousMethod) === $method;
+            if ($certValidation !== [] && $previous === [] && $method === 'txt' && ! empty($certDcv['is_delegate'])) {
+                $item['is_delegate'] = false;
+            }
 
+            if (in_array($method, ['txt', 'cname'], true) && $method === strtolower($apiDcv['method'] ?? '')) {
+                $dns = $apiDcv['dns'] ?? [];
+                if (isset($dns['value']) && (! $sameMethod || ! isset($previous['value']) || $dns['value'] !== ($certDcv['dns']['value'] ?? null))) {
+                    $item['value'] ??= $dns['value'];
+                }
+                if (! $sameMethod || empty($previous['host']) || (isset($dns['host']) && $dns['host'] !== ($certDcv['dns']['host'] ?? null))) {
+                    $owner = DnsHost::fromTemplate($dns['host'] ?? '', $domain);
+                    if ($owner !== '') {
+                        $item['host'] ??= DnsHost::relative($owner, $domain);
+                    }
+                }
+            }
+
+            if ($sameMethod) {
+                $ownerChanged = false;
+                if (in_array($method, ['txt', 'cname'], true) && ! empty($item['host']) && $previous !== []
+                    && strcasecmp($previous['host'] ?? '', $item['host']) !== 0) {
+                    $previousOwner = empty($previous['host'])
+                        ? DnsHost::fromTemplate($certDcv['dns']['host'] ?? '', $domain)
+                        : DnsHost::owner($previous['host'], $previous['delegation_zone'] ?? $domain, legacyBare: true);
+                    $zone = DnsHost::validationZone($domain, $ca, $singleDomain, ! empty($certDcv['is_delegate']) ? 'delegation' : $method);
+                    $newOwner = DnsHost::owner($item['host'], $zone, legacyBare: true);
+                    if ($singleDomain && strtolower($ca) !== 'certum') {
+                        $previousOwner = DnsHost::validationOwner($previousOwner, $domain, $ca, true, $method) ?: $previousOwner;
+                        $newOwner = DnsHost::validationOwner($newOwner, $domain, $ca, true, $method) ?: $newOwner;
+                    }
+                    $ownerChanged = $previousOwner !== '' && $newOwner !== $previousOwner;
+                }
+                if ($ownerChanged && (! empty($previous['delegation_id']) || ! empty($previous['is_delegate']) || ! empty($certDcv['is_delegate']))) {
+                    // A different owner needs a new delegation selection; the writer must not rebind it as legacy data.
+                    $item['is_delegate'] = false;
+                }
+                if ($ownerChanged) {
+                    $item['value'] ??= '';
+                }
                 // F2-2 token 轮换检测：API value 与旧 value 均存在且不等 = 上游轮换了 DCV token。
                 // 此时不带过旧的 auto_txt_written/auto_txt_written_at（= 清标记），令下轮
                 // writeDelegationTxtRecords/collectTxtRecords 重写新 token（upsertTXT append-only，不删旧、不伤兄弟）。
                 // delegation_* 保留（委托未变，仅 token 变）。value 相同或任一缺失 → 不剔除（no-op 护栏，
                 // 防上游 value 不稳定时每轮误判轮换→每轮 append 致活跃 label TXT 累积至上限）。
-                $valueRotated = isset($item['value'], $indexedDomain['value'])
-                    && $item['value'] !== $indexedDomain['value'];
+                $valueRotated = isset($item['value'], $previous['value'])
+                    && $item['value'] !== $previous['value'];
 
-                foreach ($indexedDomain as $key => $value) {
+                foreach ($previous as $key => $value) {
+                    if ($ownerChanged && (in_array($key, $localOnlyKeys, true) || in_array($key, ['value', 'verified', 'error', 'expires_date'], true))) {
+                        continue;
+                    }
                     if ($valueRotated && ($key === 'auto_txt_written' || $key === 'auto_txt_written_at')) {
                         continue;
                     }
@@ -904,10 +865,6 @@ trait ActionTrait
                         $item[$key] = $value;
                     }
                 }
-            }
-
-            if (! isset($item['method'])) {
-                $item['method'] = 'admin';
             }
         }
         unset($item);

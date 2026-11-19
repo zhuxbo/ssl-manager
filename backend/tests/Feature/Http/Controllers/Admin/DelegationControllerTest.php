@@ -166,8 +166,7 @@ test('管理员手工创建已有委托时保留已检测域并保持 ID', funct
         ])->count())->toBe(1);
 });
 
-test('管理员创建委托按 ca 派生 prefix 与 zone', function () {
-    // sectigo → _pki-validation，子域取根域
+test('管理员创建委托保留精确子域并按 CA 派生前缀', function () {
     $response = $this->actingAsAdmin($this->admin)->postJson('/api/admin/delegation', [
         'user_id' => $this->user->id,
         'zone' => 'sub.example.com',
@@ -178,7 +177,7 @@ test('管理员创建委托按 ca 派生 prefix 与 zone', function () {
 
     expect(CnameDelegation::withoutGlobalScopes()->where([
         'user_id' => $this->user->id,
-        'zone' => 'example.com',
+        'zone' => 'sub.example.com',
         'prefix' => '_pki-validation',
     ])->exists())->toBeTrue();
 });

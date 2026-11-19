@@ -1,156 +1,32 @@
 <template>
-  <!-- 委托验证：单条记录时与普通 DCV 格式统一 -->
-  <div
-    v-if="cert.dcv?.is_delegate && uniqueDelegations.length === 1"
-    class="descriptions"
-  >
-    <div style="margin-top: 18px">
-      <el-form-item label="主机记录：" label-width="82px">
-        <el-input
-          :model-value="getDelegationHostInput(uniqueDelegations[0])"
-          spellcheck="false"
-        >
-          <template #suffix>
-            <Copy :copied="getDelegationHostInput(uniqueDelegations[0])" />
-          </template>
-          <template #append
-            >.{{ getDelegationHostSuffix(uniqueDelegations[0]) }}</template
-          >
-        </el-input>
-      </el-form-item>
-      <el-form-item label="解析类型：" label-width="82px">
-        <el-input model-value="CNAME" :disabled="true" style="width: 73px" />
-      </el-form-item>
-      <el-form-item label="记录值：" label-width="82px">
-        <el-input
-          :model-value="uniqueDelegations[0].delegation_target"
-          spellcheck="false"
-        >
-          <template #suffix>
-            <Copy :copied="uniqueDelegations[0].delegation_target" />
-          </template>
-        </el-input>
-      </el-form-item>
-    </div>
-  </div>
-  <!-- 委托验证：多条记录时表格显示 -->
-  <div
-    v-else-if="cert.dcv?.is_delegate && uniqueDelegations.length > 1"
-    class="descriptions"
-  >
-    <div style="margin-bottom: 10px">
-      <table>
-        <thead>
-          <tr>
-            <th style="padding: 8px 8px 8px 0; text-align: left">主机记录</th>
-            <th style="padding: 8px; text-align: center">解析类型</th>
-            <th style="width: 400px; padding: 8px 0 8px 8px; text-align: left">
-              记录值
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(item, index) in uniqueDelegations" :key="index">
-            <td style="padding: 4px 8px 4px 0">
-              <el-input
-                :model-value="getDelegationHostInput(item)"
-                spellcheck="false"
+  <div v-if="dnsRecords.length" class="descriptions">
+    <table>
+      <thead>
+        <tr>
+          <th>主机记录</th>
+          <th>解析类型</th>
+          <th>记录值</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="(record, index) in dnsRecords" :key="index">
+          <td>
+            <el-input :model-value="record.host" spellcheck="false">
+              <template #suffix><Copy :copied="record.host" /></template>
+              <template v-if="record.host !== record.owner" #append
+                >.{{ record.zone }}</template
               >
-                <template #suffix>
-                  <Copy :copied="getDelegationHostInput(item)" />
-                </template>
-                <template #append
-                  >.{{ getDelegationHostSuffix(item) }}</template
-                >
-              </el-input>
-            </td>
-            <td style="padding: 4px 8px; text-align: center">
-              <el-input
-                model-value="CNAME"
-                :disabled="true"
-                style="width: 70px"
-              />
-            </td>
-            <td style="padding: 4px 0 4px 8px">
-              <el-input
-                :model-value="item.delegation_target"
-                spellcheck="false"
-              >
-                <template #suffix>
-                  <Copy :copied="item.delegation_target" />
-                </template>
-              </el-input>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
-  <!-- 普通 DNS 验证：显示 dns 记录信息 -->
-  <div
-    v-else-if="
-      ['cname', 'txt'].includes(cert.dcv?.method) && cert.dcv?.dns?.value
-    "
-    class="descriptions"
-  >
-    <div style="margin-top: 18px">
-      <el-form-item label="主机记录：" label-width="82px">
-        <table v-if="hostIncludeSubDomain" style="width: 100%">
-          <tbody>
-            <tr v-for="(item, index) in cert.validation" :key="index">
-              <td
-                v-if="['cname', 'txt'].includes(item.method?.toLowerCase())"
-                style="padding: 0"
-              >
-                <el-input
-                  :model-value="getHostPrefix(item.host, item.domain)"
-                  spellcheck="false"
-                  :style="{ width: '100%' }"
-                >
-                  <template #suffix>
-                    <Copy :copied="getHostPrefix(item.host, item.domain)" />
-                  </template>
-                  <template v-if="cert.validation?.length > 1" #append
-                    >.{{
-                      getRootDomain(item.domain.replace("*.", ""))
-                    }}</template
-                  >
-                </el-input>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <el-input
-          v-else
-          :model-value="
-            getHostPrefix(cert.dcv?.dns?.host, cert.validation?.[0]?.domain)
-          "
-          spellcheck="false"
-        >
-          <template #suffix>
-            <Copy
-              :copied="
-                getHostPrefix(cert.dcv?.dns?.host, cert.validation?.[0]?.domain)
-              "
-            />
-          </template>
-        </el-input>
-      </el-form-item>
-      <el-form-item label="解析类型：" label-width="82px">
-        <el-input
-          :model-value="cert.dcv?.dns?.type.toUpperCase()"
-          :disabled="true"
-          style="width: 73px"
-        />
-      </el-form-item>
-      <el-form-item label="记录值：" label-width="82px">
-        <el-input :model-value="cert.dcv?.dns?.value" spellcheck="false">
-          <template #suffix>
-            <Copy :copied="cert.dcv?.dns?.value" />
-          </template>
-        </el-input>
-      </el-form-item>
-    </div>
+            </el-input>
+          </td>
+          <td>{{ record.type }}</td>
+          <td>
+            <el-input :model-value="record.value" spellcheck="false">
+              <template #suffix><Copy :copied="record.value" /></template>
+            </el-input>
+          </td>
+        </tr>
+      </tbody>
+    </table>
   </div>
   <div
     v-if="
@@ -237,9 +113,7 @@
       >
       <el-button
         v-if="
-          ((['cname', 'txt'].includes(cert.dcv?.method) &&
-            cert.dcv?.dns?.value) ||
-            cert.dcv?.is_delegate) &&
+          dnsRecords.length &&
           ['unpaid', 'pending', 'processing'].includes(cert.status) &&
           !allVerified
         "
@@ -250,13 +124,13 @@
       >
       <el-button
         v-if="
-          cert.validation?.length > 1 &&
+          validationRows.length > 1 &&
           (['cname', 'txt', 'file', 'http', 'https'].includes(
             cert.dcv?.method
           ) ||
             cert.dcv?.is_delegate) &&
           !allVerified &&
-          (cert.dcv?.dns?.value ||
+          (['cname', 'txt'].includes(cert.dcv?.method) ||
             cert.dcv?.file?.content ||
             cert.dcv?.is_delegate) &&
           ['unpaid', 'pending', 'processing'].includes(cert.status)
@@ -288,12 +162,12 @@
     <table style="width: 100%">
       <tbody>
         <tr>
-          <td v-if="cert.validation?.length > 1" class="index">序号</td>
+          <td v-if="validationRows.length > 1" class="index">序号</td>
           <td class="domain">域名</td>
           <td :style="{ 'text-align': 'right' }">状态</td>
         </tr>
-        <tr v-for="(item, index) in cert.validation" :key="index">
-          <td v-if="cert.validation?.length > 1">{{ Number(index) + 1 }}</td>
+        <tr v-for="(item, index) in validationRows" :key="index">
+          <td v-if="validationRows.length > 1">{{ Number(index) + 1 }}</td>
           <td>
             {{ item.domain }}
             <el-button
@@ -306,7 +180,7 @@
                   'webmaster'
                 ].includes(item.method) &&
                 ['unpaid', 'pending', 'processing'].includes(cert.status) &&
-                (cert.dcv?.dns?.value ||
+                (['cname', 'txt'].includes(cert.dcv?.method) ||
                   cert.dcv?.file?.content ||
                   cert.dcv?.is_delegate)
               "
@@ -397,19 +271,13 @@
         </el-descriptions-item>
         <el-descriptions-item label="验证方式" label-align="right">
           {{
-            currentCheckItem.delegation_id
+            currentCheckItem.delegated
               ? "委托验证 (CNAME)"
               : currentCheckItem.method
           }}
         </el-descriptions-item>
         <!-- 委托验证：CNAME 委托记录 + TXT 验证记录 -->
-        <template v-if="currentCheckItem.delegation_id">
-          <el-descriptions-item label="委托域" label-align="right">
-            {{
-              currentCheckItem.delegation_zone ||
-              currentCheckItem.domain?.replace(/^\*\./, "")
-            }}
-          </el-descriptions-item>
+        <template v-if="currentCheckItem.delegated">
           <!-- CNAME 委托记录检测 -->
           <el-descriptions-item label="CNAME 委托" label-align="right">
             <el-tag
@@ -432,9 +300,7 @@
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="查询主机" label-align="right">
-            {{ getDelegationHostInput(currentCheckItem) }}.{{
-              getDelegationHostSuffix(currentCheckItem)
-            }}
+            {{ currentCheckItem.record?.owner }}
           </el-descriptions-item>
           <el-descriptions-item label="期望指向" label-align="right">
             {{ currentCheckItem.delegation_target }}
@@ -461,7 +327,7 @@
             </span>
           </el-descriptions-item>
           <!-- TXT 验证记录检测（仅在有 TXT 值时显示） -->
-          <template v-if="currentCheckItem.value || cert.dcv?.dns?.value">
+          <template v-if="currentCheckItem.value">
             <el-descriptions-item label="TXT 记录" label-align="right">
               <el-tag
                 size="small"
@@ -486,7 +352,7 @@
               {{ currentCheckItem.delegation_target }}
             </el-descriptions-item>
             <el-descriptions-item label="期望值" label-align="right">
-              {{ currentCheckItem.value || cert.dcv?.dns?.value }}
+              {{ currentCheckItem.value }}
             </el-descriptions-item>
             <el-descriptions-item
               v-if="currentCheckItem.delegation_txt_detected"
@@ -522,15 +388,10 @@
           "
         >
           <el-descriptions-item label="验证记录" label-align="right">
-            {{
-              currentCheckItem.query ||
-              (currentCheckItem.host || cert.dcv?.dns?.host) +
-                "." +
-                getRootDomain(currentCheckItem.domain.replace("*.", ""))
-            }}
+            {{ currentCheckItem.query || currentCheckItem.record?.owner }}
           </el-descriptions-item>
           <el-descriptions-item label="需要的值" label-align="right">
-            {{ currentCheckItem.value || cert.dcv?.dns?.value }}
+            {{ currentCheckItem.value }}
           </el-descriptions-item>
           <el-descriptions-item
             v-if="currentCheckItem.checked !== undefined"
@@ -584,8 +445,22 @@
           </el-descriptions-item>
         </template>
         <el-descriptions-item label="检测状态" label-align="right">
-          <el-tag :type="currentCheckItem.checked ? 'success' : 'danger'">
-            {{ currentCheckItem.checked ? "验证通过" : "验证失败" }}
+          <el-tag
+            :type="
+              currentCheckItem.checked === undefined
+                ? 'info'
+                : currentCheckItem.checked
+                  ? 'success'
+                  : 'danger'
+            "
+          >
+            {{
+              currentCheckItem.checked === undefined
+                ? "未能确认"
+                : currentCheckItem.checked
+                  ? "验证通过"
+                  : "验证失败"
+            }}
           </el-tag>
         </el-descriptions-item>
         <el-descriptions-item
@@ -623,7 +498,14 @@ import { get as getRootDomain } from "psl";
 import * as OrderApi from "@/api/order";
 import ValidationMethods from "./validationMethods.vue";
 import axios from "axios";
-import { queryDnsWithFallback, verifyDcvWithFallback } from "@shared/utils/dcv";
+import {
+  cachedDcvDnsQuery,
+  formatDnsRecords,
+  orderDcvRows,
+  orderDnsRecords,
+  verifyOrderDnsRow,
+  verifyDcvWithFallback
+} from "@shared/utils/dcv";
 import { debounce } from "lodash-es";
 import { useRoute } from "vue-router";
 import { message } from "@shared/utils";
@@ -632,92 +514,18 @@ import { getConfig } from "@/config";
 const get = inject("get") as Function;
 const order = inject("order") as any;
 const cert = inject("cert") as any;
-const hostIncludeSubDomain = computed(() => {
-  let includeSubDomain = false;
-  cert.value?.validation &&
-    cert.value.validation.forEach((item: { host: string }) => {
-      if (item.host && item.host !== cert.value.dcv?.dns?.host)
-        includeSubDomain = true;
-    });
-  return includeSubDomain;
-});
-
-// 空列表时返回 true（无需验证的订单不禁用操作按钮）
-const allVerified = computed(() => {
-  let verified = true;
-  cert.value.validation &&
-    cert.value.validation.forEach((item: { verified: number }) => {
-      if (item.verified != 1) verified = false;
-    });
-  return verified;
-});
-
-// 去除主机记录中的域名后缀，只保留 DNS 提供商需要的主机记录部分
-const getHostPrefix = (host: string, domain: string) => {
-  if (!host || !domain) return host || "";
-  const root =
-    getRootDomain(domain.replace("*.", "")) || domain.replace("*.", "");
-  return host.endsWith("." + root) ? host.slice(0, -(root.length + 1)) : host;
-};
-
-// 获取委托验证前缀
-const getDelegationPrefix = (ca?: string) => {
-  const caLower = (ca || "").toLowerCase();
-  switch (caLower) {
-    case "sectigo":
-    case "comodo":
-      return "_pki-validation";
-    case "certum":
-      return "_certum";
-    default:
-      return "_dnsauth";
-  }
-};
-
-// 委托验证前缀
-const delegationPrefix = computed(() =>
-  getDelegationPrefix(cert.value.dcv?.ca || order.product?.ca)
+const validationRows = ref<ReturnType<typeof orderDcvRows>>([]);
+watch(
+  () => orderDcvRows(cert.value, order.product, getRootDomain),
+  rows => {
+    validationRows.value = rows;
+  },
+  { immediate: true }
 );
-
-// 获取委托验证的域名部分
-const getDelegationZone = (item: any) => {
-  return item.delegation_zone || (item.domain || "").replace(/^\*\./, "");
-};
-
-// 获取委托验证的完整主机记录
-const getDelegationHost = (item: any) => {
-  return `${delegationPrefix.value}.${getDelegationZone(item)}`;
-};
-
-// 委托验证：输入框显示值（_dnsauth 精确匹配时包含子域前缀）
-const getDelegationHostInput = (item: any) => {
-  if (delegationPrefix.value !== "_dnsauth") return delegationPrefix.value;
-  const zone = getDelegationZone(item);
-  const root = getRootDomain(zone) || zone;
-  if (zone === root) return delegationPrefix.value;
-  const sub = zone.slice(0, -(root.length + 1));
-  return `${delegationPrefix.value}.${sub}`;
-};
-
-// 委托验证：append 后缀显示（_dnsauth 时为根域，其他为完整 zone）
-const getDelegationHostSuffix = (item: any) => {
-  if (delegationPrefix.value !== "_dnsauth") return getDelegationZone(item);
-  const zone = getDelegationZone(item);
-  return getRootDomain(zone) || zone;
-};
-
-// 去重后的委托列表（按 delegation_id 去重）
-const uniqueDelegations = computed(() => {
-  if (!cert.value?.validation) return [];
-
-  const seen = new Map();
-  return cert.value.validation.filter((item: any) => {
-    if (!item.delegation_id) return false;
-    if (seen.has(item.delegation_id)) return false;
-    seen.set(item.delegation_id, true);
-    return true;
-  });
-});
+const dnsRecords = computed(() => orderDnsRecords(validationRows.value));
+const allVerified = computed(() =>
+  validationRows.value.every(item => item.verified == 1)
+);
 
 // 获取显示用的验证方法（考虑委托验证标记）
 const getDisplayMethod = (dcv: any) => {
@@ -793,35 +601,7 @@ const updateValidationMethod = (method: string) => {
 
 // 复制所有解析记录（支持委托验证和普通 DNS 验证）
 const copyAllRecords = () => {
-  const records: string[] = [];
-
-  // 委托验证
-  if (cert.value.dcv?.is_delegate) {
-    uniqueDelegations.value.forEach((item: any) => {
-      const zone = getDelegationZone(item);
-      records.push(
-        `域名：${zone}\n主机记录：${getDelegationHostInput(item)}\n解析类型：CNAME\n记录值：${item.delegation_target}`
-      );
-    });
-  }
-  // 普通 DNS 验证
-  else if (hostIncludeSubDomain.value) {
-    cert.value.validation.forEach(
-      (item: { method: string; host: string; domain: string }) => {
-        if (item.method === "cname" || item.method === "txt") {
-          records.push(
-            `域名：${item.domain}\n主机记录：${getHostPrefix(item.host, item.domain)}\n解析类型：${cert.value.dcv.dns.type}\n记录值：${cert.value.dcv.dns.value}`
-          );
-        }
-      }
-    );
-  } else {
-    records.push(
-      `域名：${cert.value.validation[0].domain}\n主机记录：${getHostPrefix(cert.value.dcv.dns.host, cert.value.validation[0].domain)}\n解析类型：${cert.value.dcv.dns.type}\n记录值：${cert.value.dcv.dns.value}`
-    );
-  }
-
-  const text = records.join("\n\n");
+  const text = formatDnsRecords(dnsRecords.value);
   navigator.clipboard
     .writeText(text)
     .then(() => {
@@ -832,136 +612,21 @@ const copyAllRecords = () => {
     });
 };
 
-// 委托验证 CNAME 检测函数
-async function verifyCname(
-  domain: string,
-  host: string,
-  expectedTarget: string
-) {
-  const results = await verifyDcvWithFallback(
-    getConfig()?.DnsTools || [],
-    [{ domain, method: "cname", host, value: expectedTarget }],
-    async (url, data, timeout) =>
-      (await axios.post(url, data, { timeout })).data
-  );
-  const result = results[domain];
-  return {
-    detected_value: result.value || "",
-    checked:
-      result.matched === "unknown" ? undefined : result.matched === "true",
-    error: result.error || (result.matched === "false" ? "验证未通过" : "")
-  };
-}
-
-// 委托验证 TXT 记录检测函数（使用 /api/dns/query 原始查询）
-async function verifyDelegationTxt(targetFqdn: string, expectedValue: string) {
-  try {
-    const data = await queryDnsWithFallback(
-      getConfig()?.DnsTools || [],
-      { domain: targetFqdn, type: "TXT" },
-      async (url, body, timeout) =>
-        (await axios.post(url, body, { timeout })).data
-    );
-    if (data?.code !== 1 || !Array.isArray(data.data?.records)) {
-      return {
-        checked: undefined,
-        detected_value: "",
-        error: data?.msg || "未获取到 DNS 查询结果"
-      };
-    }
-    const txtValues = data.data.records
-      .filter((r: any) => r?.type === "TXT" && typeof r.value === "string")
-      .map((r: any) => r.value.replace(/^"|"$/g, "").trim());
-    if (!txtValues.length) {
-      return { checked: false, detected_value: "", error: "未检测到 TXT 记录" };
-    }
-    const expectedLower = expectedValue.toLowerCase().trim();
-    const matched = txtValues.some(
-      (value: string) => value.toLowerCase() === expectedLower
-    );
-    return {
-      checked: matched,
-      detected_value: txtValues.join(", "),
-      error: matched ? "" : "TXT 记录不匹配"
-    };
-  } catch {
-    return { checked: undefined, detected_value: "", error: "检测服务不可用" };
-  }
-}
-
-// 批量检测函数
-async function batchVerifyValidation(validation: any[], ca?: string) {
-  if (!validation?.length) return validation;
-
-  // 分离委托验证和普通验证
-  const delegationItems = validation.filter((item: any) => item.delegation_id);
-  const normalItems = validation.filter((item: any) => !item.delegation_id);
-
-  // 处理委托验证项
-  const delegationResults: Map<string, any> = new Map();
-  if (delegationItems.length > 0) {
-    // 按 delegation_id 分组去重检测
-    const uniqueDelegationsMap = new Map<string, any>();
-    delegationItems.forEach((item: any) => {
-      if (!uniqueDelegationsMap.has(item.delegation_id)) {
-        uniqueDelegationsMap.set(item.delegation_id, item);
-      }
-    });
-
-    for (const [delegationId, item] of uniqueDelegationsMap) {
-      const zone =
-        item.delegation_zone || (item.domain || "").replace(/^\*\./, "");
-      const cnameResult = await verifyCname(
-        zone,
-        delegationPrefix.value,
-        item.delegation_target
-      );
-
-      // 同时检测 TXT 记录
-      const expectedTxtValue = item.value || cert.value.dcv?.dns?.value;
-      const txtResult = expectedTxtValue
-        ? await verifyDelegationTxt(item.delegation_target, expectedTxtValue)
-        : { checked: true, detected_value: "", error: "" };
-
-      // TXT 冲突检测：CNAME 和 TXT 不能共存于同一名称
-      const cnameHost = `${delegationPrefix.value}.${zone}`;
-      let txtConflict = "";
-      try {
-        const data = await queryDnsWithFallback(
-          getConfig()?.DnsTools || [],
-          { domain: cnameHost, type: "TXT" },
-          async (url, body, timeout) =>
-            (await axios.post(url, body, { timeout })).data
-        );
-        if (data?.code === 1 && Array.isArray(data.data?.records)) {
-          const normalizedHost = cnameHost.toLowerCase().replace(/\.$/, "");
-          // 只检查原主机名的 TXT，排除 CNAME 链目标上的记录。
-          const directTxtRecords = data.data.records.filter(
-            (r: any) =>
-              r?.type === "TXT" &&
-              r.value &&
-              typeof r.name === "string" &&
-              r.name.toLowerCase().replace(/\.$/, "") === normalizedHost
-          );
-          if (directTxtRecords.length > 0) {
-            txtConflict = `检测到 ${cnameHost} 存在 TXT 记录，TXT 和 CNAME 同名共存会导致委托不生效，请删除 TXT 记录`;
-          }
-        }
-      } catch {
-        // 非关键检测，忽略错误。
-      }
-
-      delegationResults.set(delegationId, {
-        cname_checked: cnameResult.checked,
-        cname_detected: cnameResult.detected_value || "",
-        cname_error: cnameResult.error || "",
-        txt_checked: txtResult.checked,
-        txt_detected: txtResult.detected_value || "",
-        txt_error: txtResult.error || "",
-        txt_conflict: txtConflict,
-        checked: cnameResult.checked && txtResult.checked,
-        error: ""
-      });
+async function batchVerifyValidation(validation: any[]) {
+  const hosts = getConfig()?.DnsTools || [];
+  const post = async (url: string, data: unknown, timeout: number) =>
+    (await axios.post(url, data, { timeout })).data;
+  const query = cachedDcvDnsQuery(hosts, post);
+  const checks = new Map();
+  const normalItems = [];
+  for (const item of validation) {
+    if (
+      item.delegated ||
+      ["txt", "cname"].includes(item.method?.toLowerCase())
+    ) {
+      checks.set(item, await verifyOrderDnsRow(query, item));
+    } else {
+      normalItems.push(item);
     }
   }
 
@@ -973,10 +638,7 @@ async function batchVerifyValidation(validation: any[], ca?: string) {
     };
 
     // 根据验证方法添加相应字段
-    if (["txt", "cname"].includes(baseData.method)) {
-      baseData.host = item.host || cert.value.dcv?.dns?.host || "@";
-      baseData.value = item.value || cert.value.dcv?.dns?.value;
-    } else if (["file", "http", "https"].includes(baseData.method)) {
+    if (["file", "http", "https"].includes(baseData.method)) {
       const protocol = baseData.method === "file" ? "" : baseData.method + ":";
       baseData.link =
         item.link ||
@@ -988,31 +650,10 @@ async function batchVerifyValidation(validation: any[], ca?: string) {
     return baseData;
   });
 
-  const normalResults = await verifyDcvWithFallback(
-    getConfig()?.DnsTools || [],
-    requestData,
-    async (url, data, timeout) =>
-      (await axios.post(url, data, { timeout })).data
-  );
+  const normalResults = await verifyDcvWithFallback(hosts, requestData, post);
 
-  // 合并所有结果
   return validation.map((item: any) => {
-    // 委托验证项使用委托验证结果
-    if (item.delegation_id && delegationResults.has(item.delegation_id)) {
-      const delegationResult = delegationResults.get(item.delegation_id);
-      return {
-        ...item,
-        checked: delegationResult.checked,
-        delegation_cname_checked: delegationResult.cname_checked,
-        delegation_cname_detected: delegationResult.cname_detected,
-        delegation_cname_error: delegationResult.cname_error,
-        delegation_txt_checked: delegationResult.txt_checked,
-        delegation_txt_detected: delegationResult.txt_detected,
-        delegation_txt_error: delegationResult.txt_error,
-        delegation_txt_conflict: delegationResult.txt_conflict || "",
-        error: delegationResult.error || ""
-      };
-    }
+    if (checks.has(item)) return { ...item, ...checks.get(item) };
 
     // 普通验证项使用普通验证结果
     const checkResult = normalResults[item.domain];
@@ -1029,15 +670,7 @@ async function batchVerifyValidation(validation: any[], ca?: string) {
       };
 
       // 根据验证方法设置检测值和额外信息
-      if (["txt", "cname"].includes(item.method?.toLowerCase())) {
-        updateData.detected_value = checkResult.value || "";
-        // 保存查询信息用于显示
-        updateData.query = checkResult.query || "";
-        updateData.query_sub = checkResult.query_sub || "";
-        updateData.value_sub = checkResult.value_sub || "";
-      } else if (
-        ["file", "http", "https"].includes(item.method?.toLowerCase())
-      ) {
+      if (["file", "http", "https"].includes(item.method?.toLowerCase())) {
         // 对于文件验证，content 可能已被截断
         updateData.detected_value = checkResult.content || "";
         // 保存链接信息
@@ -1075,14 +708,18 @@ async function checkSingleValidation(item: any) {
 async function verifyItem() {
   if (!currentCheckItem.value) return;
 
+  const item = currentCheckItem.value;
+  const currentCert = cert.value;
+  const validation = validationRows.value;
   isChecking.value = true;
   try {
-    const result = await batchVerifyValidation(
-      [currentCheckItem.value],
-      order.product.ca
-    );
-
-    if (result?.[0]) {
+    const result = await batchVerifyValidation([item]);
+    if (
+      result[0] &&
+      currentCheckItem.value === item &&
+      cert.value === currentCert &&
+      validationRows.value === validation
+    ) {
       const newItem = result[0];
 
       // 如果检测成功，清除错误相关字段
@@ -1092,14 +729,9 @@ async function verifyItem() {
         newItem.errors = undefined;
       }
 
-      // 更新数据
-      const index = cert.value.validation.findIndex(
-        (item: any) =>
-          item.domain === currentCheckItem.value.domain &&
-          item.method === currentCheckItem.value.method
-      );
+      const index = validation.indexOf(item);
       if (index !== -1) {
-        cert.value.validation[index] = newItem;
+        validation[index] = newItem;
         currentCheckItem.value = newItem;
       }
     }
@@ -1121,13 +753,13 @@ const debouncedVerifyItem = debounce(verifyItem, 500);
 // 启动批量检测
 async function startBatchVerify() {
   if (
-    !cert.value?.validation?.length ||
+    !validationRows.value.length ||
     (!["cname", "txt", "file", "http", "https"].includes(
       cert.value.dcv?.method
     ) &&
       !cert.value.dcv?.is_delegate) ||
     allVerified.value ||
-    (!cert.value.dcv?.dns?.value &&
+    (!["txt", "cname"].includes(cert.value.dcv?.method) &&
       !cert.value.dcv?.file?.content &&
       !cert.value.dcv?.is_delegate) ||
     !["unpaid", "pending", "processing"].includes(cert.value.status)
@@ -1137,10 +769,12 @@ async function startBatchVerify() {
 
   try {
     isChecking.value = true;
-    cert.value.validation = await batchVerifyValidation(
-      cert.value.validation,
-      order.product.ca
-    );
+    const currentCert = cert.value;
+    const validation = validationRows.value;
+    const checked = await batchVerifyValidation(validation);
+    if (cert.value === currentCert && validationRows.value === validation) {
+      validationRows.value = checked;
+    }
   } catch {
   } finally {
     isChecking.value = false;

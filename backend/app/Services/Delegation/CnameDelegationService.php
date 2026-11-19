@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Delegation;
 
 use App\Models\CnameDelegation;
+use App\Services\Order\Utils\DnsHost;
 use App\Services\Order\Utils\DomainUtil;
 use App\Services\Order\Utils\VerifyUtil;
 use App\Traits\ApiResponse;
@@ -41,37 +42,18 @@ class CnameDelegationService
         string $zone,
         string $prefix,
     ): CnameDelegation {
-        // 规范化域名：转换为小写Unicode
-        $zone = strtolower(DomainUtil::convertToUnicode($zone));
+        $zone = self::resolveZone($zone, '');
+        $key = ['user_id' => $userId, 'zone' => $zone, 'prefix' => $prefix];
 
-        // 查找是否已存在
-        $delegation = CnameDelegation::where([
-            'user_id' => $userId,
-            'zone' => $zone,
-            'prefix' => $prefix,
-        ])->first();
-
-        if ($delegation) {
-            return $delegation;
-        }
-
-        $proxyDomain = $this->defaultProxyDomain();
-
-        $delegatedFqdn = "$prefix.$zone";
-        $label = $this->generateLabel($userId, $delegatedFqdn);
-        $delegation = new CnameDelegation([
-            'user_id' => $userId,
-            'zone' => $zone,
-            'prefix' => $prefix,
-            'label' => $label,
-            'proxy_domain' => $proxyDomain,
-            'valid' => false,
-            'fail_count' => 0,
-            'last_error' => '',
-        ]);
-        $delegation->save();
-
-        return $delegation;
+        return CnameDelegation::firstOrCreate($key, function () use ($userId, $zone, $prefix): array {
+            return [
+                'label' => $this->rootLabel($userId, $zone, $prefix),
+                'proxy_domain' => $this->defaultProxyDomain(),
+                'valid' => false,
+                'fail_count' => 0,
+                'last_error' => '',
+            ];
+        });
     }
 
     public function defaultProxyDomain(): string
@@ -109,6 +91,20 @@ class CnameDelegationService
             : null;
     }
 
+    private function rootLabel(int $userId, string $zone, string $prefix): string
+    {
+        $root = DomainUtil::getRootDomain($zone) ?: $zone;
+        // 根域可能已有旧版 64 位 label，子域继续使用客户已配置的目标。
+        if ($root !== $zone) {
+            $existing = $this->findExact($userId, $root, $prefix);
+            if ($existing) {
+                return $existing->label;
+            }
+        }
+
+        return $this->generateLabel($userId, "$prefix.$root");
+    }
+
     /**
      * 生成哈希标签（SHA256 前32 字符）
      * 使用用户ID+域名组合确保每个用户的委托label唯一
@@ -129,95 +125,115 @@ class CnameDelegationService
         return substr(hash('sha256', $uniqueString), 0, 32);
     }
 
-    /**
-     * 智能匹配委托记录（不检查 valid 状态，用于即时验证场景）
-     *
-     * 行为完全由 CA 决定（经 ca_map 派生 prefix + exact）：
-     * - exact=true：仅匹配完整 FQDN（不做 www 归一化，拒绝回落根域）
-     * - exact=false：www 归一 + 子域优先 + 回落根域
-     *
-     * @param  int  $userId  用户ID
-     * @param  string  $domain  域名（如 example.com 或 sub.example.com）
-     * @param  string  $ca  CA 名称（不区分大小写）
-     */
-    public function findDelegation(int $userId, string $domain, string $ca): ?CnameDelegation
+    /** 精确查找当前产品要求的委托主机。 */
+    public function findDelegation(int $userId, string $domain, string $ca, bool $singleDomain = false): ?CnameDelegation
     {
-        return $this->findByResolution($userId, $domain, $ca, false);
+        return $this->findExact($userId, self::resolveZone($domain, $ca, $singleDomain), self::getDelegationPrefixForCa($ca));
     }
 
-    /**
-     * 智能匹配有效的委托记录（仅返回 valid=true）
-     *
-     * 行为完全由 CA 决定（经 ca_map 派生 prefix + exact），语义同 findDelegation。
-     *
-     * @param  int  $userId  用户ID
-     * @param  string  $domain  域名（如 example.com 或 sub.example.com）
-     * @param  string  $ca  CA 名称（不区分大小写）
-     */
-    public function findValidDelegation(int $userId, string $domain, string $ca): ?CnameDelegation
+    public function findValidDelegation(int $userId, string $domain, string $ca, bool $singleDomain = false): ?CnameDelegation
     {
-        return $this->findByResolution($userId, $domain, $ca, true);
+        return $this->findExact($userId, self::resolveZone($domain, $ca, $singleDomain), self::getDelegationPrefixForCa($ca), true);
     }
 
-    /**
-     * 按 CA 解析查找委托记录（统一查找内核，全 ca_map 驱动）
-     *
-     * 由 ca 派生 prefix + exact：
-     * - exact=true：只查完整 FQDN（zone=domain，不归一 www、不回落根域）
-     * - exact=false：www 归一 → 子域优先 → 回落根域
-     *
-     * @param  int  $userId  用户ID
-     * @param  string  $domain  域名（如 example.com 或 sub.example.com）
-     * @param  string  $ca  CA 名称（不区分大小写）
-     * @param  bool  $onlyValid  是否仅匹配 valid=true 的记录
-     */
-    private function findByResolution(int $userId, string $domain, string $ca, bool $onlyValid): ?CnameDelegation
+    public function findBound(int $userId, array $item, string $ca, bool $singleDomain): ?CnameDelegation
     {
-        $prefix = self::getDelegationPrefixForCa($ca);
-        $exact = $this->isExactForCa($ca);
-
-        // 规范化域名，去掉通配符前缀
-        $domain = ltrim(strtolower(DomainUtil::convertToUnicode($domain)), '*.');
-
-        // exact：仅匹配完整 FQDN（不做 www 归一化、不回落根域）
-        if ($exact) {
-            return $this->findExact($userId, $domain, $prefix, $onlyValid);
+        if (empty($item['domain']) || empty($item['delegation_id'])) {
+            return null;
         }
 
-        // 非 exact：www.根域名 直接去除 www，避免无意义的查询
-        if (str_starts_with($domain, 'www.')) {
-            $stripped = substr($domain, 4);
-            if (DomainUtil::getRootDomain($stripped) === $stripped) {
-                $domain = $stripped;
+        return CnameDelegation::where('user_id', $userId)
+            ->where('zone', self::resolveZone($item['domain'], $ca, $singleDomain))
+            ->where('prefix', self::getDelegationPrefixForCa($ca))
+            ->find($item['delegation_id']);
+    }
+
+    /**
+     * 绑定当前订单要求的每个 CNAME；上游可能只返回赠送域对中的一条。
+     * 缺失条目只使用自己的冻结目标和订单级挑战，不能借用兄弟域的 TXT 值或验证结果。
+     */
+    public function completeValidation(
+        int $userId,
+        string $domains,
+        array $validation,
+        array $dcv,
+        bool $singleDomain,
+        bool $useDefaultTarget = false,
+        array $previous = [],
+    ): array {
+        $ca = $dcv['ca'] ?? '';
+        $prefix = self::getDelegationPrefixForCa($ca);
+        $zones = self::requiredZones($domains, $ca, $singleDomain);
+        // 多域名的通配符和裸域可共用同一 CNAME，但上游可能分别颁发 TXT 值。
+        $validationKey = fn (string $domain): string => $singleDomain
+            ? self::resolveZone($domain, $ca, true)
+            : DnsHost::normalize($domain);
+        $sans = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
+        $required = $singleDomain ? $zones : $sans;
+        $allowed = array_map([DnsHost::class, 'normalize'], $singleDomain ? [...$sans, ...$zones] : $sans);
+        $present = [];
+        foreach ($validation as $row) {
+            if (in_array(DnsHost::normalize($row['domain'] ?? ''), $allowed, true)) {
+                $present[] = $validationKey($row['domain']);
             }
         }
-
-        // 优先匹配子域
-        $delegation = $this->findExact($userId, $domain, $prefix, $onlyValid);
-        if ($delegation) {
-            return $delegation;
+        foreach ($required as $domain) {
+            $key = $validationKey($domain);
+            if (in_array($key, $present, true)) {
+                continue;
+            }
+            $present[] = $key;
+            $zone = self::resolveZone($domain, $ca, $singleDomain);
+            $item = ['domain' => $domain, 'method' => 'txt'];
+            foreach ($previous as $old) {
+                if ($validationKey($old['domain'] ?? '') === $key) {
+                    $item += array_intersect_key($old, array_flip(['delegation_id', 'delegation_target', 'is_delegate']));
+                    break;
+                }
+            }
+            $templateHost = $dcv['dns']['host'] ?? '';
+            if (isset($dcv['dns']['value']) && ($templateHost === '' || DnsHost::fromTemplate($templateHost, $zone) === DnsHost::normalize("$prefix.$zone"))) {
+                $item['value'] = $dcv['dns']['value'];
+            }
+            $validation[] = $item;
         }
 
-        // 回落到根域
-        $rootDomain = DomainUtil::getRootDomain($domain);
-        if ($rootDomain && $rootDomain !== $domain) {
-            return $this->findExact($userId, $rootDomain, $prefix, $onlyValid);
-        }
+        foreach ($validation as &$item) {
+            $domain = $item['domain'] ?? '';
+            $zone = self::resolveZone($domain, $ca, $singleDomain);
+            if (! in_array(DnsHost::normalize($domain), $allowed, true)) {
+                $item['is_delegate'] = false;
+                unset($item['delegation_id'], $item['delegation_zone'], $item['delegation_target'], $item['delegation_valid'], $item['auto_txt_written'], $item['auto_txt_written_at']);
+            }
+            if (($item['is_delegate'] ?? null) === false || strtolower($item['method'] ?? 'txt') !== 'txt') {
+                continue;
+            }
 
-        return null;
+            $delegation = $this->createOrGet($userId, $zone, $prefix);
+            $sameBinding = (int) ($item['delegation_id'] ?? 0) === $delegation->id;
+            $target = $item['delegation_target'] ?? '';
+            // 相同 label 的历史目标仍可冻结在原代理域；有效状态始终只认精确委托行。
+            if ($useDefaultTarget) {
+                $target = $this->targetForProxyDomain($delegation, $this->defaultProxyDomain());
+            } elseif ($target === '' || (! $sameBinding && $this->proxyDomainFromTarget($delegation, $target) === null)) {
+                $target = $delegation->target_fqdn;
+            }
+            if (! $sameBinding) {
+                unset($item['auto_txt_written'], $item['auto_txt_written_at'], $item['verified'], $item['error']);
+            }
+
+            $item['is_delegate'] = true;
+            $item['delegation_id'] = $delegation->id;
+            $item['delegation_zone'] = $zone;
+            $item['delegation_target'] = $target;
+            $item['delegation_valid'] = $delegation->valid && $target === $delegation->target_fqdn;
+            $item['host'] = DnsHost::relative(DnsHost::normalize("$prefix.$zone"), $domain);
+        }
+        unset($item);
+
+        return $validation;
     }
 
-    /**
-     * 按精确 (zone, prefix) 对查找委托记录（无任何推断：不归一 www、不回落根域）
-     *
-     * 用于已从 DCV host 解析出确切 zone+prefix 的场景（AutoDcvTxtService），
-     * 以及 findByResolution 内部按层查询。zone 一律按调用方传入的精确值匹配。
-     *
-     * @param  int  $userId  用户ID
-     * @param  string  $zone  委托域（精确值，调用方负责规范化）
-     * @param  string  $prefix  委托前缀
-     * @param  bool  $onlyValid  是否仅匹配 valid=true 的记录
-     */
     public function findExact(int $userId, string $zone, string $prefix, bool $onlyValid = false): ?CnameDelegation
     {
         $where = [
@@ -300,12 +316,13 @@ class CnameDelegationService
         $authoritative = false;
         foreach ($domains as $domain) {
             $outcome = $this->probeProxyDomain($delegation, $domain);
-            if ($outcome === 'valid') {
-                return ['outcome' => 'valid', 'proxy_domain' => $domain];
+            if ($outcome !== 'valid') {
+                $authoritative = $authoritative || $outcome === 'invalid';
+
+                continue;
             }
-            if ($outcome === 'invalid') {
-                $authoritative = true;
-            }
+
+            return ['outcome' => 'valid', 'proxy_domain' => $domain];
         }
 
         return [
@@ -429,9 +446,7 @@ class CnameDelegationService
     /**
      * 检查并更新委托有效性（探测 + 落库组合，签名与历史保持）。
      *
-     * 内部拆 probeValidity + applyProbeOutcome：既有 bool 消费方（AutoRenewService 续签前置、
-     * DelegationController 双端手动检查、ValidateCommand 即时检测）零改动，且同时获得
-     * 「unreachable 不误计数」的修复——unreachable 返 false（与历史 fail-safe 一致）但不再累加 fail_count。
+     * 探测不可达时返回 false，保留上次状态和失败计数。
      *
      * @return bool 是否有效
      */
@@ -516,51 +531,31 @@ class CnameDelegationService
             ?? config('delegation.default.prefix');
     }
 
-    /**
-     * 根据 CA 判断是否精确匹配子域（config 驱动，未知 CA 回落 default）
-     *
-     * exact 是 CA 的属性而非 prefix 的属性：同一 prefix（如 _dnsauth）在不同 CA 下
-     * 要求可能不同（有的拒绝回落、有的允许）。一律以 ca_map 为准，禁止 prefix 推断。
-     *
-     * 注意：`false ?? x` 不回落、`null ?? x` 才回落——已配置的 ca（值为 false）按配置走，
-     * 仅未知 ca（config 返回 null）才落 default。
-     */
-    public function isExactForCa(string $ca): bool
+    public static function resolveZone(string $domain, string $ca, bool $singleDomain = false): string
     {
-        return config('delegation.ca_map.'.strtolower($ca).'.exact')
-            ?? config('delegation.default.exact');
+        return DomainUtil::convertToUnicode(DnsHost::validationZone($domain, $ca, $singleDomain, 'delegation'));
     }
 
-    /**
-     * 根据 CA 确定创建委托时的 zone（创建期使用，全 ca_map 驱动）
-     *
-     * 规范化（去通配符、转 Unicode 小写）后：
-     * - exact=true：返回精确域名（不归一 www）
-     * - exact=false：www.根域 归一为根域后，返回根域（一条覆盖所有子域）
-     *
-     * @param  string  $domain  域名（如 example.com 或 sub.example.com）
-     * @param  string  $ca  CA 名称（不区分大小写）
-     */
-    public function resolveZone(string $domain, string $ca): string
+    /** @return list<string> 一张证书需要独立检测的委托域。 */
+    public static function requiredZones(string $domains, string $ca, bool $singleDomain): array
     {
-        // 规范化：去通配符前缀，转 Unicode 小写（与 findByResolution 保持一致）
-        $domain = strtolower(DomainUtil::convertToUnicode(ltrim($domain, '*.')));
-
-        // exact：精确域名，直接返回（不归一 www、不取根域）
-        if ($this->isExactForCa($ca)) {
-            return $domain;
+        $names = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
+        $zones = [];
+        foreach ($names as $name) {
+            $zones[] = self::resolveZone($name, $ca, $singleDomain);
         }
 
-        // 非 exact：www.根域 归一为根域（条件与 findByResolution 完全一致）
-        if (str_starts_with($domain, 'www.')) {
-            $stripped = substr($domain, 4);
-            if (DomainUtil::getRootDomain($stripped) === $stripped) {
-                $domain = $stripped;
+        if ($singleDomain && strtolower($ca) === 'certum' && ! collect($names)->contains(fn ($name) => str_starts_with($name, '*.'))) {
+            foreach ($zones as $zone) {
+                $root = DomainUtil::getRootDomain($zone);
+                if ($root && ($zone === $root || $zone === 'www.'.$root)) {
+                    $zones[] = $root;
+                    $zones[] = 'www.'.$root;
+                }
             }
         }
 
-        // 非 exact：使用根域
-        return DomainUtil::getRootDomain($domain) ?: $domain;
+        return array_values(array_unique($zones));
     }
 
     /**
@@ -578,8 +573,7 @@ class CnameDelegationService
 
         // 如果需要重新生成 label
         if (isset($data['regen_label']) && $data['regen_label']) {
-            $delegatedFqdn = "$delegation->prefix.$delegation->zone";
-            $delegation->label = $this->generateLabel($userId, $delegatedFqdn);
+            $delegation->label = $this->rootLabel($userId, $delegation->zone, $delegation->prefix);
             $delegation->valid = false; // 需要重新验证
             $delegation->fail_count = 0;
             $delegation->last_error = '';

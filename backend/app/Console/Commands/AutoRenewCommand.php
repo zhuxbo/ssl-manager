@@ -219,11 +219,11 @@ class AutoRenewCommand extends Command
         // 支持的 CA 在估算的 DCV 复用期内沿用原验证方式，否则仍要求有效委托。
         $reusedValidationMethod = $action === 'reissue' ? $this->reissueValidationMethod($order) : null;
         $ca = strtolower($product->ca ?? '');
-        if ($reusedValidationMethod === null && ! $this->checkDelegationValidity(
+        if ($reusedValidationMethod === null && ! app(AutoRenewService::class)->checkDelegationValidity(
             $user->id,
-            $cert->alternative_names,
+            DomainUtil::certificateDomains($cert->alternative_names, $product->toArray(), $cert->alternative_names),
             $ca,
-            is_array($cert->validation) ? $cert->validation : [],
+            (int) $product->total_max === 1,
         )) {
             $this->warn("订单 #{$order->id} 跳过：无有效委托记录");
             $this->sendFailureNotification($order, $action, '部分域名 CNAME 委托未配置或验证未通过，已跳过');
@@ -511,22 +511,5 @@ class AutoRenewCommand extends Command
         } catch (Throwable $e) {
             $this->error("发送通知失败: {$e->getMessage()}");
         }
-    }
-
-    /**
-     * 检查所有域名是否都有有效委托记录（即时验证）
-     */
-    private function checkDelegationValidity(
-        int $userId,
-        string $domains,
-        string $ca,
-        array $sourceValidation,
-    ): bool {
-        return app(AutoRenewService::class)->checkDelegationValidity(
-            $userId,
-            $domains,
-            $ca,
-            $sourceValidation,
-        );
     }
 }

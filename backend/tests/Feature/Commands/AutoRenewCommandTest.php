@@ -44,7 +44,7 @@ test('无需续费或重签订单时正常退出', function () {
 
 test('有续费订单时调用 renew → pay(不提交) → 创建延时 commit', function () {
     $user = User::factory()->withBalance('1000.00')->withAutoRenew()->create();
-    $product = Product::factory()->create(['status' => 1, 'renew' => 1]);
+    $product = Product::factory()->create(['status' => 1, 'renew' => 1, 'ca' => 'digicert', 'total_max' => 10, 'gift_root_domain' => 1]);
     $order = Order::factory()->create([
         'user_id' => $user->id,
         'product_id' => $product->id,
@@ -55,14 +55,16 @@ test('有续费订单时调用 renew → pay(不提交) → 创建延时 commit'
 
     $cert = Cert::factory()->active()->create([
         'order_id' => $order->id,
+        'common_name' => 'example.com',
+        'alternative_names' => 'example.com',
         'expires_at' => now()->addDays(5),
         'amount' => '100.00',
         'channel' => 'web',
     ]);
     $order->update(['latest_cert_id' => $cert->id]);
 
-    $this->autoRenewService->shouldReceive('checkDelegationValidity')
-        ->andReturn(true);
+    $this->autoRenewService->shouldReceive('checkDelegationValidity')->once()
+        ->with($user->id, 'example.com,www.example.com', 'digicert', false)->andReturn(true);
 
     // A4：配置价格行让续费守卫放行（否则缺价跳过、renew 不被调）
     ProductPrice::create([

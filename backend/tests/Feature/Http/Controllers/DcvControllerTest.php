@@ -41,6 +41,21 @@ test('TXT 根域 @ 直接查询且区分大小写', function () {
     expect($response->json('data.results')['example.com']['matched'])->toBe('false');
 });
 
+test('DNS 回落只查 Certum 证书域名对应的验证主机', function (string $domain, string $host, string $owner) {
+    localDcvResolver($owner, 'TXT', [['name' => $owner, 'type' => 'TXT', 'value' => 'Token']]);
+    $response = $this->postJson('/api/dcv/verify', [[
+        'domain' => $domain, 'method' => 'txt', 'host' => $host, 'value' => 'Token',
+    ]])->assertOk();
+
+    expect($response->json('data.results')[$domain])->toMatchArray(['query' => $owner, 'matched' => 'true']);
+})->with([
+    ['*.api.deep.example.co.uk', '_certum.api.deep', '_certum.api.deep.example.co.uk'],
+    ['api.example.com', '_certum.example.com.', '_certum.api.example.com'],
+    ['deep.api.example.com', '_certum.api.example.com.', '_certum.deep.api.example.com'],
+    ['example.com', '_certum', '_certum.example.com'],
+    ['api.example.com', '_pki-validation', '_pki-validation.api.example.com'],
+]);
+
 test('查询保留 TXT 实际 owner 供前端排除 CNAME 链目标记录', function () {
     $records = [['name' => 'label.proxy.test', 'type' => 'TXT', 'value' => 'token']];
     localDcvResolver('_certum.example.com', 'TXT', $records);
@@ -121,3 +136,12 @@ test('本地回落按项目 IDNA 口径解析国际化域名', function () {
     ]])->assertOk();
     expect($response->json('data.results')['例子.com']['query'])->toBe('_certum.xn--fsqu00a.com');
 });
+
+test('Certum 单域 TXT 根域直接记录与 CNAME 链目标严格区分', function (string $name, string $matched) {
+    $owner = '_certum.example.com';
+    localDcvResolver($owner, 'TXT', [['name' => $name, 'type' => 'TXT', 'value' => 'Token']]);
+    $response = $this->postJson('/api/dcv/verify', [[
+        'domain' => 'www.example.com', 'ca' => 'certum', 'single_domain' => true, 'method' => 'txt', 'host' => '_certum.www', 'value' => 'Token',
+    ]])->assertOk();
+    expect($response->json('data.results')['www.example.com'])->toMatchArray(['query' => $owner, 'matched' => $matched]);
+})->with([['_certum.example.com', 'true'], ['label.proxy.test', 'false']]);

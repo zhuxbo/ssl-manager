@@ -11,10 +11,11 @@ function setup(responses) {
   const document = {
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, {
-        style: {}, textContent: '', classList: { add() {}, remove() {} }
+        style: {}, textContent: '', replaceChildren() {}, appendChild() {}, classList: { add() {}, remove() {}, toggle() {} }
       });
       return elements.get(id);
     },
+    createElement() { return {}; },
     querySelectorAll() { return []; }
   };
   const window = { appState: {
@@ -22,7 +23,7 @@ function setup(responses) {
     validation: { domain: '*.example.com', method: 'txt' }
   } };
   const context = vm.createContext({
-    window, document, AbortSignal,
+    window, document, AbortSignal, URL,
     Config: { getDnsToolsHosts: () => ['https://one', 'https://two', ''] },
     fetch: async (url, options) => {
       calls.push({ url, body: JSON.parse(options.body) });
@@ -30,7 +31,7 @@ function setup(responses) {
       if (response instanceof Error) throw response;
       return { ok: true, json: async () => response };
     },
-    setLoading() {}, showToast() {}, getDelegationPrefix: () => '_acme-challenge'
+    setLoading() {}, showToast() {}
   });
   vm.runInContext(fs.readFileSync(path.join(root, 'js/api.js'), 'utf8'), context);
   return { api: window.API, calls, document, window, context };
@@ -124,19 +125,67 @@ test('弹窗颜色与状态对应，重检清除提示，保持 DCV 状态和 TX
   const start = main.indexOf('  function updateCheckDialog(');
   vm.runInContext(main.slice(start, main.indexOf('  // 关闭弹窗', start)), context);
   context.API = {
-    verifyIssuance: api.verifyIssuance, verifyDCV: async () => ({ checked: true }),
-    verifyCname: async () => ({ checked: true }), verifyDelegationTxt: async () => ({ checked: true }),
-    queryTxtRecords: async () => ['conflict']
+    verifyIssuance: api.verifyIssuance,
+    verifyDnsRow: async row => row.is_delegate
+      ? { checked: false, delegation_txt_conflict: '同名 TXT 冲突' }
+      : { checked: true }
   };
+  const validation = window.appState.validation;
+  validation.owner = '_pki-validation.example.com';
+  window.appState.dnsRecords = [validation];
   for (const color of ['danger', 'success', 'warning']) {
     await context.performVerification();
     assert.equal(document.getElementById('check-dnssec-row').style.display, 'table-row');
     assert.equal(document.getElementById('check-dnssec').style.color, `var(--${color}-color)`);
     assert.equal(window.appState.validation.checked, true);
   }
+  validation.is_delegate = true;
   window.appState.cert.dcv.is_delegate = true;
   await context.performVerification();
   assert.equal(document.getElementById('check-dnssec-row').style.display, 'none');
   assert.equal(document.getElementById('check-dnssec').textContent, '');
   assert.equal(document.getElementById('check-txt-conflict-row').style.display, 'table-row');
+});
+
+test('根域和 www 分别复制并检测，任意一条失败不显示整单通过', async () => {
+  const { window, document, context } = setup([]);
+  const main = fs.readFileSync(path.join(root, 'js/main.js'), 'utf8');
+  for (const [from, until] of [
+    ['  function updateCheckDialog(', '  // 关闭弹窗'],
+    ['  function copyAllDNSRecords(', '  // 更新验证方法']
+  ]) {
+    const start = main.indexOf(from);
+    vm.runInContext(main.slice(start, main.indexOf(until, start)), context);
+  }
+  const records = ['example.com', 'www.example.com'].map((domain, index) => ({
+    domain, method: 'txt', zone: 'example.com', owner: '_certum.' + domain,
+    host: index ? '_certum.www' : '_certum', is_delegate: true,
+    delegation_target: 'frozen-' + index + '.proxy.test', value: 'Token' + index
+  }));
+  const state = window.appState;
+  state.dnsRecords = records;
+  state.cert.dcv.is_delegate = true;
+  const checked = [];
+  context.API = {
+    verifyIssuance: async () => ({}),
+    verifyDnsRow: async record => {
+      checked.push(record);
+      return { checked: record === records[0] };
+    }
+  };
+  let clipboard = '';
+  context.copyToClipboard = async text => { clipboard = text; };
+  context.copyAllDNSRecords();
+  assert.ok(clipboard.includes('主机记录: _certum\n记录类型: CNAME\n记录值: frozen-0.proxy.test'));
+  assert.ok(clipboard.includes('主机记录: _certum.www\n记录类型: CNAME\n记录值: frozen-1.proxy.test'));
+  let allPassed;
+  document.getElementById('test-validation-btn').classList.toggle = (_, value) => { allPassed = value; };
+  await context.performVerification();
+  assert.deepEqual(checked, records);
+  assert.equal(allPassed, false);
+  assert.match(document.getElementById('check-record-label').textContent, /1\/2 通过/);
+  context.updateCheckDialog(records[1]);
+  assert.equal(document.getElementById('check-cname-host').textContent, '_certum.www.example.com');
+  assert.equal(document.getElementById('check-cname-expected').textContent, records[1].delegation_target);
+  assert.equal(document.getElementById('check-txt-expected').textContent, 'Token1');
 });
