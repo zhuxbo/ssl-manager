@@ -1348,6 +1348,7 @@ show_manual_cron_hint() {
     echo " 执行周期: 每 1 分钟"
     echo " 脚本内容: $PHP_CMD $INSTALL_DIR/backend/artisan schedule:run"
     echo " 注意: 必须以 www 运行（宝塔计划任务默认 www）；勿用 root crontab（root 写 file cache → www FPM 读不到心跳）"
+    echo " 注意: 请关闭宝塔「防重复执行 / 锁文件（flock）」开关，避免后台子进程继承锁 FD 导致后续分钟调度被跳过"
     echo
 }
 

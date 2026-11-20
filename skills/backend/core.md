@@ -210,6 +210,8 @@ php artisan queue:work --queue tasks,notifications  # 队列 worker（消费 Tas
 
 ### 调度配置
 
+业务、维护与网络监控命令在 `backend/routes/console.php` 中统一使用 `runInBackground()` 异步拉起，避免慢任务串行阻塞同分钟后续命令；仅 `upgrade:watchdog` 与 `schedule:heartbeat` 保留前台同步执行。
+
 | 命令                           | 调度         | 说明                                                          |
 | ------------------------------ | ------------ | ------------------------------------------------------------- |
 | `schedule:validate`            | 每分钟       | 证书验证任务                                                  |

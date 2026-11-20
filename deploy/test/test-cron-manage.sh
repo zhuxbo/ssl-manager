@@ -80,7 +80,11 @@ for fn in _fix_installer_cron update_jobs_php_path; do
 done
 
 cron_line() {
-    printf '{"id":"%s","name":"%s","type":"%s","where1":"%s","sBody":"%s"}\n' "$1" "$2" "$3" "$4" "$5"
+    if [ "$#" -ge 6 ]; then
+        printf '{"id":"%s","name":"%s","type":"%s","where1":"%s","sBody":"%s","flock":"%s"}\n' "$1" "$2" "$3" "$4" "$5" "$6"
+    else
+        printf '{"id":"%s","name":"%s","type":"%s","where1":"%s","sBody":"%s"}\n' "$1" "$2" "$3" "$4" "$5"
+    fi
 }
 SCHED_OLD="/www/server/php/83/bin/php /www/wwwroot/site/backend/artisan schedule:run >> /dev/null 2>&1"
 SCHED_PLAIN="/www/server/php/84/bin/php /www/wwwroot/site/backend/artisan schedule:run"
@@ -129,6 +133,51 @@ grep -qF 'echo " 脚本内容: $PHP_CMD $INSTALL_DIR/backend/artisan schedule:ru
     ! grep -qF 'write_logrotate_conf' "$BTINSTALL" &&
     pass "新安装由宝塔记录 schedule 日志且不创建 probe/logrotate" ||
     fail "新安装 cron 契约不正确"
+
+echo "=== 场景 6：PHP 路径正确但 flock=1 的自管 schedule 自动重建为无锁 ==="
+reset_scenario
+cron_line 2 site minute-n 1 "$SCHED_PLAIN" 1 >"$MOCK_CRON_FILE"
+update_jobs_php_path >/dev/null 2>&1
+has "POST|/crontab?action=DelCrontab|--data-urlencode 'id=2'" &&
+    has "ADD|name=site|type=minute-n|where1=1|body=$SCHED_PLAIN" &&
+    pass "flock=1 自管 schedule 触发 DelCrontab + bt_add_crontab（保留原命令）" ||
+    fail "flock=1 自管 schedule 未自动关闭锁"
+
+echo "=== 场景 7：PHP 路径正确且 flock=0 的自管 schedule 零改动 ==="
+reset_scenario
+cron_line 3 site minute-n 1 "$SCHED_PLAIN" 0 >"$MOCK_CRON_FILE"
+update_jobs_php_path >/dev/null 2>&1
+[ ! -s "$CALL_LOG" ] && pass "flock=0 自管 schedule 零改动" || fail "flock=0 自管 schedule 发生了误操作"
+
+echo "=== 场景 8：非自管用户 cron 开启 flock=1 不误动 ==="
+reset_scenario
+cron_line 4 other-job minute-n 5 "/www/server/php/84/bin/php /www/wwwroot/other/job.php" 1 >"$MOCK_CRON_FILE"
+update_jobs_php_path >/dev/null 2>&1
+[ ! -s "$CALL_LOG" ] && pass "非自管用户 cron 即使 flock=1 也零改动" || fail "非自管用户 cron 被误修改"
+
+echo "=== 场景 9：_fix_installer_cron 传入 flock=1 时不走 no-op 守卫 ==="
+reset_scenario
+_fix_installer_cron "9|site|flock=1|minute-n|1|$SCHED_PLAIN|1"
+rc=$?
+[ "$rc" -eq 0 ] &&
+    has "POST|/crontab?action=DelCrontab|--data-urlencode 'id=9'" &&
+    has "ADD|name=site|type=minute-n|where1=1|body=$SCHED_PLAIN" &&
+    pass "_fix_installer_cron 在 flock=1 时正常重建" ||
+    fail "_fix_installer_cron 在 flock=1 时未重建"
+
+echo "=== 场景 10：bt_list_crontab_all 归一化 flock 字段 ==="
+BT_AUTOMATE="$ROOT/deploy/scripts/bt-automate.sh"
+eval "$(extract_fn "$BT_AUTOMATE" bt_list_crontab_all)"
+_bt_api_post() {
+    printf '{"data":[{"id":1,"name":"a","sBody":"cmd1","type":"minute-n","where1":"1","flock":1},{"id":2,"name":"b","sBody":"cmd2","type":"minute-n","where1":"1","flock":"0"},{"id":3,"name":"c","sBody":"cmd3","type":"minute-n","where1":"1"}]}'
+}
+LIST_OUT="$(bt_list_crontab_all)"
+echo "$LIST_OUT" | grep -qF '"id": 1' &&
+    echo "$LIST_OUT" | grep -F '"id": 1' | grep -qF '"flock": "1"' &&
+    echo "$LIST_OUT" | grep -F '"id": 2' | grep -qF '"flock": "0"' &&
+    echo "$LIST_OUT" | grep -F '"id": 3' | grep -qF '"flock": ""' &&
+    pass "bt_list_crontab_all 正确归一化 flock（1/0/缺省）" ||
+    fail "bt_list_crontab_all 的 flock 字段解析异常: $LIST_OUT"
 
 rm -rf "$CALL_LOG" "$MESSAGE_LOG" "$MOCK_CRON_FILE" "$SCRIPT_DIR"
 

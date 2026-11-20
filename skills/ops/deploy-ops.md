@@ -98,12 +98,12 @@ exec, shell_exec, pcntl_signal, pcntl_alarm, pcntl_async_signals
    ```
    /www/server/php/83/bin/php /www/wwwroot/ssl-manager/backend/artisan queue:work --queue tasks,notifications --sleep=3 --tries=3 --max-time 3600
    ```
-3. **定时任务**（宝塔 → 计划任务 → 每分钟，**以 www 用户运行**）：
+3. **定时任务**（宝塔 → 计划任务 → 每分钟，**以 www 用户运行，关闭「防重复执行 / flock」**）：
    ```
    /www/server/php/83/bin/php /www/wwwroot/ssl-manager/backend/artisan schedule:run
    ```
 
-> **⚠ cron 必须以 www 运行**：`schedule:run` 勿用 root crontab 添加——root 写 file cache 后 www 的 FPM 读不到调度心跳键，`/api/health` 会误判心跳 stale/缺失（属主坑）。任务输出由宝塔面板保存，不额外重定向到项目日志。
+> **⚠ cron 必须以 www 运行且禁用宝塔 `flock`**：`schedule:run` 勿用 root crontab 添加——root 写 file cache 后 www 的 FPM 读不到调度心跳键，`/api/health` 会误判心跳 stale/缺失（属主坑）。任务输出由宝塔面板保存，不额外重定向到项目日志。同时不要开启宝塔「防重复执行」（`flock=0`）：Laravel 各调度命令自管互斥，外层 `flock -xn` 会把锁文件 FD 继承给 `runInBackground()` 拉起的后台子进程，导致后续分钟触发（如 `00:00` 的 `schedule:auto-renew`）被宝塔跳过。
 
 ### 目录结构
 
@@ -141,12 +141,12 @@ exec, shell_exec, pcntl_signal, pcntl_alarm, pcntl_async_signals
 
 ### 存量机器升级后核对清单（§1.5）
 
-`upgrade.sh` 的 cron 管理段在升级时只修正 `schedule:run` 的 PHP 绝对路径，不改变现有 schedule 命令的日志重定向。升级后请核对：
+`upgrade.sh` 的 cron 管理段在升级时会自动修正自管且唯一的 `schedule:run` 的 PHP 绝对路径并关闭宝塔防重复锁（`flock=1 → flock=0`），不改变现有 schedule 命令的日志重定向。升级后请核对：
 
-1. 宝塔计划任务只保留 `<域名>` 的 `schedule:run`，每分钟以 www 运行。
+1. 宝塔计划任务只保留 `<域名>` 的 `schedule:run`，每分钟以 www 运行，并已关闭「防重复执行 / flock」（无宝塔 API key 或走后台 Web 升级时需手工关闭；若仍开启锁文件，`runInBackground()` 后台子进程会继承锁 FD 导致后续分钟触发被跳过）。
 2. 后台首页“系统健康”可正常显示数据库、缓存、调度心跳、队列和磁盘状态。
 
-**无宝塔 API key 时**，升级脚本跳过 cron/supervisor PHP 路径检查；`schedule:run` 缺失时按上方步骤 3 手工添加。
+**无宝塔 API key 时**，升级脚本跳过 cron/supervisor 自动检查与修复；`schedule:run` 缺失或仍开启 `flock` 时按上方步骤 3 手工调整。
 
 ### 卡单孤儿清理
 
