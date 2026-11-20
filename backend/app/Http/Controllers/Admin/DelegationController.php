@@ -85,7 +85,7 @@ class DelegationController extends BaseController
     /**
      * 创建委托（管理员为用户创建）
      *
-     * 入参按 CA 选择，内部经 ca_map 派生 prefix + zone（exact 精确域名 / 非 exact 根域）
+     * 按 CA 选择前缀，zone 使用指定的完整域名
      */
     public function store(StoreRequest $request): void
     {
@@ -94,7 +94,7 @@ class DelegationController extends BaseController
 
         try {
             $prefix = CnameDelegationService::getDelegationPrefixForCa($ca);
-            $zone = $this->delegationService->resolveZone($validated['zone'], $ca);
+            $zone = CnameDelegationService::resolveZone($validated['zone'], $ca);
 
             $delegation = $this->delegationService->createOrGet(
                 $validated['user_id'],
@@ -210,7 +210,7 @@ class DelegationController extends BaseController
         $validated = request()->validate([
             'user_id' => 'required|integer|exists:users,id',
             'zones' => 'required|string',
-            // 按 CA 选择，内部经 ca_map 派生 prefix + zone；未知 ca 走 default(_dnsauth)
+            // 按 CA 选择，内部经 ca_map 派生 prefix；未知 ca 走 default(_dnsauth)
             'ca' => 'required|string|max:50',
         ]);
 
@@ -236,7 +236,7 @@ class DelegationController extends BaseController
 
         foreach ($zones as $zone) {
             try {
-                $resolvedZone = $this->delegationService->resolveZone($zone, $ca);
+                $resolvedZone = CnameDelegationService::resolveZone($zone, $ca);
                 $delegation = $this->delegationService->createOrGet(
                     $validated['user_id'],
                     $resolvedZone,

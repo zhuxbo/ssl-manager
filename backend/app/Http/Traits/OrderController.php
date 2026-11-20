@@ -357,4 +357,19 @@ trait OrderController
             $cert->save();
         }
     }
+
+    public function retryCancel(int $id): void
+    {
+        $this->action->retryCancel($id);
+    }
+
+    public function revokeCancel(int $id): void
+    {
+        $this->action->revokeCancel($id);
+    }
+
+    public function batchRevokeCancel(GetIdsRequest $request): void
+    {
+        $this->action->batchRevokeCancel($request->validated()['ids']);
+    }
 }

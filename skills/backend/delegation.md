@@ -40,11 +40,11 @@ Seeder 首次创建“域名委托”设置组时，按数据库中“证书接�
 
 ### 逻辑委托、订单快照与 provider 切换
 
-`CnameDelegation` 以 `(user_id, zone, prefix)` 标识逻辑委托，`validation.delegation_id` 持久化引用该记录。`proxy_domain` 表示最近一次全局 CNAME 检测实际命中的代理域；`validation.delegation_target` 则是某张证书使用的不可变 TXT 目标快照。两者职责不同：后续全局检测可以校正共享记录，但不得改写旧订单快照。
+`CnameDelegation` 以 `(user_id, zone, prefix)` 标识逻辑委托，`validation.delegation_id` 持久化引用该记录。`proxy_domain` 表示最近一次全局 CNAME 检测实际命中的代理域；`validation.delegation_target` 则是某张证书使用的不可变 TXT 目标快照。两者职责不同：后续检测可以校正该主机的委托记录，但不得改写旧订单快照。
 
-- 手工 web/admin 新建、续费、重签一律冻结当前完整 `delegationDomain`；`updateDCV(delegation)` 也把现有订单切换到当前默认域。两者都不直接修改共享 `proxy_domain`。
+- 手工 web/admin 新建、续费、重签一律冻结当前完整 `delegationDomain`；`updateDCV(delegation)` 也把现有订单切换到当前默认域。两者都不直接修改该主机的 `proxy_domain`。
 - 手工 revalidate 只清验证状态和 `auto_txt_written` 后，向原 `delegation_target` 幂等重写；不切换目标。后台定时 revalidate 不换目标，也不清写入标记。
-- auto/deploy 续费或重签先从源证书 validation 取得精确 `delegation_id`，全局检测该逻辑委托，再以其检测结果生成新订单快照。旧数据缺少有效 ID 时才按 CA 规则回落查找或创建。
+- auto/deploy 续费或重签按新证书要求的每个精确 zone 与前缀查找或创建委托，分别检测后按命中的代理域生成新订单快照。旧订单曾复用其他子域或根域 ID 的，在同步或写入时重新绑定。
 - V1/V2 API 不支持 delegation 验证方式，也不接收或下传本地委托字段。
 
 全局检测按“完整默认域优先，其余完整配置按设置顺序”逐一检测。任一目标命中即更新 `valid=true` 和 `proxy_domain=命中域`；得到权威答案但全部未命中时置 `valid=false` 并保留原 `proxy_domain`；全部渠道不可达时只更新检查时间，不改变有效状态或失败计数。CA 返回 `active` 不能替代 CNAME 检测，因为客户可能直接解析 TXT 绕过委托。
@@ -60,22 +60,15 @@ Seeder 首次创建“域名委托”设置组时，按数据库中“证书接�
 3. `generateValidation()` 查找用户的 CnameDelegation 记录
 4. validation 数组包含 `delegation_id`、`delegation_target`、`delegation_valid`、`delegation_zone`
 
-### 委托前缀与 exact（config 驱动）
+### 委托前缀、独立记录与目标
 
-`backend/config/delegation.php` 的 `ca_map` 按 CA 映射 `{prefix, exact}`，未知 CA 走 `default`。**`exact` 是 CA 属性而非 prefix 属性**——同一 prefix（如 `_dnsauth`）在不同 CA 下可要求不同：
+`backend/config/delegation.php` 按 CA 映射委托前缀。Sectigo 使用 `_pki-validation`，Certum 使用 `_certum`，其余已配置 CA 和默认项使用 `_dnsauth`。订单按创建时冻结的 `dcv.ca` 解析前缀，历史记录缺失时使用产品 CA。
 
-| CA                                              | prefix            | exact 默认 |
-| ----------------------------------------------- | ----------------- | ---------- |
-| Sectigo                                         | `_pki-validation` | false      |
-| Certum                                          | `_certum`         | false      |
-| DigiCert/GlobalSign/TrustAsia/Sheca/CFCA/Wotrus | `_dnsauth`        | false      |
-| 未知 CA（default）                              | `_dnsauth`        | false      |
-
-- `exact=true`：精确匹配完整 FQDN，查找**拒绝回落根域**、创建用精确域名（不归一 www）。
-- `exact=false`：www 归一 + 子域优先 + **回落根域**，创建用根域（一条委托覆盖所有子域）。
-- **默认全 false（含 `_dnsauth` 系，为用户定稿决策）**；每家及 default 可由 `DELEGATION_<CA>_EXACT` env 覆盖为 true。
-- 一律经 `CnameDelegationService::getDelegationPrefixForCa($ca)` / `isExactForCa($ca)` / `resolveZone($domain,$ca)` 派生，**禁止 `prefix === '_dnsauth'` 推断**。手动创建委托（`DelegationController` store/batchStore）入参按 CA、内部派生 prefix+zone；委托记录仍按 `(user_id, zone, prefix)` 存储（无 ca 列，列表按 prefix 筛选）。`AutoDcvTxtService` 从 DCV host 解析 zone 后用 ca 驱动 `findDelegation`（带回落），与 `ActionTrait::generateValidation` 同口径。
-- **ca 取值源统一 `dcv['ca']`（创建期冻结快照）**：`AutoDcvTxtService::collectTxtRecords` 派生 prefix 的 ca 优先取 `cert.dcv['ca']`（回落 `product->ca` 兜 legacy 订单）——委托本就按创建期 `dcv['ca']` 派生的 prefix 建，若订单创建后 `product.ca` 被改指别家 CA，用实时 `product->ca` 会以新 prefix 查不到旧委托 → 静默 miss、TXT 不写。未命中一律 `Log::warning`（含 order_id/zone/domain/ca）surface 静默 miss。
+- `total_max == 1` 为单域名产品。非 Certum 单域名按注册根域绑定；Certum 按实际 SAN 绑定，通配符去除 `*.`。SAN 包含注册根域的直属 `www` 时，配置 `_certum` 和 `_certum.www` 两条 CNAME。只有裸根域时配置 `_certum`。
+- 多域名产品对每个 SAN 精确绑定，www 与根域独立。手工管理委托也保留输入的精确域名。
+- Deploy 和自动续签按最终送签的 SAN 预检，包括产品赠送的域名及产品要求保留的旧 SAN。
+- `CnameDelegationService::requiredZones()` 统一给出所需 zone，每个 `(user_id, zone, prefix)` 有自己的 ID、检查时间、有效状态及命中的代理域。新记录的 label 取用户 ID、CA 前缀和注册根域的 SHA256 前 32 位，因此同一用户、前缀、根域下的各主机可以指向同一目标。已有精确记录继续使用原 label 和订单冻结目标；根域已有历史 label 时，新建子域委托沿用该 label。
+- 提交、同步或切换验证方式时补全必需的本地委托条目。Certum 单域名的裸根域和直属 `www` 可共用 Gateway 回传到根域的唯一 TXT 值，两条 CNAME 分别检查并保留各自的冻结目标。其他缺失挑战仅采用适用的订单级 TXT 模板。
 
 > ACME 通道证书由客户端自行验证，不走委托体系，不使用 `_acme-challenge` 前缀。
 
@@ -87,8 +80,8 @@ Seeder 首次创建“域名委托”设置组时，按数据库中“证书接�
 
 1. 检查 `dcv['is_delegate'] = true`
 2. 按 `delegation_id + delegation_target` 分组收集验证 tokens，避免同一逻辑委托的新旧目标串写
-3. 已写入的记录直接跳过；写入域优先从 `delegation_target` 解析，旧数据缺失快照时才回落共享 `proxy_domain`
-4. 调用 `DelegationDnsService::setTxtByLabel()` 批量幂等写入 TXT 记录；共享记录当前 `valid=false` 不阻止写入冻结目标
+3. 已写入的记录直接跳过；写入域优先从 `delegation_target` 解析，旧数据缺失快照时才回落该主机的 `proxy_domain`
+4. 调用 `DelegationDnsService::setTxtByLabel()` 批量幂等写入 TXT 记录；该主机委托当前 `valid=false` 不阻止写入冻结目标
 5. 更新 validation 中的 `auto_txt_written` 和 `auto_txt_written_at` 标记
 
 **validation 字段说明**：
@@ -98,13 +91,13 @@ Seeder 首次创建“域名委托”设置组时，按数据库中“证书接�
 | `delegation_id`       | 委托记录 ID                    |
 | `delegation_target`   | 本订单应配置的 CNAME 目标 FQDN |
 | `delegation_valid`    | 本订单目标是否有效             |
-| `delegation_zone`     | 委托的根域名                   |
+| `delegation_zone`     | 独立委托的精确域名             |
 | `auto_txt_written`    | TXT 是否已写入                 |
 | `auto_txt_written_at` | 写入时间                       |
 
 ### 即时检测
 
-`ValidateCommand::checkDelegationValidity()` 在验证前即时检测委托记录状态。
+按每个必需的主机核对 CNAME 到该条冻结目标，再验证目标 TXT 值。缺少独立绑定或 CNAME 时该主机验证失败。自动续签预检也逐个检查并保存各自的结果。同名冲突只统计 CNAME 主机自己拥有的 TXT，每条验证值独立按大小写精确匹配。
 
 ### Sectigo 本地 DCV 计算开关
 
@@ -129,6 +122,8 @@ $cert->dcv = $this->mergeDcv($result['data']['dcv'] ?? null, $cert->dcv);
 - 同步订单时更新 dcv
 - 修改验证方法时（processing 状态）
 
+`mergeValidation()` 用规范化域名匹配原记录。相同 TXT 主机只有值变化时清除已写标记并保留委托快照；方法或实际主机变化时不继承旧绑定。已解绑记录不会按旧数据的回落查找路径自动重绑。写入任务按原 validation 快照和当前证书条件保存标记，DNS 调用期间同步替换了记录时，旧任务不覆盖新数据。
+
 ### 前端判断逻辑
 
 `validation.vue` 的 `getDisplayMethod()` 根据 `dcv.is_delegate` 返回验证方法：
@@ -147,25 +142,25 @@ const getDisplayMethod = dcv => {
     ↓
 使用当前 delegationDomain 生成 validation.delegation_target 快照
     → 立即向该目标写 TXT
-    → 不修改共享 proxy_domain
+    → 不修改该主机的 proxy_domain
     ↓
 任一路径发起全局委托检测
     → 默认域优先，回落其他完整配置
-    → 命中后校正共享 proxy_domain
+    → 命中后校正该主机的 proxy_domain
     ↓
 自动续费/重签或 deploy
-    → 从源 validation.delegation_id 加载同一逻辑委托
+    → 按产品需要的各个 zone 查找或创建精确委托
     → 先全局检测，再按检测结果生成新订单快照
     ↓
-CA active 只更新证书状态，不切换共享委托
+CA active 只更新证书状态，保留各主机原有的委托
 ```
 
 ### 委托 DNS 清理
 
 清理分为同步触发的异步精准清理和每天 06:00 的 `delegation:cleanup` 补漏，现有 label 生成规则、用户 CNAME 和订单目标快照不变：
 
-- **异步精准清理**：`Action::sync()` 检测到证书从 `processing` 变为其他状态时，在事务提交后派发 `CleanupDelegationTxtJob` 到 `tasks` 队列，由 worker 调用 `AutoDcvTxtService::cleanupCertificate()`；任务只携带证书 ID 和变化前 validation 数组快照，不序列化 Eloquent 模型，避免消费时重载新值；同步取消自动退款的提前返回分支同样覆盖。使用变化前证书的 `delegation_target + TXT 值` 匹配远端 RecordId，旧数据缺快照才回落共享 `proxy_domain`。仅相同目标及值仍被其他 `processing` 证书使用时保留，同名其他值不删除。删除异常只记录净化日志，不影响已提交的签发或取消，由每日任务补漏。
-- **按域隔离**：枚举每个完整代理域配置，通过该域自己的 provider 拉取和删除记录。只有 `processing` 订单按 `validation.delegation_target` 建立 keepLabels；旧数据缺少目标快照时才回落共享 `proxy_domain`。同名 label 不会跨域误保留，单域失败不阻止其他域继续处理。
+- **异步精准清理**：`Action::sync()` 检测到证书从 `processing` 变为其他状态时，在事务提交后派发 `CleanupDelegationTxtJob` 到 `tasks` 队列，由 worker 调用 `AutoDcvTxtService::cleanupCertificate()`；任务只携带证书 ID 和变化前 validation 数组快照，不序列化 Eloquent 模型，避免消费时重载新值；同步取消自动退款的提前返回分支同样覆盖。使用变化前证书的 `delegation_target + TXT 值` 匹配远端 RecordId，旧数据缺快照才回落该主机的 `proxy_domain`。仅相同目标及值仍被其他 `processing` 证书使用时保留，同名其他值不删除。删除异常只记录净化日志，不影响已提交的签发或取消，由每日任务补漏。
+- **按域隔离**：枚举每个完整代理域配置，通过该域自己的 provider 拉取和删除记录。只有 `processing` 订单按 `validation.delegation_target` 建立 keepLabels；旧数据缺少目标快照时才回落该主机的 `proxy_domain`。同名 label 不会跨域误保留，单域失败不阻止其他域继续处理。
 - **委托格式白名单**：每日清理只删 label 为 **32 或 64 位 hex** 的 TXT，保留 SPF/DKIM/`_dmarc`/apex `@` 等非委托记录。
 - **每日本地补漏**：匹配本系统 `cname_delegations.label` 且不在当前域 keepLabels 的记录直接清理，不要求达到年龄阈值；`approving`、`pending`、`cancelling` 等均不属于在途保护状态。
 - **全域 14 天兜底**：其余符合委托格式、不在 keepLabels 的记录，仅在 `changed_at` 严格早于当前时间 14 天时删除。此期限依赖共享域各系统的自动签发周期约定，不能据此推断其他系统的实时状态。

@@ -59,7 +59,7 @@ class AliyunEsaDeployer extends AbstractDeployer
     public function configSchema(): array
     {
         return [
-            ['key' => 'site_id', 'label' => 'ESA 站点 ID', 'type' => 'string', 'required' => true],
+            ['key' => 'site_id', 'label' => 'ESA 站点 ID', 'tip' => '从 ESA 站点详情复制纯数字站点 ID。', 'type' => 'string', 'required' => true],
             ['key' => 'region', 'label' => '地域', 'type' => 'string', 'required' => false],
         ];
     }

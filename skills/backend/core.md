@@ -111,7 +111,7 @@ php artisan queue:work --queue tasks,notifications  # 队列 worker（消费 Tas
 - 生产环境推荐使用 Redis 提升性能
 - 默认缓存仓库保存设置、仪表盘、查询结果等可重建数据；`runtime` 命名仓库保存 JWT 黑名单、限流/验证码、业务锁、防重键、心跳、告警去重和任务进度等关键状态
 - Redis 模式下默认缓存走 `REDIS_CACHE_DB`，`runtime` 与 Redis 队列走 `REDIS_DB`；两库必须不同，且同一 Redis 实例上的每套 Manager 必须独占这两个 DB。禁止接入会用 path/query 覆盖数据库编号的 `REDIS_URL`，连接统一使用显式 host/port/username/password 字段
-- `cache:clear` / `cache:clear-all` 不清 `runtime`，但 Laravel 自带的队列 pause/restart 与 scheduler mutex 仍在默认缓存，执行两个命令会删除它们；`cache:clear-all` 还会删会话、视图和 Bootstrap 缓存。两者均只能作为明确了解影响的运维命令，不能接到日常后台按钮。管理后台右上角只定向刷新 Setting/PayConfigCache，保留其它默认缓存、队列/调度状态、会话文件和 OPcache；只有数据库恢复冻结流程会显式清理默认与 `runtime` 两个仓库并重建队列暂停状态
+- `cache:clear` / `cache:clear-all` 不清 `runtime`，但 Laravel 自带的队列 pause/restart 与 scheduler mutex 仍在默认缓存，执行两个命令会删除它们；`cache:clear-all` 还会删会话、视图和 Bootstrap 缓存。两者均只能作为明确了解影响的运维命令，不能接到日常后台按钮。管理后台右上角定向刷新 Setting/PayConfigCache，并执行 config:clear、route:clear、event:clear；保留视图缓存，避免删除常驻邮件队列已缓存路径对应的 Blade 临时模板；同时保留其它默认缓存、队列/调度状态、会话文件、包发现缓存和 OPcache。配置文件缓存清除后新请求重新加载配置；常驻队列在进程重启后加载，安装脚本的 `--max-time 3600` 会触发定期轮换，也可用 `queue:restart` 提前触发；只有数据库恢复冻结流程会显式清理默认与 `runtime` 两个仓库并重建队列暂停状态
 
 ### 日志批量写入
 
@@ -189,26 +189,28 @@ php artisan queue:work --queue tasks,notifications  # 队列 worker（消费 Tas
 
 ### 委托验证与自动续签
 
-| 文件                                             | 关键方法/位置                                   | 说明                                                            |
-| ------------------------------------------------ | ----------------------------------------------- | --------------------------------------------------------------- |
-| `Services/Order/Traits/ActionTrait.php`          | `generateDcv()`                                 | delegation→txt 转换，设置 is_delegate                           |
-| `Services/Order/Traits/ActionTrait.php`          | `generateValidation()`                          | 委托记录查找/创建                                               |
-| `Services/Order/Traits/ActionTrait.php`          | `writeDelegationTxtRecords()`                   | 订单创建时写入 TXT                                              |
-| `Services/Order/Traits/ActionTrait.php`          | `mergeDcv()`                                    | API 响应合并保留委托标记                                        |
-| `Services/Delegation/CnameDelegationService.php` | `getDelegationPrefixForCa()` / `isExactForCa()` | config 驱动派生 prefix / exact（exact 是 CA 属性）              |
-| `Services/Delegation/CnameDelegationService.php` | `resolveZone($domain,$ca)`                      | 创建期 zone：exact 精确域名 / 非 exact 根域                     |
-| `Services/Delegation/CnameDelegationService.php` | `findDelegation()` / `findValidDelegation()`    | 按 ca 查找委托（内核 `findByResolution`，exact 驱动是否回落）   |
-| `Services/Delegation/CnameDelegationService.php` | `findExact()`                                   | 精确 (zone,prefix) 查找不回落（DCV host 已知 zone+prefix 场景） |
-| `Services/Delegation/CnameDelegationService.php` | `checkAndUpdateValidity()`                      | 即时检测 CNAME 并更新有效性                                     |
-| `Services/Delegation/DelegationDnsService.php`   | `setTxtByLabel()`                               | 批量写入 TXT 记录                                               |
-| `Services/Delegation/AutoDcvTxtService.php`      | `handleOrder()`                                 | 订单级 TXT 处理                                                 |
-| `Console/Commands/AutoRenewCommand.php`          | `checkDelegationValidity()`                     | 发起前即时检查委托有效性                                        |
-| `Console/Commands/AutoRenewCommand.php`          | `processOrder()`                                | 自动续费/重签处理                                               |
-| `Console/Commands/AutoRenewCommand.php`          | `autoPayAndCommit()`                            | 自动支付提交                                                    |
-| `Console/Commands/ValidateCommand.php`           | `checkDelegationValidity()`                     | 验证前即时检测                                                  |
-| `Console/Commands/DelegationCleanupCommand.php`  | `handle()`                                      | 清理非 processing 状态的 DNS 记录                               |
+| 文件                                             | 关键方法/位置                                    | 说明                                                            |
+| ------------------------------------------------ | ------------------------------------------------ | --------------------------------------------------------------- |
+| `Services/Order/Traits/ActionTrait.php`          | `generateDcv()`                                  | delegation→txt 转换，设置 is_delegate                           |
+| `Services/Order/Traits/ActionTrait.php`          | `generateValidation()`                           | 委托记录查找/创建                                               |
+| `Services/Order/Traits/ActionTrait.php`          | `writeDelegationTxtRecords()`                    | 订单创建时写入 TXT                                              |
+| `Services/Order/Traits/ActionTrait.php`          | `mergeDcv()`                                     | API 响应合并保留委托标记                                        |
+| `Services/Delegation/CnameDelegationService.php` | `getDelegationPrefixForCa()` / `requiredZones()` | 按 CA 取前缀，按产品和 SAN 取委托域                             |
+| `Services/Delegation/CnameDelegationService.php` | `resolveZone($domain,$ca,$single)`               | 按产品类型、CA 和 SAN 计算实际委托域                            |
+| `Services/Delegation/CnameDelegationService.php` | `findDelegation()` / `findValidDelegation()`     | 按用户、验证域和 CA 前缀精确查找委托                            |
+| `Services/Delegation/CnameDelegationService.php` | `findExact()`                                    | 精确 (zone,prefix) 查找不回落（DCV host 已知 zone+prefix 场景） |
+| `Services/Delegation/CnameDelegationService.php` | `checkAndUpdateValidity()`                       | 即时检测 CNAME 并更新有效性                                     |
+| `Services/Delegation/DelegationDnsService.php`   | `setTxtByLabel()`                                | 批量写入 TXT 记录                                               |
+| `Services/Delegation/AutoDcvTxtService.php`      | `handleOrder()`                                  | 订单级 TXT 处理                                                 |
+| `Console/Commands/AutoRenewCommand.php`          | `checkDelegationValidity()`                      | 发起前即时检查委托有效性                                        |
+| `Console/Commands/AutoRenewCommand.php`          | `processOrder()`                                 | 自动续费/重签处理                                               |
+| `Console/Commands/AutoRenewCommand.php`          | `autoPayAndCommit()`                             | 自动支付提交                                                    |
+| `Console/Commands/ValidateCommand.php`           | `checkDelegationBindings()`                      | 验证前即时检测                                                  |
+| `Console/Commands/DelegationCleanupCommand.php`  | `handle()`                                       | 清理非 processing 状态的 DNS 记录                               |
 
 ### 调度配置
+
+业务、维护与网络监控命令在 `backend/routes/console.php` 中统一使用 `runInBackground()` 异步拉起，避免慢任务串行阻塞同分钟后续命令；仅 `upgrade:watchdog` 与 `schedule:heartbeat` 保留前台同步执行。
 
 | 命令                           | 调度         | 说明                                                          |
 | ------------------------------ | ------------ | ------------------------------------------------------------- |
@@ -401,7 +403,7 @@ python3 skills/scripts/mutation-shards.py probe \
 - **`$this->error()` 方法**：来自 `ApiResponse` trait，调用后抛出异常终止执行，不会继续后续代码
 - **Action 无 userId 构造参数**：`Acme\Action` 和 `Order\Action` 均无 `userId` 构造参数，通过 `app(Action::class)` 获取实例。用户隔离由 UserScope 全局作用域保证（`Authenticate`/`ApiAuthenticate` 中间件注册 Acme、ApiToken、Callback、CnameDelegation、Order、Fund、Transaction、Organization、Contact、OrderDocument），控制器在创建方法的 params 中传入 `user_id`。UserScope `apply()` 无条件执行 `where('user_id', ...)`，不做零值跳过
 - **无验证信息订单的定时同步**：`schedule:validate`（每分钟，`ValidateCommand`）只纳入 dcv **且** validation 都非空的 processing/approving 订单；dcv 或 validation 为 **NULL** 的订单（codesign/docsign/smime 等无 DCV 产品，验证靠 CA 人工审核/邮件）被其查询排除、无法自动同步，由独立的 `schedule:sync`（每天 9/15/21 点 `0 9,15,21 * * *`，`SyncCommand`）兜底——查 dcv 或 validation 为 NULL 的 processing/approving 订单并 `createTask(id,'sync')`。两查询条件互为补集、同一订单只被其一处理；频率低因无 DCV 产品订单量小（空数组 `[]` 非 NULL、仍归 validate）
-- **可选 dnsTools 与 DCV 本地检测**：Seeder 为缺失的 `site.dnsTools` 预置国内、海外节点，不覆盖已有配置（含空数组）；缺失或为空时后端直接本地检测。前端优先直连节点，仅服务不可用时回落公开的 `/api/dcv/verify`、`/api/dns/query`，这两个接口只做本地检测，不重复轮询节点。下述轮询及复核策略用于后端订单验证：配置后按数组顺序轮询节点，任一通过即返回，均未通过再用本地实时结果复核（防远端负缓存遮住新记录）；本地仍未命中时保留最后一个远端失败诊断，只有全部节点不可达才标记 `dns_tools_down`。`VerifyUtil::verifyValidationLocal` 对 TXT/CNAME 经 `DnsResolver` 核对，对 file/http/https 从本机读取验证链接并核对内容；`DnsResolver` 不缓存结果，每次调用都重新执行 `dns_get_record`（DNS 服务器/递归解析器仍可按 TTL 缓存）。文件检测使用无应用缓存的 Laravel HTTP Client，每次实际发出请求，并带 `Cache-Control: no-cache, no-store, max-age=0` / `Pragma: no-cache`；只允许 validation domain 自身的公网 80/443，拒绝私网/保留 IP、跨域链接、重定向，以有界循环完整读取响应并拒绝超过 8 KiB 的内容。邮箱/admin 验证不经过 dnsTools 检测，本机也无法判断收件人是否已确认；`ValidateCommand` 对这类方法直接创建 sync，由 CA 状态作为权威结果。
+- **可选 dnsTools 与 DCV 本地检测**：Seeder 为缺失的 `site.dnsTools` 预置国内、海外节点，不覆盖已有配置（含空数组）；缺失或为空时后端直接本地检测。前端优先直连节点，仅服务不可用时回落公开的 `/api/dcv/verify`、`/api/dns/query`，这两个接口只做本地检测，不重复轮询节点。下述轮询及复核策略用于后端订单验证：配置后按数组顺序轮询节点，任一通过即返回，均未通过再用本地实时结果复核（防远端负缓存遮住新记录）；DNS 记录未命中时报告实际查询主机；所有节点均无法提供该查询结果时才标记 `dns_tools_down`。TXT/CNAME 通过 `DnsValidation` 按精确主机查询原始记录，file/http/https 从本机读取验证链接并核对内容；`DnsResolver` 不缓存结果，每次调用都重新执行 `dns_get_record`（DNS 服务器/递归解析器仍可按 TTL 缓存）。文件检测使用无应用缓存的 Laravel HTTP Client，每次实际发出请求，并带 `Cache-Control: no-cache, no-store, max-age=0` / `Pragma: no-cache`；只允许 validation domain 自身的公网 80/443，拒绝私网/保留 IP、跨域链接、重定向，以有界循环完整读取响应并拒绝超过 8 KiB 的内容。邮箱/admin 验证不经过 dnsTools 检测，本机也无法判断收件人是否已确认；`ValidateCommand` 对这类方法直接创建 sync，由 CA 状态作为权威结果。
 
 ## 队列与 Job 约定
 

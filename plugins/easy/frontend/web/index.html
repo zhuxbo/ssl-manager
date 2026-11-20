@@ -174,43 +174,27 @@
                   class="validation-content"
                   style="display: none"
                 >
+                </div>
+                <template id="dns-record-template">
+                  <div class="form-group">
+                    <label>DNS 区域</label>
+                    <span class="record-domain"></span>
+                  </div>
                   <div class="form-group">
                     <label>主机记录</label>
                     <div class="input-with-copy">
-                      <input type="text" id="dns-host" readonly />
-                      <button
-                        type="button"
-                        class="copy-btn"
-                        data-copy="dns-host"
-                      >
-                        复制
-                      </button>
+                      <input class="record-host" type="text" aria-label="主机记录" readonly />
+                      <button type="button" class="copy-btn">复制</button>
                     </div>
                   </div>
                   <div class="form-group">
-                    <label>解析类型</label>
-                    <input
-                      type="text"
-                      id="dns-type"
-                      value="TXT"
-                      disabled
-                      style="width: 100px"
-                    />
-                  </div>
-                  <div class="form-group">
-                    <label>记录值</label>
+                    <label class="record-type"></label>
                     <div class="input-with-copy">
-                      <input type="text" id="dns-value" readonly />
-                      <button
-                        type="button"
-                        class="copy-btn"
-                        data-copy="dns-value"
-                      >
-                        复制
-                      </button>
+                      <input class="record-value" type="text" aria-label="记录值" readonly />
+                      <button type="button" class="copy-btn">复制</button>
                     </div>
                   </div>
-                </div>
+                </template>
 
                 <!-- 文件验证 -->
                 <div
@@ -634,6 +618,10 @@
           <button class="dialog-close">&times;</button>
         </div>
         <div class="dialog-body">
+          <div id="check-record-group" class="form-group" style="display: none">
+            <label for="check-record" id="check-record-label">验证记录</label>
+            <select id="check-record"></select>
+          </div>
           <table class="check-table">
             <tr>
               <th>域名</th>
@@ -699,6 +687,12 @@
               <th>错误</th>
               <td><span id="check-txt-error" class="error-text"></span></td>
             </tr>
+            <tr id="check-txt-conflict-row" style="display: none">
+              <th>冲突警告</th>
+              <td>
+                <span id="check-txt-conflict" style="color: var(--warning-color)"></span>
+              </td>
+            </tr>
             <tr class="file-result" style="display: none">
               <th>验证链接</th>
               <td><span id="check-link"></span></td>
@@ -714,6 +708,14 @@
             <tr>
               <th>检测状态</th>
               <td><span id="check-status" class="status-badge"></span></td>
+            </tr>
+            <tr id="check-dnssec-row" style="display: none">
+              <th>DNSSEC 提示</th>
+              <td><span id="check-dnssec" style="color: var(--warning-color)"></span></td>
+            </tr>
+            <tr id="check-caa-row" style="display: none">
+              <th>CAA 提示</th>
+              <td><span id="check-caa" style="color: var(--warning-color)"></span></td>
             </tr>
             <tr id="check-error-row" style="display: none">
               <th>错误信息</th>
@@ -760,8 +762,8 @@
 
     <!-- 加载配置文件 -->
     <script src="/easy/js/config.js?v=1.0.1"></script>
-    <script src="/easy/js/api.js?v=1.0.1"></script>
+    <script src="/easy/js/api.js?v=1.0.2"></script>
     <script src="/easy/js/validator.js?v=1.0.1"></script>
-    <script src="/easy/js/main.js?v=1.0.1"></script>
+    <script src="/easy/js/main.js?v=1.0.2"></script>
   </body>
 </html>

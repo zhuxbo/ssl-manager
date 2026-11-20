@@ -38,7 +38,7 @@ class QiniuKodoDeployer extends AbstractDeployer
         return [
             ['key' => 'domain', 'label' => '自定义域名', 'type' => 'string', 'required' => true],
             // certimate 暴露但「暂时无用」；保留为可选展示字段，bind 不消费
-            ['key' => 'bucket', 'label' => '存储空间名', 'type' => 'string', 'required' => false],
+            ['key' => 'bucket', 'label' => '存储空间名', 'tip' => '可留空。Kodo 按自定义域名绑定证书，存储空间名不参与匹配。', 'type' => 'string', 'required' => false],
         ];
     }
 

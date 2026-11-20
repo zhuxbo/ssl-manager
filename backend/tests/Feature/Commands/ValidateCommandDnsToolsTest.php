@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Cert;
+use App\Models\CnameDelegation;
 use App\Models\DomainValidationRecord;
 use App\Models\Order;
 use App\Models\Product;
@@ -47,6 +48,7 @@ function makeProcessingTxtOrder(): Order
     $cert = Cert::factory()->create([
         'order_id' => $order->id,
         'status' => 'processing',
+        'alternative_names' => 'example.com',
         'dcv' => ['method' => 'txt'],
         'validation' => [
             ['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth.example.com', 'value' => 'tok'],
@@ -72,13 +74,79 @@ afterEach(function () {
     Mockery::close();
 });
 
+test('多域订单的子域快照引用根域委托 ID 时先同步', function () {
+    $order = makeProcessingTxtOrder();
+    $order->product->update(['ca' => 'certum', 'total_max' => 5]);
+    $root = CnameDelegation::factory()->create(['user_id' => $order->user_id, 'zone' => 'example.com', 'prefix' => '_certum']);
+    CnameDelegation::factory()->create(['user_id' => $order->user_id, 'zone' => 'api.example.com', 'prefix' => '_certum']);
+    $order->latestCert->update([
+        'alternative_names' => 'api.example.com',
+        'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true],
+        'validation' => [[
+            'domain' => 'api.example.com', 'method' => 'txt', 'host' => '_certum.api', 'value' => 'token',
+            'delegation_zone' => 'api.example.com', 'delegation_id' => $root->id, 'delegation_target' => $root->target_fqdn,
+        ]],
+    ]);
+    Http::preventStrayRequests();
+    Http::fake();
+
+    $this->artisan('schedule:validate')->assertSuccessful();
+
+    expect(Task::where('order_id', $order->id)->where('action', 'sync')->exists())->toBeTrue()
+        ->and(Task::where('order_id', $order->id)->where('action', 'revalidate')->exists())->toBeFalse()
+        ->and($root->fresh()->valid)->toBeTrue();
+    Http::assertNothingSent();
+});
+
+test('保留的非 SAN 记录不影响委托验证，缺少必需 SAN 时仍先同步', function (string $domains, bool $verified) {
+    $order = makeProcessingTxtOrder();
+    $order->product->update(['ca' => 'certum', 'total_max' => 5]);
+    $delegation = CnameDelegation::factory()->create([
+        'user_id' => $order->user_id, 'zone' => 'example.com', 'prefix' => '_certum',
+    ]);
+    $target = $delegation->target_fqdn;
+    $order->latestCert->update([
+        'alternative_names' => $domains,
+        'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true],
+        'validation' => [
+            [
+                'domain' => 'outside.example.com', 'method' => 'txt', 'is_delegate' => false,
+                'value' => str_contains($domains, 'outside.example.com') ? 'STALE' : null,
+            ],
+            [
+                'domain' => 'example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'TOKEN',
+                'delegation_zone' => 'example.com', 'delegation_id' => $delegation->id,
+                'delegation_target' => $target, 'auto_txt_written' => true,
+            ],
+        ],
+    ]);
+    Http::preventStrayRequests();
+    Http::fake(['dnstool1.test/*' => function ($request) use ($target) {
+        $records = match ([$request['domain'], $request['type']]) {
+            ['_certum.example.com', 'CNAME'] => [['name' => '_certum.example.com', 'type' => 'CNAME', 'value' => $target]],
+            [$target, 'TXT'] => [['name' => $target, 'type' => 'TXT', 'value' => 'TOKEN']],
+            default => throw new LogicException('不应查询此 DNS 记录'),
+        };
+
+        return Http::response(['code' => 1, 'data' => ['records' => $records]]);
+    }]);
+
+    $this->artisan('schedule:validate')->assertSuccessful();
+
+    expect(Task::where('order_id', $order->id)->where('action', 'revalidate')->exists())->toBe($verified)
+        ->and(Task::where('order_id', $order->id)->where('action', 'sync')->exists())->toBe(! $verified);
+})->with([
+    '必需记录齐全' => ['example.com', true],
+    '必需记录缺失' => ['example.com,missing.example.com', false],
+    '必需记录已解绑' => ['example.com,outside.example.com', false],
+]);
+
 // N 安全网：连续 3 轮 infra-down 后建 sync；未达 3 不建
 test('dnsTools 全挂 + 本地不可判定 → 连续 3 轮后建 sync 任务，未达不建', function () {
     fakeDnsToolsDown();
     // 本地不可判定
     $resolver = Mockery::mock(DnsResolver::class);
-    $resolver->shouldReceive('txt')->andReturn([]);
-    $resolver->shouldReceive('cname')->andReturn([]);
+    $resolver->shouldReceive('queryRecords')->andReturn([]);
     app()->instance(DnsResolver::class, $resolver);
 
     $order = makeProcessingTxtOrder();
@@ -101,9 +169,9 @@ test('dnsTools 全挂 + 本地不可判定 → 连续 3 轮后建 sync 任务，
 
 // 护栏：dnsTools 应答但校验失败（code=0 无 infra-down）→ 不建 sync、不计数
 test('dnsTools 应答但校验失败 → 多轮也不建 sync（回归护栏）', function () {
-    Http::fake(['dnstool1.test/*' => Http::response(['code' => 0, 'msg' => 'DNS 未就绪', 'errors' => []], 200)]);
+    Http::fake(['dnstool1.test/*' => Http::response(['code' => 1, 'data' => ['records' => []]], 200)]);
     $resolver = Mockery::mock(DnsResolver::class);
-    $resolver->shouldReceive('txt')->times(4)->andReturn([]);
+    $resolver->shouldReceive('queryRecords')->times(4)->andReturn([]);
     app()->instance(DnsResolver::class, $resolver);
 
     $order = makeProcessingTxtOrder();
@@ -133,7 +201,7 @@ test('dnsTools 未配置且本地未命中 → 不按节点故障累计 sync 安
     Http::preventStrayRequests();
 
     $resolver = Mockery::mock(DnsResolver::class);
-    $resolver->shouldReceive('txt')->times(4)->andReturn([]);
+    $resolver->shouldReceive('queryRecords')->times(4)->andReturn([]);
     app()->instance(DnsResolver::class, $resolver);
 
     $order = makeProcessingTxtOrder();
@@ -156,8 +224,7 @@ test('dnsTools 持续全挂也不发送管理员告警', function () {
 
     fakeDnsToolsDown();
     $resolver = Mockery::mock(DnsResolver::class);
-    $resolver->shouldReceive('txt')->andReturn([]);
-    $resolver->shouldReceive('cname')->andReturn([]);
+    $resolver->shouldReceive('queryRecords')->andReturn([]);
     app()->instance(DnsResolver::class, $resolver);
 
     $order = makeProcessingTxtOrder();

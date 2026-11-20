@@ -32,13 +32,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -71,16 +71,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -115,13 +110,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -154,16 +149,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -198,13 +188,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -237,16 +227,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -281,13 +266,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -320,16 +305,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -369,13 +349,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -409,16 +389,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -448,6 +423,14 @@ jobs:
       - name: Install Cloud-Deploy plugin Composer dependencies
         working-directory: plugins/cloud-deploy/backend
         run: composer install --prefer-dist --no-progress --no-interaction --optimize-autoloader
+
+      - name: Ensure keytool is available
+        run: |
+          if ! command -v keytool >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends openjdk-21-jre-headless
+          fi
+          keytool -help >/dev/null 2>&1
 
       - name: Run Cloud-Deploy plugin tests
         working-directory: backend
@@ -482,13 +465,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -521,16 +504,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -648,6 +626,26 @@ jobs:
       - name: Build plugins
         # 插件前端产物不入库（方案 B），CI 现构建以验证各插件可编译、防 src 漂移无人发现
         run: make plugins-build
+
+      - name: Cloud-Deploy form contract tests
+        run: node --test plugins/cloud-deploy/frontend/shared/*.test.mjs plugins/cloud-deploy/tools/*.test.mjs
+
+      - name: Read pinned Certimate form revision
+        id: certimate-forms
+        run: |
+          node --input-type=module -e 'import fs from "node:fs"; const sha = JSON.parse(fs.readFileSync("plugins/cloud-deploy/backend/tests/Fixtures/certimate-form-contracts.json")).source.sha; if (!/^[a-f0-9]{40}$/.test(sha)) process.exit(1); fs.appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);'
+
+      - name: Checkout pinned Certimate source
+        env:
+          CERTIMATE_SHA: ${{ steps.certimate-forms.outputs.sha }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          git init --quiet .superpowers/certimate-form-source
+          git -C .superpowers/certimate-form-source -c credential.helper= fetch --no-tags --depth=1 https://github.com/certimate-go/certimate.git "$CERTIMATE_SHA"
+          git -C .superpowers/certimate-form-source checkout --quiet --detach FETCH_HEAD
+
+      - name: Verify generated Certimate form baseline
+        run: node plugins/cloud-deploy/tools/sync-certimate-forms.mjs .superpowers/certimate-form-source plugins/cloud-deploy/backend/tests/Fixtures/certimate-form-contracts.json --check
 
   lint:
     name: Lint

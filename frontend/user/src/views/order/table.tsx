@@ -1,4 +1,10 @@
 import { ref } from "vue";
+import { get as getRootDomain } from "psl";
+import {
+  formatDnsRecords,
+  orderDcvRows,
+  orderDnsRecords
+} from "@shared/utils/dcv";
 import dayjs from "dayjs";
 import { DocumentCopy } from "@element-plus/icons-vue";
 import { message } from "@shared/utils";
@@ -11,20 +17,6 @@ const expiryColor = (date: string | null) => {
   if (diff < 0) return "color: var(--el-color-danger)";
   if (diff < 15) return "color: var(--el-color-warning)";
   return "";
-};
-
-// 获取委托验证前缀
-const getDelegationPrefix = (ca?: string) => {
-  const caLower = (ca || "").toLowerCase();
-  switch (caLower) {
-    case "sectigo":
-    case "comodo":
-      return "_pki-validation";
-    case "certum":
-      return "_certum";
-    default:
-      return "_dnsauth";
-  }
 };
 
 export function useOrderTable() {
@@ -44,52 +36,13 @@ export function useOrderTable() {
     tableRef.value.getTableRef().clearSelection();
   };
 
-  const copyDnsRecords = (row: any) => {
-    const cert = row.latest_cert;
-    const dcv = cert.dcv;
-
-    // 委托验证
-    if (dcv?.is_delegate) {
-      const prefix = getDelegationPrefix(dcv.ca || row.product?.ca);
-      const validation = cert.validation || [];
-      // 按 delegation_id 去重
-      const seen = new Map();
-      const uniqueDelegations = validation.filter((item: any) => {
-        if (!item.delegation_id) return false;
-        if (seen.has(item.delegation_id)) return false;
-        seen.set(item.delegation_id, true);
-        return true;
-      });
-
-      // 添加空检查
-      if (uniqueDelegations.length === 0) {
-        message("暂无可复制的委托验证记录", { type: "warning" });
-        return;
-      }
-
-      const records = uniqueDelegations.map((item: any) => {
-        const zone =
-          item.delegation_zone || (item.domain || "").replace(/^\*\./, "");
-        return `域名：${zone}\n主机记录：${prefix}\n解析类型：CNAME\n记录值：${item.delegation_target}`;
-      });
-
-      navigator.clipboard.writeText(records.join("\n\n")).then(() => {
+  const copyDnsRecords = (records: ReturnType<typeof orderDnsRecords>) => {
+    navigator.clipboard
+      .writeText(formatDnsRecords(records))
+      .then(() => {
         message("解析记录已复制到剪贴板", { type: "success" });
-      });
-      return;
-    }
-
-    // 普通 DNS 验证
-    const domain = cert.common_name;
-    const host = dcv.dns.host;
-    const type = dcv.dns.type;
-    const value = dcv.dns.value;
-
-    const record = `域名：${domain}\n主机记录：${host}\n解析类型：${type}\n记录值：${value}`;
-
-    navigator.clipboard.writeText(record).then(() => {
-      message("解析记录已复制到剪贴板", { type: "success" });
-    });
+      })
+      .catch(() => message("复制失败，请手动复制", { type: "error" }));
   };
 
   const tableColumns: TableColumnList = [
@@ -105,28 +58,24 @@ export function useOrderTable() {
       cellRenderer: ({ row }) => {
         const productName = row.product?.name || "-";
         const commonName = row.latest_cert?.common_name;
-        const dcv = row.latest_cert?.dcv;
-        const validation = row.latest_cert?.validation;
-        const shouldShowCopyButton =
-          ["unpaid", "pending", "processing"].includes(
-            row.latest_cert?.status
-          ) &&
-          dcv?.method &&
-          (dcv?.is_delegate
-            ? validation && validation.some((item: any) => item.delegation_id)
-            : ["cname", "txt"].includes(dcv.method) && dcv?.dns?.value);
-
+        const records = ["unpaid", "pending", "processing"].includes(
+          row.latest_cert?.status
+        )
+          ? orderDnsRecords(
+              orderDcvRows(row.latest_cert, row.product, getRootDomain)
+            )
+          : [];
         return (
           <div class="flex flex-col">
             <div class="flex items-center gap-1">
               <span>{commonName || "-"}</span>
-              {shouldShowCopyButton && (
+              {records.length > 0 && (
                 <el-button
                   link
                   size="small"
                   onClick={(e: { stopPropagation: () => void }) => {
                     e.stopPropagation();
-                    copyDnsRecords(row);
+                    copyDnsRecords(records);
                   }}
                   class="p-0! m-0! bg-transparent! border-none! shadow-none! text-gray-500 hover:text-blue-500"
                 >

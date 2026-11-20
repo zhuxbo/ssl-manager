@@ -1576,23 +1576,29 @@ check_php_environment() {
     exit 1
 }
 
-# 修复单条 install.sh 自管 cron 的 PHP 路径。
-# 参数：$1=entry(id|name|paths|ctype|cwhere1|body_enc)
-# 三段语义（原样保留）：DelCrontab → bt_add_crontab 新 → 失败用原 body 回滚 + 落 other 提示
+# 修复单条 install.sh 自管 cron 的 PHP 路径与宝塔防重复锁（flock=1 → flock=0）。
+# 参数：$1=entry(id|name|paths|ctype|cwhere1|body_enc[|flock])
+# 三段语义（原样保留）：DelCrontab → bt_add_crontab 新（内置 flock=0）→ 失败用原 body 回滚 + 落 other 提示
 # 返回：0=已修复；非 0=no-op skip 或失败（失败已 push 全局 other_cron_entries，bash 动态作用域）
 _fix_installer_cron() {
     local entry="$1"
-    local cid cname paths ctype cwhere1 cbody_enc cbody new_body
-    IFS='|' read -r cid cname paths ctype cwhere1 cbody_enc <<<"$entry"
+    local cid cname paths ctype cwhere1 cbody_enc cflock cbody new_body
+    IFS='|' read -r cid cname paths ctype cwhere1 cbody_enc cflock <<<"$entry"
     cbody=$(_entry_decode "$cbody_enc")
     # 两步 PHP sed：① 绝对路径版本不对整体替换 ② 裸 php token → target_php
     new_body=$(echo "$cbody" | sed -E "s#/www/server/php/[0-9]+/bin/php#$target_php#g")
     new_body=$(echo "$new_body" | sed -E "s#(^|[[:space:];&|])php([[:space:]]+)#\1${target_php}\2#g")
-    # no-op 守卫（Mi6 双保险）：new_body 与原 body 一致则不 Del/Add，杜绝无效 churn 与 Del→Add 风险窗
-    if [ "$new_body" = "$cbody" ]; then
+    # no-op 守卫（Mi6 双保险）：body 一致且未开启 flock=1 时不 Del/Add，杜绝无效 churn 与 Del→Add 风险窗
+    if [ "$new_body" = "$cbody" ] && [ "$cflock" != "1" ]; then
         return 1
     fi
-    log_step "自动更新 cron [${cname}] PHP 路径（install.sh 自管，唯一；保留频率 ${ctype}=${cwhere1}）"
+    if [ "$new_body" != "$cbody" ] && [ "$cflock" = "1" ]; then
+        log_step "自动更新 cron [${cname}] PHP 路径并关闭防重复锁（install.sh 自管，唯一；保留频率 ${ctype}=${cwhere1}）"
+    elif [ "$cflock" = "1" ]; then
+        log_step "自动关闭 cron [${cname}] 宝塔防重复锁 flock（install.sh 自管，唯一；保留频率 ${ctype}=${cwhere1}）"
+    else
+        log_step "自动更新 cron [${cname}] PHP 路径（install.sh 自管，唯一；保留频率 ${ctype}=${cwhere1}）"
+    fi
     # 防止 DelCrontab 成功 + AddCrontab 失败的窗口里 cron 静默消失
     if _bt_api_post "/crontab?action=DelCrontab" "--data-urlencode 'id=$cid'" >/dev/null 2>&1; then
         sleep 1
@@ -1601,7 +1607,7 @@ _fix_installer_cron() {
         fi
         log_warning "cron [$cname] 添加新版失败，尝试用原命令回滚..."
         if bt_add_crontab "$cname" "$ctype" "$cwhere1" "$cbody"; then
-            log_info "原 cron 已恢复（PHP 路径仍是旧版本，需手工修改）"
+            log_info "原 cron 已恢复（需手工核对 PHP 路径及防重复锁）"
             other_cron_entries+=("$cid|$cname|$paths|$cbody_enc")
         else
             log_error "⚠️ cron [$cname] 自动更新 + 回滚均失败！请到宝塔面板手工添加"
@@ -1659,14 +1665,16 @@ update_jobs_php_path() {
     local installer_supervisor_entries=() other_supervisor_entries=()
 
     # cron
-    # 扫描分两类不一致：
+    # 扫描三类不一致：
     #   - 含 PHP 绝对路径但版本不对（如 /www/server/php/83/bin/php → 应改 84）
     #   - 命令含 install.sh 自管 marker 但用裸 php（依赖 PATH，可能跑错版本）
+    #   - 命令含 install.sh 自管 marker 且开启了宝塔防重复锁（flock=1 会被 runInBackground 子进程继承阻塞后续分钟）
     while IFS= read -r line; do
         [ -z "$line" ] && continue
-        local body id name
+        local body id name cflock
         body=$(echo "$line" | _json_field "sBody")
         [ -z "$body" ] && continue
+        cflock=$(echo "$line" | _json_field "flock")
 
         local is_installer=false
         if echo "$body" | grep -qF "$installer_cron_marker"; then
@@ -1683,27 +1691,39 @@ update_jobs_php_path() {
             has_bare_php=true
         fi
 
-        local needs_fix=false
+        local php_mismatch=false
         if [ -n "$found_paths" ]; then
             local paths_arr p
             IFS=',' read -ra paths_arr <<<"$found_paths"
             for p in "${paths_arr[@]}"; do
-                [ "$p" != "$target_php" ] && needs_fix=true && break
+                [ "$p" != "$target_php" ] && php_mismatch=true && break
             done
         elif [ "$has_bare_php" = true ] && [ "$is_installer" = true ]; then
             # 裸 php 走 PATH，CLI 默认版本可能与站点不同，install.sh 自管的任务一律视为需修
-            needs_fix=true
+            php_mismatch=true
         fi
         # 非 installer 自管 + 裸 php → 不动（用户脚本，可能有意依赖 PATH）
 
-        if [ "$needs_fix" = false ]; then
+        local flock_mismatch=false
+        if [ "$is_installer" = true ] && [ "$cflock" = "1" ]; then
+            flock_mismatch=true
+        fi
+
+        if [ "$php_mismatch" = false ] && [ "$flock_mismatch" = false ]; then
             continue
         fi
 
         id=$(echo "$line" | _json_field "id")
         name=$(echo "$line" | _json_field "name")
-        local display_paths="${found_paths:-裸 php（走 PATH，版本不确定）}"
-        # body 可能多行/含 |，编码后入 entry 末字段（解析后 _entry_decode 还原）
+        local display_paths
+        if [ "$php_mismatch" = true ] && [ "$flock_mismatch" = true ]; then
+            display_paths="${found_paths:-裸 php（走 PATH，版本不确定）}（且开启了宝塔防重复锁 flock=1）"
+        elif [ "$php_mismatch" = true ]; then
+            display_paths="${found_paths:-裸 php（走 PATH，版本不确定）}"
+        else
+            display_paths="开启了宝塔防重复锁（flock=1）"
+        fi
+        # body 可能多行/含 |，编码后入 entry 末字段前（base64 不含 | 与换行，解析后 _entry_decode 还原）
         local body_enc
         body_enc=$(_entry_encode "$body")
 
@@ -1712,7 +1732,7 @@ update_jobs_php_path() {
             ctype=$(echo "$line" | _json_field "type")
             cwhere1=$(echo "$line" | _json_field "where1")
             if [ "$ctype" = "minute-n" ] && [ -n "$cwhere1" ]; then
-                installer_cron_entries+=("$id|$name|$display_paths|$ctype|$cwhere1|$body_enc")
+                installer_cron_entries+=("$id|$name|$display_paths|$ctype|$cwhere1|$body_enc|$cflock")
             else
                 other_cron_entries+=("$id|$name|$display_paths|$body_enc")
             fi
@@ -1787,7 +1807,7 @@ update_jobs_php_path() {
     local total_mismatch=$((${#installer_cron_entries[@]} + ${#other_cron_entries[@]} + \
         ${#installer_supervisor_entries[@]} + ${#other_supervisor_entries[@]}))
     if [ "$total_mismatch" -eq 0 ]; then
-        log_success "cron / supervisor 的 PHP 路径与当前一致"
+        log_success "cron / supervisor 的 PHP 路径与调度锁配置一致"
         return 0
     fi
 
@@ -1802,8 +1822,8 @@ update_jobs_php_path() {
     elif [ ${#installer_cron_entries[@]} -gt 1 ]; then
         log_info "检测到 ${#installer_cron_entries[@]} 个 schedule:run cron，非唯一，保留手工提示"
         for entry in "${installer_cron_entries[@]}"; do
-            local cid cname paths ctype cwhere1 cbody_enc
-            IFS='|' read -r cid cname paths ctype cwhere1 cbody_enc <<<"$entry"
+            local cid cname paths ctype cwhere1 cbody_enc cflock
+            IFS='|' read -r cid cname paths ctype cwhere1 cbody_enc cflock <<<"$entry"
             other_cron_entries+=("$cid|$cname|$paths|$cbody_enc")
         done
     fi
@@ -1853,17 +1873,17 @@ update_jobs_php_path() {
     fi
 
     log_warning "═══════════════════════════════════════════════════════"
-    log_warning "检测到 $remaining 个任务使用的 PHP 路径与当前不一致："
+    log_warning "检测到 $remaining 个任务配置需手工核对（PHP 路径不一致或开启了宝塔防重复锁）："
     log_warning ""
 
     if [ ${#other_cron_entries[@]} -gt 0 ]; then
-        log_warning "Cron 任务 (${#other_cron_entries[@]} 个) — 宝塔面板 → 计划任务 → 编辑命令："
+        log_warning "Cron 任务 (${#other_cron_entries[@]} 个) — 宝塔面板 → 计划任务 → 编辑："
         for entry in "${other_cron_entries[@]}"; do
             local id name paths body_enc body
             IFS='|' read -r id name paths body_enc <<<"$entry"
             body=$(_entry_decode "$body_enc")
             log_warning "  [id=$id] $name"
-            log_warning "    旧路径: $paths"
+            log_warning "    问题:  $paths"
             log_warning "    命令:  $body"
         done
         log_warning ""
@@ -1882,7 +1902,7 @@ update_jobs_php_path() {
         log_warning ""
     fi
 
-    log_warning "请将上述命令中的旧路径替换为：$target_php"
+    log_warning "请将旧 PHP 路径替换为：${target_php}，并关闭 schedule:run 的宝塔「防重复执行 / flock」开关"
     log_warning "（不自动替换以避免误改用户配置；cron/supervisor 改完会自动生效，无需重启服务）"
     log_warning "═══════════════════════════════════════════════════════"
 }

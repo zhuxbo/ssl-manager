@@ -144,28 +144,6 @@
     autoRefreshTimer: null // 自动刷新定时器
   };
 
-  // 获取委托验证前缀
-  function getDelegationPrefix(ca, channel) {
-    if (channel === "acme") return "_acme-challenge";
-    const caLower = (ca || "").toLowerCase();
-    switch (caLower) {
-      case "sectigo":
-      case "comodo":
-        return "_pki-validation";
-      case "certum":
-        return "_certum";
-      case "digicert":
-      case "geotrust":
-      case "thawte":
-      case "rapidssl":
-      case "symantec":
-      case "trustasia":
-        return "_dnsauth";
-      default:
-        return "_acme-challenge";
-    }
-  }
-
   // 通用复制功能（针对移动端优化）
   async function copyToClipboard(text) {
     // 方案1：优先使用 Clipboard API（现代浏览器）
@@ -474,28 +452,6 @@
     window.appState.product = data.product || {};
     window.appState.cert = data.cert || {};
 
-    // 处理 validation 数据
-    // 如果 data 直接包含 validation（来自 revalidate 响应）
-    if (data.validation) {
-      window.appState.validation = {
-        ...data.validation,
-        domain: data.validation.domain || "",
-        method: data.validation.method || "",
-        host: data.validation.host || "",
-        value: data.validation.value || ""
-      };
-    } else {
-      // 从 cert 中获取 validation 数据
-      const certValidation = data.cert?.validation?.[0] || {};
-      const certDcv = data.cert?.dcv || {};
-      window.appState.validation = {
-        ...certValidation,
-        domain: certValidation.domain || data.cert?.domains || "",
-        method: certValidation.method || certDcv.method || "",
-        host: certValidation.host || certDcv.dns?.host || "",
-        value: certValidation.value || certDcv.dns?.value || ""
-      };
-    }
     window.appState.is_applied = data.is_applied || false;
 
     // 仅使用后端 status
@@ -591,11 +547,6 @@
     const cert = data.cert || {};
     const product = data.product || {};
 
-    // 添加安全检查
-    if (!cert) {
-      return;
-    }
-
     const validation = data.validation || cert.validation?.[0] || {};
     const dcv = cert.dcv || {};
 
@@ -603,7 +554,7 @@
     window.appState.validation = {
       ...validation,
       domain: validation.domain || cert.domains || "",
-      method: validation.method || dcv.method || "",
+      method: data.dns_records?.[0]?.method || validation.method || dcv.method || "",
       host: validation.host || dcv.dns?.host || "",
       value: validation.value || dcv.dns?.value || "",
       // 兼容后端返回的 name/content 字段
@@ -613,6 +564,9 @@
         validation.file_content || validation.content || dcv.file?.content || ""
     };
 
+    window.appState.dnsRecords = data.dns_records || [];
+    document.getElementById("test-validation-btn").classList.remove("btn-success");
+
     // 保存 cert 信息（包含 dcv）
     window.appState.cert = cert;
 
@@ -620,7 +574,7 @@
     window.appState.product = product;
 
     document.getElementById("validation-domain").value =
-      window.appState.validation.domain || "";
+      cert.domains || window.appState.validation.domain || "";
 
     // 更新验证方式选择框
     const methodSelect = document.getElementById("validation-method-select");
@@ -686,48 +640,33 @@
     const isDNS = !isDelegate && ["cname", "txt"].includes(method);
     const isFile = ["file", "http", "https"].includes(method);
 
-    // 委托验证
-    if (isDelegate) {
-      document.getElementById("dns-validation").style.display = "block";
+    if (isDelegate || isDNS) {
+      const list = document.getElementById("dns-validation");
+      list.style.display = "block";
+      list.replaceChildren();
+      const template = document.getElementById("dns-record-template");
+      for (const record of window.appState.dnsRecords) {
+        const row = template.content.cloneNode(true);
+        row.querySelector(".record-domain").textContent = record.zone;
+        row.querySelector(".record-type").textContent = `${record.is_delegate ? "CNAME" : record.method.toUpperCase()} 记录值`;
+        row.querySelector(".record-host").value = record.host;
+        const value = row.querySelector(".record-value");
+        value.value = record.is_delegate ? record.delegation_target : record.value;
+        value.placeholder = "等待验证记录";
+        row.querySelectorAll(".input-with-copy").forEach(group => {
+          const input = group.querySelector("input");
+          const button = group.querySelector("button");
+          button.disabled = !input.value;
+          button.onclick = () => copyToClipboard(input.value)
+            .then(() => showToast("复制成功", "success"))
+            .catch(() => showToast("复制失败，请手动复制", "error"));
+        });
+        list.appendChild(row);
+      }
       document.getElementById("file-validation").style.display = "none";
-
-      // 获取委托验证前缀（主机记录只显示前缀，与 user/admin 保持一致）
-      const ca = certDcv.ca || window.appState.product?.ca || "";
-      const channel = window.appState.cert?.channel || "";
-      const prefix = getDelegationPrefix(ca, channel);
-      // 委托验证的目标从 validation 获取
-      const delegationTarget =
-        window.appState.validation.delegation_target || "";
-
-      document.getElementById("dns-host").value = prefix;
-      document.getElementById("dns-type").value = "CNAME";
-      document.getElementById("dns-value").value = delegationTarget;
-
-      // 显示复制全部
       document.getElementById("dns-help-extra").style.display = "inline";
-
-      // 更新帮助链接
-      document.getElementById("help-text").textContent = "如何做委托验证？";
-      document.getElementById("validation-help-link").href =
-        Config.getConfig("helpURL") + "/verify/";
-    }
-    // DNS验证
-    else if (isDNS) {
-      document.getElementById("dns-validation").style.display = "block";
-      document.getElementById("file-validation").style.display = "none";
-
-      document.getElementById("dns-host").value =
-        dcv.dns?.host || window.appState.validation.host || "";
-      document.getElementById("dns-type").value = method.toUpperCase();
-      document.getElementById("dns-value").value =
-        dcv.dns?.value || window.appState.validation.value || "";
-      // 不显示域名后缀，避免在输入与按钮之间插入纯文字造成突兀
-
-      // 显示复制全部
-      document.getElementById("dns-help-extra").style.display = "inline";
-
-      // 更新帮助链接
-      document.getElementById("help-text").textContent = "如何做解析验证？";
+      document.getElementById("help-text").textContent =
+        isDelegate ? "如何做委托验证？" : "如何做解析验证？";
       document.getElementById("validation-help-link").href =
         Config.getConfig("helpURL") + "/verify/";
     }
@@ -942,8 +881,7 @@
     const dialog = document.getElementById("check-dialog");
     dialog.style.display = "flex";
 
-    // 更新弹窗内容
-    updateCheckDialog(window.appState.validation);
+    document.getElementById("check-record").value = "0";
 
     // 执行检测
     await performVerification();
@@ -977,10 +915,8 @@
     document.querySelectorAll(".delegation-result").forEach(el => {
       el.style.display = isDelegate ? "table-row" : "none";
     });
-    // TXT 行仅在有 TXT 值时显示
-    const hasTxtValue = validation.value || certDcv.dns?.value;
     document.querySelectorAll(".delegation-txt-result").forEach(el => {
-      el.style.display = isDelegate && hasTxtValue ? "table-row" : "none";
+      el.style.display = isDelegate ? "table-row" : "none";
     });
     // 错误行按需显示
     document.querySelectorAll(".delegation-cname-error").forEach(el => {
@@ -989,19 +925,32 @@
     });
     document.querySelectorAll(".delegation-txt-error").forEach(el => {
       el.style.display =
-        isDelegate && hasTxtValue && validation.delegation_txt_error
+        isDelegate && validation.delegation_txt_error
           ? "table-row"
           : "none";
     });
 
+    const txtConflict = isDelegate ? validation.delegation_txt_conflict : "";
+    document.getElementById("check-txt-conflict-row").style.display =
+      txtConflict ? "table-row" : "none";
+    document.getElementById("check-txt-conflict").textContent = txtConflict || "";
+
+    const caaWarning = validation.issuance_check?.caa || "";
+    document.getElementById("check-caa-row").style.display =
+      caaWarning ? "table-row" : "none";
+    document.getElementById("check-caa").textContent = caaWarning;
+
+    const dnssec = validation.issuance_check?.dnssec;
+    document.getElementById("check-dnssec-row").style.display =
+      dnssec?.message ? "table-row" : "none";
+    const dnssecElement = document.getElementById("check-dnssec");
+    dnssecElement.textContent = dnssec?.message || "";
+    dnssecElement.style.color = dnssec?.state === "secure"
+      ? "var(--success-color)"
+      : dnssec?.state === "bogus" ? "var(--danger-color)" : "var(--warning-color)";
+
     if (isDelegate) {
-      const ca = certDcv.ca || window.appState.product?.ca || "";
-      const channel = window.appState.cert?.channel || "";
-      const prefix = getDelegationPrefix(ca, channel);
-      const zone =
-        validation.delegation_zone ||
-        (validation.domain || "").replace(/^\*\./, "");
-      const cnameHost = `${prefix}.${zone}`;
+      const cnameHost = validation.owner || "";
       const delegationTarget = validation.delegation_target || "";
 
       // CNAME 部分
@@ -1025,35 +974,29 @@
         validation.delegation_cname_error || "";
 
       // TXT 部分
-      if (hasTxtValue) {
-        document.getElementById("check-txt-host").textContent =
-          delegationTarget;
-        document.getElementById("check-txt-expected").textContent =
-          validation.value || certDcv.dns?.value || "";
-        document.getElementById("check-txt-detected").textContent =
-          validation.delegation_txt_detected || "-";
-        const txtStatusEl = document.getElementById("check-txt-status");
-        if (validation.delegation_txt_checked === true) {
-          txtStatusEl.textContent = "正确";
-          txtStatusEl.className = "status-badge success";
-        } else if (validation.delegation_txt_checked === false) {
-          txtStatusEl.textContent = "异常";
-          txtStatusEl.className = "status-badge error";
-        } else {
-          txtStatusEl.textContent = "待检测";
-          txtStatusEl.className = "status-badge";
-        }
-        document.getElementById("check-txt-error").textContent =
-          validation.delegation_txt_error || "";
+      document.getElementById("check-txt-host").textContent =
+        delegationTarget;
+      document.getElementById("check-txt-expected").textContent =
+        validation.value || "";
+      document.getElementById("check-txt-detected").textContent =
+        validation.delegation_txt_detected || "-";
+      const txtStatusEl = document.getElementById("check-txt-status");
+      if (validation.delegation_txt_checked === true) {
+        txtStatusEl.textContent = "正确";
+        txtStatusEl.className = "status-badge success";
+      } else if (validation.delegation_txt_checked === false) {
+        txtStatusEl.textContent = "异常";
+        txtStatusEl.className = "status-badge error";
+      } else {
+        txtStatusEl.textContent = "待检测";
+        txtStatusEl.className = "status-badge";
       }
+      document.getElementById("check-txt-error").textContent =
+        validation.delegation_txt_error || "";
     } else if (isDNS) {
       document.getElementById("check-query").textContent =
-        validation.query ||
-        `${
-          validation.host || window.appState.cert.dcv?.dns?.host
-        }.${validation.domain.replace("*.", "")}`;
-      document.getElementById("check-expected").textContent =
-        validation.value || window.appState.cert.dcv?.dns?.value || "";
+        validation.owner || "";
+      document.getElementById("check-expected").textContent = validation.value || "";
       document.getElementById("check-detected").textContent =
         validation.detected_value || "-";
     } else if (isFile) {
@@ -1073,6 +1016,9 @@
     if (validation.checked) {
       statusBadge.textContent = "验证通过";
       statusBadge.className = "status-badge success";
+    } else if (validation.checked === undefined) {
+      statusBadge.textContent = "待检测";
+      statusBadge.className = "status-badge";
     } else {
       statusBadge.textContent = "验证失败";
       statusBadge.className = "status-badge error";
@@ -1089,127 +1035,72 @@
         errorRow.style.display = "none";
       }
     }
-
-    // 同步"检测"按钮颜色（仅代表检测通过与否，不代表 CA 最终通过）
-    const testBtn = document.getElementById("test-validation-btn");
-    if (testBtn) {
-      if (validation.checked) {
-        testBtn.classList.add("btn-success");
-      } else {
-        testBtn.classList.remove("btn-success");
-      }
-    }
   }
 
-  // 执行验证
+  function validationRows() {
+    const state = window.appState;
+    const method = state.validation.method?.toLowerCase();
+    if (state.dnsRecords?.length || state.cert?.dcv?.is_delegate || ["txt", "cname"].includes(method)) {
+      return state.dnsRecords;
+    }
+    return [state.validation];
+  }
+
+  function renderCheckResults(records) {
+    const select = document.getElementById("check-record");
+    const selected = Number(select.value) || 0;
+    select.replaceChildren();
+    records.forEach((record, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      const status = record.checked === undefined ? "待检测" : record.checked ? "通过" : "失败";
+      option.textContent = `${record.domain}（${status}）`;
+      select.appendChild(option);
+    });
+    select.value = String(selected < records.length ? selected : 0);
+    const passed = records.filter(record => record.checked === true).length;
+    document.getElementById("check-record-label").textContent = `验证记录（${passed}/${records.length} 通过）`;
+    document.getElementById("check-record-group").style.display = records.length > 1 ? "" : "none";
+    updateCheckDialog(records[Number(select.value)]);
+    document.getElementById("test-validation-btn").classList.toggle(
+      "btn-success", records.every(record => record.checked === true)
+    );
+  }
+
+  // 一次检测订单的全部 DNS 记录，弹窗可逐条查看实际查询与失败原因。
   async function performVerification() {
-    // 确保有验证数据
-    if (!window.appState.validation || !window.appState.validation.domain) {
+    const records = validationRows();
+    if (!records?.length) {
       showToast("验证信息不完整", "error");
       return;
     }
-
+    const validation = window.appState.validation;
     setLoading(true, "recheck-btn");
-
+    for (const record of records) {
+      delete record.checked;
+      record.issuance_check = {};
+    }
+    renderCheckResults(records);
+    const ca = window.appState.product?.ca || window.appState.cert?.dcv?.ca || "";
+    const issuanceByDomain = new Map();
     try {
-      const certDcv = window.appState.cert?.dcv || {};
-      const isDelegate = Boolean(certDcv.is_delegate);
-
-      if (isDelegate) {
-        // 委托验证：同时检测 CNAME 和 TXT
-        const validation = window.appState.validation;
-        const ca = certDcv.ca || window.appState.product?.ca || "";
-        const channel = window.appState.cert?.channel || "";
-        const prefix = getDelegationPrefix(ca, channel);
-        const zone =
-          validation.delegation_zone ||
-          (validation.domain || "").replace(/^\*\./, "");
-        const delegationTarget = validation.delegation_target || "";
-
-        const cnameResult = await API.verifyCname(
-          zone,
-          prefix,
-          delegationTarget
-        );
-
-        // TXT 检测（仅在有值时）
-        const expectedTxtValue = validation.value || certDcv.dns?.value;
-        const txtResult = expectedTxtValue
-          ? await API.verifyDelegationTxt(delegationTarget, expectedTxtValue)
-          : { checked: true, detected_value: "", error: "" };
-
-        const overallChecked = cnameResult.checked && txtResult.checked;
-
-        Object.assign(window.appState.validation, {
-          checked: overallChecked,
-          error: "",
-          delegation_cname_checked: cnameResult.checked,
-          delegation_cname_detected: cnameResult.detected_value || "",
-          delegation_cname_error: cnameResult.error || "",
-          delegation_txt_checked: txtResult.checked,
-          delegation_txt_detected: txtResult.detected_value || "",
-          delegation_txt_error: txtResult.error || ""
-        });
-
-        updateCheckDialog(window.appState.validation);
-
-        // TXT 冲突检测：非阻塞，不影响主验证流程
-        const cnameHost = `${prefix}.${zone}`;
-        API.queryTxtRecords(cnameHost)
-          .then(records => {
-            if (records.length > 0) {
-              showToast(
-                `检测到 ${cnameHost} 存在TXT记录，TXT和CNAME同一名称同时存在会导致CNAME委托不生效，请删除TXT记录`,
-                "error"
-              );
-            }
-          })
-          .catch(() => {});
-
-        const testBtn = document.getElementById("test-validation-btn");
-        if (testBtn) {
-          if (overallChecked) testBtn.classList.add("btn-success");
-          else testBtn.classList.remove("btn-success");
+      await Promise.all(records.map(async record => {
+        if (!issuanceByDomain.has(record.domain)) {
+          issuanceByDomain.set(record.domain, API.verifyIssuance(record.domain, ca));
         }
-        if (overallChecked) showToast("验证通过", "success");
-      } else {
-        // 普通验证
-        const validationData = {
-          domain: window.appState.validation.domain,
-          method:
-            window.appState.validation.method ||
-            window.appState.cert?.dcv?.method,
-          host:
-            window.appState.validation.host ||
-            window.appState.cert?.dcv?.dns?.host,
-          value:
-            window.appState.validation.value ||
-            window.appState.cert?.dcv?.dns?.value,
-          file_name:
-            window.appState.validation.file_name ||
-            window.appState.validation.name ||
-            window.appState.cert?.dcv?.file?.name,
-          file_content:
-            window.appState.validation.file_content ||
-            window.appState.validation.content ||
-            window.appState.cert?.dcv?.file?.content,
-          link: window.appState.validation.link
-        };
-
-        const result = await API.verifyDCV(validationData);
-
-        Object.assign(window.appState.validation, result);
-        updateCheckDialog(window.appState.validation);
-
-        const testBtn = document.getElementById("test-validation-btn");
-        if (testBtn) {
-          if (result.checked) testBtn.classList.add("btn-success");
-          else testBtn.classList.remove("btn-success");
-        }
-        if (result.checked) showToast("验证通过", "success");
+        const verification = record.owner !== undefined
+          ? API.verifyDnsRow(record)
+          : API.verifyDCV(record);
+        const [result, issuance] = await Promise.all([
+          verification.catch(error => ({ checked: false, error: error.message })),
+          issuanceByDomain.get(record.domain)
+        ]);
+        Object.assign(record, result, { issuance_check: issuance });
+      }));
+      if (window.appState.validation === validation) {
+        renderCheckResults(records);
+        if (records.every(record => record.checked)) showToast("验证通过", "success");
       }
-    } catch (error) {
-      showToast(error.message, "error");
     } finally {
       setLoading(false, "recheck-btn");
     }
@@ -1291,19 +1182,17 @@
 
   // 复制所有DNS记录
   function copyAllDNSRecords() {
-    const host = document.getElementById("dns-host")?.value || "";
-    const value = document.getElementById("dns-value")?.value || "";
-    const domain = document.getElementById("validation-domain")?.value || "";
-
-    if (!host || !value) {
+    const records = window.appState.dnsRecords;
+    if (!records?.length || records.some(record =>
+      !record.host || !(record.is_delegate ? record.delegation_target : record.value))) {
       showToast("DNS记录信息不完整", "error");
       return;
     }
-
-    const type =
-      document.getElementById("dns-type")?.value ||
-      (window.appState.validation?.method || "TXT").toString().toUpperCase();
-    const text = `域名: ${domain}\n主机记录: ${host}\n记录类型: ${type}\n记录值: ${value}`;
+    const text = records.map(record => {
+      const type = record.is_delegate ? "CNAME" : record.method.toUpperCase();
+      const value = record.is_delegate ? record.delegation_target : record.value;
+      return `域名: ${record.zone}\n主机记录: ${record.host}\n记录类型: ${type}\n记录值: ${value}`;
+    }).join("\n\n");
 
     copyToClipboard(text)
       .then(() => {
@@ -1541,6 +1430,11 @@
     document
       .getElementById("sync-status-btn")
       ?.addEventListener("click", syncStatus);
+
+    document.getElementById("check-record").addEventListener("change", event => {
+      const record = validationRows()?.[Number(event.target.value)];
+      if (record) updateCheckDialog(record);
+    });
 
     // 复制全部DNS记录
     document

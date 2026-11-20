@@ -141,9 +141,9 @@ test('willBeHandledByAutoRenew 精确组合模板、channel 和续签结果', fu
 test('checkDelegationValidity 跳过空项、修剪域名并继续验证', function () {
     $delegation = new CnameDelegation(['zone' => 'example.com']);
     $mock = Mockery::mock(CnameDelegationService::class);
-    $mock->shouldReceive('findDelegation')
+    $mock->shouldReceive('createOrGet')
         ->once()
-        ->with(7, 'example.com', 'sectigo')
+        ->with(7, 'example.com', '_pki-validation')
         ->andReturn($delegation);
     $mock->shouldReceive('checkAndUpdateValidity')
         ->once()
@@ -157,11 +157,11 @@ test('checkDelegationValidity 跳过空项、修剪域名并继续验证', funct
     ))->toBeTrue();
 });
 
-test('checkDelegationValidity 任一验证失败立即返回 false', function () {
+test('checkDelegationValidity 逐条检查且任一失败返回 false', function () {
     $delegation = new CnameDelegation(['zone' => 'example.com']);
     $mock = Mockery::mock(CnameDelegationService::class);
-    $mock->shouldReceive('findDelegation')->once()->andReturn($delegation);
-    $mock->shouldReceive('checkAndUpdateValidity')->once()->andReturnFalse();
+    $mock->shouldReceive('createOrGet')->twice()->andReturn($delegation);
+    $mock->shouldReceive('checkAndUpdateValidity')->twice()->andReturnFalse();
 
     expect((new AutoRenewService($mock))->checkDelegationValidity(
         7,

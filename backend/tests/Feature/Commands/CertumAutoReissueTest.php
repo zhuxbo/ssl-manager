@@ -2,14 +2,17 @@
 
 use App\Exceptions\ApiResponseException;
 use App\Models\Cert;
+use App\Models\CnameDelegation;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Setting;
 use App\Models\SettingGroup;
 use App\Models\Task;
 use App\Models\User;
+use App\Services\Delegation\CnameDelegationService;
 use App\Services\Notification\NotificationCenter;
 use App\Services\Order\Action;
+use App\Services\Order\Api\Api;
 use App\Services\Order\AutoRenewService;
 use App\Services\Order\Utils\CsrUtil;
 use Illuminate\Support\Facades\Artisan;
@@ -74,6 +77,18 @@ test('Certum 复用原验证方法且即使产品允许复用也重新生成 CSR
     [['method' => 'email'], 'email'],
     [['method' => 'txt', 'is_delegate' => true], 'delegation'],
 ]);
+
+test('Certum 清空已签发挑战后仍按原文件方式自动重签', function () {
+    $this->cert->update(['dcv' => ['method' => 'http', 'file' => ['content' => 'old-token']]]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->andReturn(['code' => 1, 'data' => ['status' => 'active', 'dcv' => null, 'validation' => null]]);
+    app()->instance(Api::class, $api);
+    app(Action::class)->sync($this->order->id, true);
+
+    expect($this->cert->fresh()->dcv)->toBe(['method' => 'http']);
+    expectCertumReissueParameters('http');
+    $this->artisan('schedule:auto-renew')->assertSuccessful();
+});
 
 test('Certum 设置缺失或非法时仍走原委托检查', function (mixed $value, string $type) {
     if ($value === null) {
@@ -231,3 +246,37 @@ test('统一设置缺失或 API 通道时各 CA 不走免委托路径', function
     $this->app->instance(Action::class, Mockery::mock(Action::class));
     $this->artisan('schedule:auto-renew')->assertSuccessful();
 })->with(['certum', 'sectigo', 'digicert'])->with(['api', 'setting-missing']);
+
+test('无效委托在验证复用窗口内经真实建单仍可提交到上游边界', function (string $ca) {
+    $this->product->update(['ca' => $ca]);
+    $this->delegation->shouldNotReceive('checkDelegationValidity');
+    $delegation = CnameDelegation::factory()->create([
+        'user_id' => $this->order->user_id,
+        'zone' => 'example.com',
+        'prefix' => CnameDelegationService::getDelegationPrefixForCa($ca),
+        'valid' => false,
+    ]);
+    $keys = CsrUtil::generate(['domains' => 'example.com']);
+    $this->cert->update([
+        ...$keys,
+        'dcv' => ['method' => 'txt', 'is_delegate' => true],
+        'validation' => [['domain' => 'example.com', 'delegation_id' => $delegation->id]],
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('reissue')->once()->with(Mockery::on(fn ($data) => $data['validation'][0]['delegation_valid'] === false
+        && $data['validation'][0]['delegation_id'] === $delegation->id
+    ))->andReturn(['code' => 1, 'data' => ['api_id' => 'reuse-upstream-id']]);
+    app()->instance(Api::class, $api);
+
+    $this->artisan('schedule:auto-renew')->assertSuccessful();
+    expect($this->order->fresh()->latestCert->status)->toBe('pending')
+        ->and(Task::where('order_id', $this->order->id)->where('action', 'commit')->count())->toBe(1);
+
+    try {
+        app(Action::class)->commit($this->order->id);
+    } catch (ApiResponseException $e) {
+        expect($e->getApiResponse()['code'])->toBe(1);
+    }
+    expect($this->order->fresh()->latestCert->status)->toBe('processing')
+        ->and($this->order->fresh()->latestCert->api_id)->toBe('reuse-upstream-id');
+})->with(['certum', 'sectigo', 'digicert']);

@@ -10,13 +10,15 @@
 | 用户取消待提交 new               | `pending`、`api_id=null`                                                                                               | 是         | `OrderUtil::getCancelTransaction`：以 `order.amount` 为基准，并核对订单交易净额          | 不检查                           | 当前证书置 `cancelled`                                                                | 删除 `commit`                                                               |
 | 用户取消待提交 renew             | `pending`、`api_id=null`                                                                                               | 是         | 同上                                                                                     | 不检查                           | 前驱恢复 `active`；当前证书置 `cancelled` 并释放 `last_cert_id`                       | 删除 `commit`                                                               |
 | 用户取消待提交 reissue           | `pending`、`api_id=null`                                                                                               | 是         | 只退本次 reissue 增量 `cert.amount`，数量取最后一笔增量交易的反向值                      | 不检查                           | 回切 `latest_cert_id`、前驱恢复 `active`、删除当前 reissue 证书                       | 删除 `commit`                                                               |
-| 自动清理 pending 孤儿单          | `channel=auto`、`pending`、`api_id=null`、提交重试到顶、非产品缺失、无执行中 `commit`                                  | 是         | 委派上述 `cancelPending`，按 action 使用对应口径                                         | 不检查；无开关，满足条件必须退款 | 同对应 pending 取消                                                                   | 同对应 pending 取消                                                         |
+| 自动清理 pending 孤儿单          | `channel=auto`、`action != reissue`、`pending`、`api_id=null`、提交重试到顶、非产品缺失、无执行中 `commit`             | 是         | 委派上述 `cancelPending`，按 action 使用对应口径                                         | 不检查；无开关，满足条件必须退款 | 同对应 pending 取消                                                                   | 同对应 pending 取消                                                         |
 | 用户主动取消已提交上游订单       | `processing` / `approving` / `active`，随后进入 `cancelling`                                                           | 是         | new/renew/reissue 均使用 `OrderUtil::getCancelTransaction`，按订单金额与全部交易净额核对 | 提交取消和实际执行取消时检查     | 当前证书置 `cancelled`；已提交 reissue 终结整单，前驱保持 `reissued`，不恢复、不回切  | 提交时删除 `sync/revalidate` 并创建延时 `cancel`；任务消费后由 TaskJob 收尾 |
 | 同步发现上游已取消并自动退款     | 本地 `processing` / `approving` / `cancelling`，action 为 new/renew/reissue，上游 `cancelled`，`autoRefundOnSync=true` | 是         | new/renew/reissue 均使用 `OrderUtil::getCancelTransaction`，按订单金额与全部交易净额核对 | 不检查；以上游已取消为权威       | 当前证书置 `cancelled`；已提交 reissue 不恢复前驱                                     | 在退款事务内删除 `cancel/commit/sync/revalidate`；按需新建 `callback`       |
 | reissue 同步取消遇到历史退款流水 | 同上，但该订单已有 pending reissue 增量 `cancel` 流水                                                                  | 否，转人工 | 既有增量流水不能冒充整单已退，且唯一索引禁止追加第二笔                                   | 不检查                           | 整笔同步收尾回滚，保持原状态                                                          | 保留现有 task，并释放 sync 防重复占位，立即重试仍明确失败并转人工           |
 | 同步发现上游已取消但自动退款关闭 | 可同步状态，上游 `cancelled`，`autoRefundOnSync=false`                                                                 | 否         | —                                                                                        | —                                | 只写回上游终态                                                                        | 按通用同步路径处理                                                          |
 | active 同步到取消类终态          | 本地 `active`，上游 `cancelled` / `revoked`                                                                            | 否         | —                                                                                        | —                                | 只写回终态；CA 可能用取消或吊销表示相近结果，无法可靠判断是否应退，极少量异常人工处理 | 按通用同步路径处理                                                          |
 | 同步发现上游吊销                 | 上游 `revoked`                                                                                                         | 否         | —                                                                                        | —                                | 写回 `revoked` 并发送对应通知                                                         | 按通用同步路径处理                                                          |
+
+- 自动清理不撤回 unpaid/pending 重签；退款期限清理仅自动取消 processing 的 new/renew，重签保留人工处理。人工取消入口与退款规则不变。
 
 ### 普通订单金额原则
 
@@ -27,7 +29,7 @@
 
 ### 普通订单取消与归档入口
 
-- 普通订单取消无固定等待期：任务在事务提交后立即派发，`cancelling` 显示“取消中”，直至上游取消及本地退款完成；取消业务失败仍保留任务结果和告警，不伪装为已取消。单体和批量撤回接口已移除；ACME 的独立流程不受此调整影响。
+- 普通订单取消无固定等待期：任务在事务提交后立即派发，`cancelling` 显示“取消中”，直至上游取消及本地退款完成；取消业务失败仍保留任务结果和告警，不伪装为已取消。单体和批量撤回仅对仍为 cancelling 且 latest_cert.updated_at 距今满 60 秒的订单开放；其他证书更新会重新开始计时并延后撤回入口。撤回按 task→order 锁序清理未完成 cancel 任务，置 approving 并派发 sync 确认上游状态，不直接恢复 active；ACME 的独立流程不受此调整影响。
 - 详情、列表和批量取消均先说明结果并要求输入“确认取消”；只有实际完成的本地取消显示“取消成功”，异步受理显示“取消申请已提交”。
 - `POST /order/archive/{id}`（admin/user 各自前缀）仅接受已签发订单；前端要求输入“确认归档”。归档只终止本地管理，无资金和上游取消操作。旧 `mark-renewed`、`revoke-cancel`、`batch-revoke-cancel` 普通订单接口已移除。
 - 证书状态 `failed` 迁移为 `archived`；任务和通知的失败状态保持不变。升级需执行对应迁移并重启队列进程。
@@ -58,3 +60,5 @@
 - pending 自动退款必须先确认未提交上游；锁内若发现 late commit 已推进状态，拒绝退款并交给后续流程。
 - 同步退款失败必须释放事务外的防重复占位，避免立即重试被伪装成成功；成功同步继续保留短期防重复占位。
 - 所有新增或修改的资金测试必须纳入 `FundAuditGuard`，完整门禁同时执行资金恒等式和 `finance:audit`。
+
+- 普通订单详情的“重试”与撤回使用相同的 60 秒条件。按 task→order 锁序优先重启失败的 cancel 任务，其次重启已停止任务，无可重启任务则创建；已有 executing 任务时拒绝重复派发。任务在事务提交后立即派发，更新证书 updated_at 重新计时，不直接调用上游或变更退款。

@@ -11,6 +11,7 @@ use App\Services\Order\Action;
 use App\Services\Order\AutoDeployReportService;
 use App\Services\Order\AutoRenewService;
 use App\Services\Order\OrderCommitResilience;
+use App\Services\Order\Utils\DomainUtil;
 use App\Services\Order\Utils\OrderUtil;
 use App\Support\ApiErrorCode;
 use App\Support\MutexLock;
@@ -277,9 +278,9 @@ class ApiController extends Controller
 
             if ($validationMethod === 'delegation' && ! app(AutoRenewService::class)->checkDelegationValidity(
                 $order->user_id,
-                $updateParams['domains'],
+                DomainUtil::certificateDomains($updateParams['domains'], $order->product->toArray(), $cert->alternative_names),
                 strtolower((string) ($order->product->ca ?? '')),
-                is_array($cert->validation) ? $cert->validation : [],
+                (int) $order->product->total_max === 1,
             )) {
                 $this->error('部分域名 CNAME 委托未配置或验证未通过');
             }

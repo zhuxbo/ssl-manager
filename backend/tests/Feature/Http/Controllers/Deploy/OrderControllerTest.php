@@ -789,7 +789,7 @@ test('callback 参数验证', function () {
     ])->assertOk()->assertJson(['code' => 0]);
 });
 
-test('callback 失败只入表并等待小时聚合告警', function () {
+test('callback 失败只入表并等待每日聚合告警', function () {
     [$user, $token] = createDeployAuth();
     [$order] = createDeployOrder($user, 'active');
 
@@ -865,7 +865,7 @@ test('update active 产品不支持委托验证', function () {
         ->assertJsonPath('errors.error_code', 'validation_method_unsupported');
 });
 
-test('update deploy 委托检测使用源 validation 的逻辑委托', function () {
+test('update deploy 多域名委托检测忽略旧的根域绑定', function () {
     [$user, $token] = createDeployAuth();
     $sourceDelegation = $this->createTestDelegation($user, [
         'zone' => 'example.com',
@@ -886,6 +886,7 @@ test('update deploy 委托检测使用源 validation 的逻辑委托', function 
         ]],
     ], [], [
         'ca' => 'sectigo',
+        'total_max' => 10,
         'validation_methods' => ['delegation', 'txt'],
     ]);
 
@@ -894,9 +895,32 @@ test('update deploy 委托检测使用源 validation 的逻辑委托', function 
         'validation_method' => 'delegation',
     ])->assertOk();
 
-    expect($sourceDelegation->fresh()->last_checked_at)->not->toBeNull()
-        ->and($currentDelegation->fresh()->last_checked_at)->toBeNull();
+    expect($sourceDelegation->fresh()->last_checked_at)->toBeNull()
+        ->and($currentDelegation->fresh()->last_checked_at)->not->toBeNull();
 });
+
+test('Deploy 委托预检同时覆盖赠送域和不可替换的旧 SAN', function (string $missing) {
+    [$user, $token] = createDeployAuth();
+    [$order, $cert] = createDeployOrder($user, 'active', [
+        'common_name' => 'old.example.net',
+        'alternative_names' => 'old.example.net',
+    ], [], [
+        'ca' => 'sectigo', 'total_max' => 10, 'gift_root_domain' => 1, 'replace_san' => 0,
+        'validation_methods' => ['delegation', 'txt'],
+    ]);
+
+    $resolver = Mockery::mock(DnsResolver::class);
+    foreach (['example.com', 'www.example.com', 'old.example.net'] as $zone) {
+        $row = $this->createTestDelegation($user, ['zone' => $zone, 'prefix' => '_pki-validation']);
+        $resolver->shouldReceive('cnameRecords')->once()->with('_pki-validation.'.$zone)
+            ->andReturn($zone === $missing ? [] : [$row->target_fqdn]);
+    }
+    app()->instance(DnsResolver::class, $resolver);
+
+    deployPost($token, '/api/deploy/', ['order_id' => $order->id, 'domains' => 'example.com'])
+        ->assertOk()->assertJson(['code' => 0, 'msg' => '部分域名 CNAME 委托未配置或验证未通过']);
+    expect($order->fresh()->latest_cert_id)->toBe($cert->id);
+})->with(['www.example.com', 'old.example.net']);
 
 test('update 本地 CSR 前置校验失败不写签发失败记录', function () {
     [$user, $token] = createDeployAuth();

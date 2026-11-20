@@ -40,6 +40,7 @@
         >
           <td class="label" />
           <td class="content">
+            <OrderReviewNote :note="order.review_note" />
             <Documents v-if="hasDocuments" />
             <DocumentUpload />
           </td>
@@ -70,7 +71,6 @@
             <div class="deploy-block">
               <div class="deploy-block-title">下载证书</div>
               <Install />
-              <Operate placement="send" />
             </div>
             <div v-if="showAutoDeploy && !isGm" class="deploy-block">
               <div class="deploy-block-title">自动部署</div>
@@ -103,6 +103,7 @@ import Validation from "./validation.vue";
 import Install from "./install.vue";
 import Deploy from "./deploy.vue";
 import Documents from "../documents.vue";
+import OrderReviewNote from "@shared/components/OrderReviewNote.vue";
 import DocumentUpload from "../documentUpload.vue";
 import { getPluginWidgets } from "@shared/utils/plugin-loader";
 

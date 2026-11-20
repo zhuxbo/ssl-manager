@@ -1,7 +1,9 @@
 <?php
 
 use App\Models\CnameDelegation;
+use App\Models\Setting;
 use App\Services\Delegation\CnameDelegationService;
+use App\Services\Delegation\DnsResolver;
 use App\Services\Order\AutoRenewService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -532,179 +534,33 @@ test('check delegation validity returns false when verification fails', function
     expect($result)->toBeFalse();
 });
 
-test('check delegation validity uses correct ca for lookup and creation', function () {
+test('续签按产品类型选择域与前缀', function (string $ca, bool $single, string $expectedZone, string $prefix) {
     $user = $this->createTestUser();
+    $this->service->checkDelegationValidity($user->id, 'sub.example.com', $ca, $single);
+    expect(CnameDelegation::where(['user_id' => $user->id, 'zone' => $expectedZone, 'prefix' => $prefix])->exists())->toBeTrue();
+})->with([
+    ['letsencrypt', true, 'example.com', '_dnsauth'],
+    ['digicert', false, 'sub.example.com', '_dnsauth'],
+    ['sectigo', true, 'example.com', '_pki-validation'],
+    ['certum', true, 'sub.example.com', '_certum'],
+]);
 
-    // 创建 Sectigo 的委托记录（使用 _pki-validation 前缀）
-    $this->createTestDelegation($user, [
-        'zone' => 'example.com',
-        'prefix' => '_pki-validation',
-        'valid' => true,
-    ]);
-
-    // 使用 letsencrypt（回落 default _dnsauth），findDelegation 找不到 → 自动创建 → 验证失败
-    // 重构后：findDelegation 接收 ca（非 prefix），resolveZone 派生 zone，createOrGet 收 prefix
-    $mockDelegationService = Mockery::mock(CnameDelegationService::class)->makePartial();
-    $mockDelegationService->shouldReceive('findDelegation')
-        ->with($user->id, 'example.com', 'letsencrypt')
-        ->andReturn(null);
-    $mockDelegationService->shouldReceive('resolveZone')
-        ->with('example.com', 'letsencrypt')
-        ->andReturn('example.com');
-    $mockDelegationService->shouldReceive('createOrGet')
-        ->with($user->id, 'example.com', '_dnsauth')
-        ->once()
-        ->andReturn($this->createTestDelegation($user, [
-            'zone' => 'example.com',
-            'prefix' => '_dnsauth',
-        ]));
-    $mockDelegationService->shouldReceive('checkAndUpdateValidity')
-        ->andReturn(false);
-
-    $service = new AutoRenewService($mockDelegationService);
-    $result = $service->checkDelegationValidity($user->id, 'example.com', 'letsencrypt');
-
-    expect($result)->toBeFalse();
-});
-
-test('check delegation validity handles multiple domains auto creates missing', function () {
+test('Certum 续签分别检查每个子域的 CNAME，可共用一个委托目标', function (bool $shopConfigured) {
+    Setting::setValue('site', 'dnsTools', []);
     $user = $this->createTestUser();
-    $existingDelegation = $this->createTestDelegation($user, [
-        'zone' => 'example.com',
-        'prefix' => '_pki-validation',
-    ]);
-    $newDelegation = $this->createTestDelegation($user, [
-        'zone' => 'other.com',
-        'prefix' => '_pki-validation',
-    ]);
+    $delegation = app(CnameDelegationService::class)->createOrGet($user->id, 'example.com', '_certum');
+    $dns = Mockery::mock(DnsResolver::class);
+    $dns->shouldReceive('cnameRecords')->once()->with('_certum.api.example.com')->andReturn([$delegation->target_fqdn]);
+    $dns->shouldReceive('cnameRecords')->once()->with('_certum.shop.example.com')
+        ->andReturn($shopConfigured ? [$delegation->target_fqdn] : []);
+    app()->instance(DnsResolver::class, $dns);
 
-    // mock：findDelegation 对 example.com 返回已有记录，对 other.com 返回 null（均传 ca=sectigo）
-    $mockService = Mockery::mock(CnameDelegationService::class)->makePartial();
-    $mockService->shouldReceive('findDelegation')
-        ->with($user->id, 'example.com', 'sectigo')
-        ->andReturn($existingDelegation);
-    $mockService->shouldReceive('findDelegation')
-        ->with($user->id, 'other.com', 'sectigo')
-        ->andReturn(null);
-    $mockService->shouldReceive('resolveZone')
-        ->with('other.com', 'sectigo')
-        ->andReturn('other.com');
-    $mockService->shouldReceive('createOrGet')
-        ->with($user->id, 'other.com', '_pki-validation')
-        ->once()
-        ->andReturn($newDelegation);
-    $mockService->shouldReceive('checkAndUpdateValidity')
-        ->andReturn(true);
-
-    $service = new AutoRenewService($mockService);
-    $result = $service->checkDelegationValidity(
-        $user->id,
-        'example.com,other.com',
-        'sectigo'
-    );
-
-    expect($result)->toBeTrue();
-});
-
-test('check delegation validity uses the source validation logical delegation before current domain lookup', function () {
-    $user = $this->createTestUser();
-    $sourceDelegation = $this->createTestDelegation($user, [
-        'zone' => 'example.com',
-        'prefix' => '_pki-validation',
-    ]);
-    $this->createTestDelegation($user, [
-        'zone' => 'sub.example.com',
-        'prefix' => '_pki-validation',
-    ]);
-
-    $mockService = Mockery::mock(CnameDelegationService::class);
-    $mockService->shouldNotReceive('findDelegation');
-    $mockService->shouldReceive('checkAndUpdateValidity')
-        ->once()
-        ->withArgs(fn (CnameDelegation $delegation) => $delegation->id === $sourceDelegation->id)
-        ->andReturnTrue();
-
-    $service = new AutoRenewService($mockService);
-
-    expect($service->checkDelegationValidity(
-        $user->id,
-        'sub.example.com',
-        'sectigo',
-        [[
-            'domain' => 'sub.example.com',
-            'delegation_id' => $sourceDelegation->id,
-        ]],
-    ))->toBeTrue();
-});
-
-test('check delegation validity auto creates dnsauth with root domain when not exact', function () {
-    $user = $this->createTestUser();
-
-    // 有意语义变更：letsencrypt 回落 default(_dnsauth, exact=false)，子域按根域创建
-    $this->service->checkDelegationValidity($user->id, 'sub.example.com', 'letsencrypt');
-
-    // exact=false → 按根域创建（覆盖所有子域）
-    expect(CnameDelegation::where([
-        'user_id' => $user->id,
-        'zone' => 'example.com',
-        'prefix' => '_dnsauth',
-    ])->exists())->toBeTrue();
-
-    // 不应创建子域级别的记录
-    expect(CnameDelegation::where([
-        'user_id' => $user->id,
-        'zone' => 'sub.example.com',
-        'prefix' => '_dnsauth',
-    ])->exists())->toBeFalse();
-});
-
-test('check delegation validity auto creates dnsauth with exact domain when exact', function () {
-    config(['delegation.ca_map.digicert.exact' => true]);
-
-    $user = $this->createTestUser();
-
-    // exact=true：digicert 按精确域名创建
-    $this->service->checkDelegationValidity($user->id, 'sub.example.com', 'digicert');
-
-    expect(CnameDelegation::where([
-        'user_id' => $user->id,
-        'zone' => 'sub.example.com',
-        'prefix' => '_dnsauth',
-    ])->exists())->toBeTrue();
-});
-
-test('check delegation validity auto creates pki-validation with root domain', function () {
-    $user = $this->createTestUser();
-
-    $this->service->checkDelegationValidity($user->id, 'sub.example.com', 'sectigo');
-
-    // _pki-validation 应按根域创建
-    expect(CnameDelegation::where([
-        'user_id' => $user->id,
-        'zone' => 'example.com',
-        'prefix' => '_pki-validation',
-    ])->exists())->toBeTrue();
-
-    // 不应创建子域级别的记录
-    expect(CnameDelegation::where([
-        'user_id' => $user->id,
-        'zone' => 'sub.example.com',
-        'prefix' => '_pki-validation',
-    ])->exists())->toBeFalse();
-});
-
-test('check delegation validity auto creates certum with root domain', function () {
-    $user = $this->createTestUser();
-
-    $this->service->checkDelegationValidity($user->id, 'sub.example.com', 'certum');
-
-    // _certum 应按根域创建
-    expect(CnameDelegation::where([
-        'user_id' => $user->id,
-        'zone' => 'example.com',
-        'prefix' => '_certum',
-    ])->exists())->toBeTrue();
-});
+    expect($this->service->checkDelegationValidity($user->id, 'api.example.com,*.shop.example.com', 'certum'))
+        ->toBe($shopConfigured)
+        ->and(CnameDelegation::where('user_id', $user->id)->count())->toBe(3)
+        ->and(CnameDelegation::where('zone', 'api.example.com')->firstOrFail()->valid)->toBeTrue()
+        ->and(CnameDelegation::where('zone', 'shop.example.com')->firstOrFail()->valid)->toBe($shopConfigured);
+})->with([true, false]);
 
 test('check delegation validity auto creates strips wildcard prefix', function () {
     $user = $this->createTestUser();
@@ -736,9 +592,9 @@ test('check delegation validity trims entries and continues after empty domains'
         'prefix' => '_pki-validation',
     ]);
     $mockService = Mockery::mock(CnameDelegationService::class);
-    $mockService->shouldReceive('findDelegation')
+    $mockService->shouldReceive('createOrGet')
         ->once()
-        ->with($user->id, 'example.com', 'sectigo')
+        ->with($user->id, 'example.com', '_pki-validation')
         ->andReturn($delegation);
     $mockService->shouldReceive('checkAndUpdateValidity')
         ->once()

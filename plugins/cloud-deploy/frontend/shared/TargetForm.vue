@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import AccessFormDialog from "./AccessFormDialog.vue";
 import SchemaFieldLabel from "./SchemaFieldLabel.vue";
+import { formHelp } from "./schemaLabel";
 import { isBooleanConfigField } from "./schemaConfig";
 import {
   configForVisibleSchema,
@@ -16,8 +17,8 @@ export interface ConfigField {
   type: "string" | "number" | "select" | "bool" | "boolean";
   required?: boolean;
   default?: unknown;
-  required_when?: { key: string; equals: unknown };
-  visible_when?: { key: string; equals: unknown };
+  required_when?: import("./schemaConditions").SchemaCondition;
+  visible_when?: import("./schemaConditions").SchemaCondition;
   options?: Array<{ label: string; value: string }>;
   description?: string;
   help?: string;
@@ -39,8 +40,8 @@ export interface ProviderCatalogItem {
     type?: "string" | "number" | "select" | "bool" | "boolean";
     required?: boolean;
     default?: unknown;
-    required_when?: { key: string; equals: unknown };
-    visible_when?: { key: string; equals: unknown };
+    required_when?: import("./schemaConditions").SchemaCondition;
+    visible_when?: import("./schemaConditions").SchemaCondition;
     options?: Array<{ label: string; value: string }>;
     secret?: boolean;
     description?: string;
@@ -378,6 +379,9 @@ function sameConfig(
   >
     <el-form v-loading="loading" label-width="120px">
       <el-form-item v-if="showUserField" label="用户">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.user }" />
+        </template>
         <re-remote-select
           v-model="form.user_id"
           uri="/user"
@@ -392,9 +396,10 @@ function sameConfig(
       </el-form-item>
 
       <el-form-item label="云凭证">
-        <div
-          style="display: flex; width: 100%; align-items: center; gap: 8px"
-        >
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.access }" />
+        </template>
+        <div style="display: flex; width: 100%; align-items: center; gap: 8px">
           <el-select
             v-model="form.access_id"
             :placeholder="accessPlaceholder"
@@ -426,6 +431,9 @@ function sameConfig(
       </el-form-item>
 
       <el-form-item v-if="!hideOrder" label="订单">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.order }" />
+        </template>
         <re-remote-select
           v-model="form.order_id"
           uri="/cloud-deploy/order-options"
@@ -443,6 +451,9 @@ function sameConfig(
       </el-form-item>
 
       <el-form-item label="产品">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.product }" />
+        </template>
         <el-select
           v-model="form.product"
           placeholder="先选择凭证"
@@ -497,6 +508,9 @@ function sameConfig(
       </el-form-item>
 
       <el-form-item label="启用自动推送">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.enabled }" />
+        </template>
         <el-switch v-model="form.enabled" />
       </el-form-item>
     </el-form>

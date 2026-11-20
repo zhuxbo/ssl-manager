@@ -1,5 +1,5 @@
 {
-    "test": "P\\Tests\\Feature\\Http\\Controllers\\Deploy\\OrderControllerTest::__pest_evaluable_update_deploy_委托检测使用源_validation_的逻辑委托",
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Deploy\\OrderControllerTest::__pest_evaluable_update_deploy_多域名委托检测忽略旧的根域绑定",
     "version": "1.0.0",
     "calls": [
         {

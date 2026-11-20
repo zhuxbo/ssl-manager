@@ -175,6 +175,13 @@ for field in name sType sBody sName backupTo save urladdress save_local notice n
     fi
 done
 
+if echo "$ADD_CRONTAB_BLOCK" | grep -qF "data-urlencode 'flock=0'" &&
+    ! echo "$ADD_CRONTAB_BLOCK" | grep -qF "data-urlencode 'flock=1'"; then
+    e2e_pass "AddCrontab 禁用宝塔 flock（flock=0，避免锁 FD 继承阻塞 runInBackground）"
+else
+    e2e_fail "AddCrontab 未设置 flock=0（仍可能存在 flock=1）"
+fi
+
 # 路由 URL 对齐抓包：/crontab?action=AddCrontab
 if echo "$ADD_CRONTAB_BLOCK" | grep -qF '/crontab?action=AddCrontab'; then
     e2e_pass "AddCrontab 路由 URL 对齐抓包"

@@ -11,6 +11,7 @@ use App\Services\Order\Action;
 use App\Services\Order\PendingReconcileQuery;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -20,6 +21,9 @@ use Throwable;
  */
 class ReconcilePendingCommand extends Command
 {
+    // 每封逐条列出 10 个订单，预留汇总字段，避免通知详情长度与字段数量上限截断。
+    private const ORDERS_PER_EMAIL = 10;
+
     protected $signature = 'schedule:reconcile-pending';
 
     protected $description = 'Requeue paid pending orders without upstream api_id';
@@ -27,15 +31,14 @@ class ReconcilePendingCommand extends Command
     /**
      * 到顶（多次提交上游失败）时给自动续签用户的 auto_renew_failed 通知理由。
      *
-     * 中性措辞：不承诺「请稍后重试」——后续包O O4 会在转人工后自动取消并退款，承诺式措辞会误导用户
-     * 以为需自行重试。此处如实告知「正在处理、长时间未完成将自动取消并退款」。
+     * 统一告知正在处理，不对续费或重签承诺自动取消、退款或重试。
      */
-    private const RECONCILE_USER_REASON = '证书提交上游多次未成功，我们正在处理；若长时间未完成将自动取消并退款';
+    private const RECONCILE_USER_REASON = '证书提交上游多次未成功，我们正在处理';
 
     /**
-     * 产品缺失（上游产品下线/删除）专属理由：这是用户可行动项（需重新选购），非承诺式措辞。
+     * 产品缺失时先由技术支持核实已有订单，避免引导用户重复购买。
      */
-    private const RECONCILE_USER_REASON_PRODUCT_MISSING = '所选产品已下线，请重新选购后提交';
+    private const RECONCILE_USER_REASON_PRODUCT_MISSING = '所选产品暂不可用，请联系技术支持处理';
 
     public function handle(): int
     {
@@ -159,7 +162,7 @@ class ReconcilePendingCommand extends Command
      *
      * 不占 limit（无 limit）：候选 = 卡单终局态总量，正常有界（数十以内）；未加 whereNotExists(executing)：
      * 被 admin batchStart 重启的到顶单可能短暂进本扫描（user 键已落不重发，仅 admin 每日快照多列一个 id
-     * 的外观噪音，可接受）。到顶单自动收尾（cancelPending 退款）属包O O4，本扫描正是 O4「已转人工」判据来源。
+     * 的外观噪音，可接受）。非重签到顶单自动收尾（cancelPending 退款）由 O4 处理；重签保留人工，本扫描提供转人工告警。
      */
     private function alertMaxedOrders(int $maxAttempts, Carbon $cutoff): void
     {
@@ -201,31 +204,52 @@ class ReconcilePendingCommand extends Command
             $summaryRows[] = ['order_id' => (int) $order->id, 'product_missing' => $isProductMissing];
         }
 
-        if (empty($summaryRows)) {
+        $date = now()->toDateString();
+        $snapshotKey = "reconcile_order_maxed_snapshot_$date";
+        $snapshot = Cache::store('runtime')->get($snapshotKey);
+        if ($snapshot === null && $summaryRows !== []) {
+            // 固定当日首个非空快照，避免订单处理中途退出列表后批次位移，导致补发遗漏。
+            Cache::store('runtime')->add($snapshotKey, [
+                'rows' => $summaryRows,
+                'created_at' => now()->toDateTimeString(),
+            ], now()->endOfDay());
+            $snapshot = Cache::store('runtime')->get($snapshotKey);
+        }
+        if ($snapshot === null) {
             return;
         }
+        $summaryRows = $snapshot['rows'];
 
         $maxedTotal = count(array_filter($summaryRows, fn ($row) => ! $row['product_missing']));
         $productMissingTotal = count($summaryRows) - $maxedTotal;
-        $sample = implode(',', array_slice(array_map(fn ($row) => $row['order_id'], $summaryRows), 0, 20));
-
-        // 每日快照 admin 告警（吸收 M5）：fingerprint 含当天日期 → 每天首个非空轮发一封含当天全部转人工单，
-        // 同日指纹相同不重发，次日指纹变化必发（含存量+新增，防 SMTP 瞬断永久丢失）。新增单最坏延迟 1 天。
-        // details 键名避 denylist（total/maxed_total/product_missing_total/order_sample，无 cert/key/token）。
-        app(SystemAlert::class)->send(
-            'reconcile_maxed',
-            '卡单对账转人工每日汇总',
-            count($summaryRows).' 单已达重试上限或产品缺失，需人工处理（后续自动取消并退款）',
-            [
+        $batches = collect($summaryRows)->sortBy('order_id')->chunk(self::ORDERS_PER_EMAIL);
+        foreach ($batches as $index => $rows) {
+            $batch = $index + 1;
+            $batchCount = $batches->count();
+            $details = [
+                'snapshot_at' => $snapshot['created_at'],
                 'total' => count($summaryRows),
                 'maxed_total' => $maxedTotal,
                 'product_missing_total' => $productMissingTotal,
-                'order_sample' => $sample,
-            ],
-            'reconcile_order_maxed_summary',
-            24,
-            'maxed_summary_'.now()->toDateString()
-        );
+                'order_count' => $rows->count(),
+                'batch' => $batch,
+                'batch_count' => $batchCount,
+            ];
+            foreach ($rows as $row) {
+                $details['订单_'.$row['order_id']] = $row['product_missing'] ? '产品已下线或不存在' : '已达重试上限';
+            }
+
+            // 每批独立按日期去重；派发失败不占键，同日重跑可补发失败批次。
+            app(SystemAlert::class)->send(
+                'reconcile_maxed',
+                "卡单对账转人工每日汇总（{$batch}/{$batchCount}）",
+                count($summaryRows)." 个订单在快照生成时已达重试上限或产品缺失，需人工处理。本封列出 {$rows->count()} 个订单，请在控制台核实订单状态及后续处理安排。",
+                $details,
+                "reconcile_order_maxed_summary_$batch",
+                24,
+                "maxed_summary_{$date}_$batch"
+            );
+        }
     }
 
     /**

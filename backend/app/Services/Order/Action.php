@@ -8,6 +8,7 @@ use App\Exceptions\ApiResponseException;
 use App\Http\Requests\Product\ImportCaProductRequest;
 use App\Http\Requests\Product\UpdateRequest;
 use App\Jobs\CleanupDelegationTxtJob;
+use App\Jobs\TaskJob;
 use App\Models\Callback;
 use App\Models\Cert;
 use App\Models\Chain;
@@ -18,6 +19,7 @@ use App\Models\Task;
 use App\Models\Transaction;
 use App\Services\Acme\Api\Api as AcmeApi;
 use App\Services\Delegation\AutoDcvTxtService;
+use App\Services\Delegation\CnameDelegationService;
 use App\Services\Notification\CertificateProductType;
 use App\Services\Notification\DTOs\NotificationIntent;
 use App\Services\Notification\NotificationCenter;
@@ -29,6 +31,7 @@ use App\Services\Order\Traits\ActionDocumentTrait;
 use App\Services\Order\Traits\ActionFileTrait;
 use App\Services\Order\Traits\ActionTrait;
 use App\Services\Order\Utils\ChainVerifier;
+use App\Services\Order\Utils\DnsHost;
 use App\Services\Order\Utils\FindUtil;
 use App\Services\Order\Utils\OrderUtil;
 use App\Services\Order\Utils\VerifyUtil;
@@ -374,6 +377,7 @@ class Action
             }
 
             $order->organization = $organization;
+            $order->review_note = null;
             $latestCert['order_id'] = $order->id;
             $latestCert['amount'] = $amount;
             $isFree = bccomp($amount, '0', 2) === 0;
@@ -514,12 +518,21 @@ class Action
 
             $order->latestCert->api_id = $apiId;
             $order->latestCert->cert_apply_status = $result['data']['cert_apply_status'] ?? 0;
-            $order->latestCert->dcv = $this->mergeDcv($result['data']['dcv'] ?? null, $order->latestCert->dcv);
-            $order->latestCert->validation = isset($result['data']['validation'])
-                ? $this->mergeValidation($result['data']['validation'], $order->latestCert->validation ?? [])
-                : $order->latestCert->validation;
+            $apiDcv = $result['data']['dcv'] ?? null;
+            $previousDcv = $order->latestCert->dcv;
+            $order->latestCert->dcv = $this->mergeDcv($apiDcv, $previousDcv);
+            $order->latestCert->validation = $this->orderValidation(
+                $order, $result['data']['validation'] ?? null, $order->latestCert->validation, $apiDcv,
+                $previousDcv, $order->latestCert->dcv, $order->latestCert->alternative_names,
+            );
             $order->latestCert->status = 'processing';
             $order->latestCert->save();
+
+            if ($result['recovered'] ?? false) {
+                // 释放提交事务的 order 锁后再创建任务，维持 task → order 锁序；
+                // 完整证书、通知及回调继续走既有同步路径。
+                DB::afterCommit(fn () => $this->createTask($orderId, 'sync'));
+            }
         }, 1);
 
         $this->success([
@@ -597,12 +610,38 @@ class Action
         }
 
         // 合并 dcv（保留委托验证标记）
-        $data['dcv'] = $this->mergeDcv($data['dcv'] ?? null, $cert->dcv);
+        $apiDcv = $data['dcv'] ?? null;
+        $apiValidation = $data['validation'] ?? null;
+        $signedCertum = strtolower($cert->dcv['ca'] ?? $order->product->ca ?? '') === 'certum'
+            && (($data['status'] ?? null) === 'active' || (! empty($data['issued_at']) && ! empty($data['cert'])));
+        // 已签发快照显式清空时丢弃旧挑战。待验证响应可能暂未取得 DCV，仍按增量合并。
+        $emptySignedDcv = $signedCertum && array_key_exists('dcv', $data) && $apiDcv === null;
+        $emptySignedValidation = $signedCertum && array_key_exists('validation', $data) && $apiValidation === null;
+        $clearDcv = $apiDcv === null && ($emptySignedDcv || $emptySignedValidation);
+        $clearValidation = $apiValidation === null && ($emptySignedValidation || $emptySignedDcv);
+        // 保留重签会读取的原验证方式；已签发的历史挑战值和文件内容可以清除。
+        $methodOnly = array_intersect_key($cert->dcv ?? [], array_flip(['method', 'is_delegate', 'ca']));
+        $data['dcv'] = $clearDcv ? ($methodOnly ?: null) : $this->mergeDcv($apiDcv, $cert->dcv);
 
-        // 合并 validation
-        $data['validation'] = isset($data['validation'])
-            ? $this->mergeValidation($data['validation'], $cert->validation ?? [])
-            : $cert->validation;
+        if (! $clearValidation && $apiValidation === null && $cert->validation && isset($apiDcv['method'])) {
+            $domains = is_string($data['alternative_names'] ?? null)
+                ? explode(',', $data['alternative_names'])
+                : array_column($cert->validation, 'domain');
+            $apiValidation = array_map(fn (string $domain): array => ['domain' => $domain], array_filter($domains));
+        }
+        $data['validation'] = match (true) {
+            $clearValidation => null,
+            $apiValidation === null => $cert->validation,
+            default => $this->orderValidation(
+                $order, $apiValidation, $clearDcv ? [] : $cert->validation, $apiDcv,
+                $clearDcv ? null : $cert->dcv, $data['dcv'], $data['alternative_names'] ?? $cert->alternative_names,
+            ),
+        };
+        $hasDelegation = fn (array $item): bool => ! empty($item['delegation_id']) || ($item['is_delegate'] ?? null) === true;
+        if (! empty($data['dcv']['is_delegate']) && ! $clearValidation && ($apiValidation !== null
+            && array_filter($cert->validation ?? [], $hasDelegation) && ! array_filter($data['validation'], $hasDelegation))) {
+            unset($data['dcv']['is_delegate'], $data['dcv']['ca']);
+        }
 
         is_array($data['contact'] ?? null) && $order->contact = array_merge($order->contact ?? [], $data['contact']);
         is_array($data['organization'] ?? null) && $order->organization = array_merge($order->organization ?? [], $data['organization']);
@@ -615,9 +654,9 @@ class Action
             $data['standard_count'] = $sanCount['standard_count'] ?? 0;
             $data['wildcard_count'] = $sanCount['wildcard_count'] ?? 0;
 
-            // 如果是导入 初始化已购域名个数
-            ! $order->purchased_standard_count && $order->purchased_standard_count = $data['standard_count'];
-            ! $order->purchased_wildcard_count && $order->purchased_wildcard_count = $data['wildcard_count'];
+            // 导入初始化已购数量时，与正常购买一样保留产品最低购买数量。
+            ! $order->purchased_standard_count && $order->purchased_standard_count = max($data['standard_count'], $order->product->standard_min);
+            ! $order->purchased_wildcard_count && $order->purchased_wildcard_count = max($data['wildcard_count'], $order->product->wildcard_min);
         }
 
         if (! empty($data['cert'])) {
@@ -764,6 +803,14 @@ class Action
                 $this->deleteTask($orderId, 'commit,sync,revalidate');
             }
 
+            // 旧申请的慢同步不得覆盖重签后的订单审核意见；缺字段兼容旧上游。
+            if ($lockedOrder && (int) $lockedOrder->latest_cert_id === (int) $cert->id
+                && array_key_exists('review_note', $data)) {
+                // 使用锁内快照判断脏字段，避免锁外原值为 null 时漏掉并发后的清空。
+                $lockedOrder->review_note = $data['review_note'];
+                $lockedOrder->save();
+            }
+            unset($data['review_note']);
             $order->save();
             // 先把 issuer 落到模型，确保随后 update 触发 setIntermediateCertAttribute 时 issuer 已就位，
             // 非空 intermediate_cert 在本轮即写入 chains。fill 顺序不保证 issuer 早于 intermediate_cert，
@@ -831,7 +878,7 @@ class Action
             app(SystemAlert::class)->send(
                 'chain_verify',
                 '证书链签名校验失败（坏链已拒写）',
-                "订单 #{$order->id} 上游返回的中间证书未签发叶证书，已拒绝写入 chains，订单将转 approving 等待重新同步。",
+                "订单 #{$order->id} 上游返回的中间证书未签发叶证书，已拒绝保存该证书链，订单将转为待审核状态，等待重新同步。",
                 ['order_id' => $order->id, 'issuer' => $issuer, 'reason' => 'chain_verify_failed'],
                 'chain_bad:'.$issuer,
                 24,
@@ -851,8 +898,8 @@ class Action
         app(SystemAlert::class)->send(
             'chain_verify',
             '证书链签名校验无法执行（已放行写链）',
-            "订单 #{$order->id} 的证书链签名校验无法执行（openssl 不可用或输出异常），已按 fail-open 放行写入 chains。"
-                .'故障期间新写入的证书链建议人工复核（Admin 链管理）。',
+            "订单 #{$order->id} 的证书链签名校验无法执行（证书校验工具不可用或输出异常），已放行保存证书链。"
+                .'故障期间新写入的证书链建议人工复核（管理员控制台的证书链管理）。',
             ['order_id' => $order->id, 'issuer' => $issuer, 'reason' => 'openssl_unavailable'],
             'chain_unverifiable',
             24,
@@ -962,12 +1009,12 @@ class Action
         // 对于需要验证内容的方法，优先检查 validation 是否就绪
         $method = $cert->dcv['method'] ?? '';
         if (in_array($method, ['txt', 'cname', 'file', 'http', 'https'], true)) {
-            if (! $this->isValidationReady($cert->validation ?? null, $method)) {
+            if (! $this->isValidationReady(CnameDelegationService::validationForCheck($order), $method)) {
                 $this->sync($orderId, true);
                 $cert->refresh();
 
                 // 同步后仍未就绪则报错
-                if (! $this->isValidationReady($cert->validation ?? null, $method)) {
+                if (! $this->isValidationReady(CnameDelegationService::validationForCheck($order), $method)) {
                     $this->error('验证记录同步中，请稍后再试');
                 }
             }
@@ -1014,6 +1061,52 @@ class Action
         $this->success();
     }
 
+    private function orderValidation(
+        Order $order,
+        ?array $upstream,
+        ?array $previous,
+        ?array $apiDcv,
+        ?array $previousDcv,
+        ?array $dcv,
+        ?string $domains,
+    ): ?array {
+        if ($upstream === null) {
+            return $previous;
+        }
+
+        $delegated = ! empty($dcv['is_delegate']) && strtolower($dcv['method'] ?? '') === 'txt' && $domains;
+        if ($delegated) {
+            $dcv['ca'] ??= $order->product->ca ?? '';
+            // 在合并前提供本地所需主机，首次返回的赠送域也能绑定；实际主机变更仍由 mergeValidation 解绑。
+            $ca = $dcv['ca'];
+            $singleDomain = (int) $order->product->total_max === 1;
+            $zones = CnameDelegationService::requiredZones($domains, $ca, $singleDomain);
+            $previous ??= [];
+            $known = array_map(fn ($row) => DnsHost::normalize($row['domain'] ?? ''), $previous);
+            foreach ($upstream as $row) {
+                $domain = $row['domain'] ?? '';
+                $zone = CnameDelegationService::resolveZone($domain, $ca, $singleDomain);
+                if (! in_array(DnsHost::normalize($domain), $known, true) && in_array($zone, $zones, true)) {
+                    $owner = CnameDelegationService::getDelegationPrefixForCa($ca).'.'.$zone;
+                    $previous[] = ['domain' => $domain, 'method' => 'txt', 'host' => DnsHost::normalize($owner).'.'];
+                }
+            }
+        }
+
+        $validation = $this->mergeValidation(
+            $upstream, $previous ?? [], $apiDcv, $previousDcv, (int) $order->product->total_max === 1,
+            $dcv['ca'] ?? $order->product->ca ?? '',
+        );
+        if (! $delegated || ($validation && ! collect($validation)->contains(fn ($row) => strtolower($row['method'] ?? '') === 'txt' && ($row['is_delegate'] ?? null) !== false))) {
+            return $validation;
+        }
+
+        return app(CnameDelegationService::class)->completeValidation(
+            $order->user_id, $domains, $validation, $dcv, (int) $order->product->total_max === 1,
+            previous: $previous ?? [],
+        );
+    }
+
     /**
      * 修改验证方法
      */
@@ -1041,6 +1134,7 @@ class Action
                 $cert->alternative_names,
                 $order->user_id,
                 true,
+                (int) $order->product->total_max === 1,
             );
         } elseif ($cert->status === 'processing') {
             $newDcv = $this->generateDcv(
@@ -1051,16 +1145,19 @@ class Action
             );
             $apiMethod = $method === 'delegation' ? 'txt' : $method;
             $result = $this->api->updateDCV($orderId, $apiMethod);
-            $cert->dcv = $this->mergeDcv($result['data']['dcv'] ?? null, $newDcv);
+            $apiDcv = $result['data']['dcv'] ?? null;
+            $cert->dcv = $this->mergeDcv($apiDcv, $newDcv);
             $localValidation = $this->generateValidation(
                 $cert->dcv,
                 $cert->alternative_names,
                 $order->user_id,
                 true,
+                (int) $order->product->total_max === 1,
             ) ?? [];
-            $cert->validation = isset($result['data']['validation'])
-                ? $this->mergeValidation($result['data']['validation'], $localValidation)
-                : $localValidation;
+            $cert->validation = $this->orderValidation(
+                $order, $result['data']['validation'] ?? null, $localValidation, $apiDcv,
+                $cert->dcv, $cert->dcv, $cert->alternative_names,
+            );
         } else {
             $this->error('此订单状态不支持修改验证方法，请刷新页面查看');
         }
@@ -1078,7 +1175,7 @@ class Action
         // $result 仅在 processing 分支赋值，其他分支由 ?? 兜底
         $this->success([
             'dcv' => $result['data']['dcv'] ?? $cert->dcv,
-            'validation' => $result['data']['validation'] ?? $cert->validation,
+            'validation' => $method === 'delegation' ? $cert->validation : ($result['data']['validation'] ?? $cert->validation),
         ]);
     }
 
@@ -1141,6 +1238,83 @@ class Action
                 $this->createTask($orderId, 'cancel');
             });
         }
+
+        $this->success();
+    }
+
+    /** 撤回未完成的取消，交由同步任务确认上游实际状态。 */
+    public function revokeCancel(int $orderId): void
+    {
+        $this->runTaskMutationTransaction(function () use ($orderId) {
+            // 锁顺序 1：先锁 task（与 TaskJob 一致，避免 task↔order 循环等待死锁）
+            Task::lockForMutation($orderId, ['cancel', 'sync'])->get();
+
+            // 锁顺序 2：再锁 order
+            $order = Order::with(['latestCert'])
+                ->whereHas('latestCert')
+                ->lock()
+                ->find($orderId);
+
+            if (! $order) {
+                $this->error('订单或相关数据不存在');
+            }
+
+            $order->latestCert->status !== 'cancelling' && $this->error('订单不在取消中状态');
+
+            $updatedAt = $order->latestCert->updated_at;
+            (! $updatedAt || $updatedAt->gt(now()->subMinute()))
+                && $this->error('证书最后更新满1分钟后才能撤回');
+
+            $this->deleteTask($orderId, 'cancel');
+            $order->latestCert->update(['status' => 'approving']);
+            $this->createTask($orderId, 'sync');
+        });
+
+        $this->success();
+    }
+
+    /** 重试未完成的取消，沿用 task→order 锁序及提交后派发。 */
+    public function retryCancel(int $orderId): void
+    {
+        $this->runTaskMutationTransaction(function () use ($orderId) {
+            $tasks = Task::lockForMutation($orderId, ['cancel'], ['executing', 'stopped', 'failed'])
+                ->addSelect(['status'])->get();
+            $order = Order::with('latestCert')->whereHas('latestCert')->lock()->find($orderId);
+            $order || $this->error('订单或相关数据不存在');
+            $cert = $order->latestCert;
+            $cert->status === 'cancelling' || $this->error('订单不在取消中状态');
+            (! $cert->updated_at || $cert->updated_at->gt(now()->subMinute()))
+                && $this->error('证书最后更新满1分钟后才能重试');
+            $tasks->contains('status', 'executing') && $this->error('取消任务正在执行，请稍后刷新');
+
+            $task = $tasks->where('status', 'failed')->sortByDesc('id')->first()
+                ?? $tasks->where('status', 'stopped')->sortByDesc('id')->first();
+            $task ??= new Task([
+                'order_id' => $orderId,
+                'action' => 'cancel',
+                'source' => getControllerCategory(),
+            ]);
+            $task->fill(['status' => 'executing', 'started_at' => now(), 'weight' => $task->id ?? 0]);
+            $task->save();
+            TaskJob::dispatch(['id' => $task->id])->afterCommit()->onQueue(config('queue.names.tasks'));
+            $cert->touch();
+        });
+        $this->success();
+    }
+
+    /** 撤销归档后由同步任务确认上游状态，不恢复自动续费或自动重签。 */
+    public function revokeArchive(int $id): void
+    {
+        $this->runTaskMutationTransaction(function () use ($id) {
+            Task::lockForMutation($id, ['sync'])->get();
+            $order = Order::with('latestCert')->whereHas('latestCert')->lock()->find($id);
+            $order || $this->error('订单不存在或无权操作');
+            $order->latestCert->status === 'archived' || $this->error('仅已归档订单可以撤销归档');
+
+            $order->latestCert->update(['status' => 'approving']);
+            $order->update(['auto_renew' => false, 'auto_reissue' => false]);
+            $this->createTask($id, 'sync');
+        });
 
         $this->success();
     }
@@ -1389,7 +1563,8 @@ class Action
      */
     private function refundForSyncedCancel(Order $order, array $certData, bool $suppressCallback = false): void
     {
-        $this->runTaskMutationTransaction(function () use ($order, $certData, $suppressCallback) {
+        $reviewCertId = $order->latest_cert_id;
+        $this->runTaskMutationTransaction(function () use ($order, $certData, $suppressCallback, $reviewCertId) {
             // 锁顺序 1：先锁 cancel/commit/sync/revalidate task（与 deleteTask 删除范围、项目 task→order 锁序一致）
             Task::lockForMutation($order->id, ['cancel', 'commit', 'sync', 'revalidate'])->get();
 
@@ -1449,6 +1624,10 @@ class Action
             // 更新 cert（合并上游数据 + 强制 status=cancelled + cancelled_at）
             $certData['status'] = 'cancelled';
             $certData['cancelled_at'] = now();
+            if ((int) $order->latest_cert_id === (int) $reviewCertId && array_key_exists('review_note', $certData)) {
+                $order->review_note = $certData['review_note'];
+            }
+            unset($certData['review_note']);
             $cert->update($certData);
 
             // 记录取消时间

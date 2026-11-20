@@ -110,6 +110,11 @@ export function archive(id: number): Promise<BaseResponse> {
   return http.post<BaseResponse<null>, any>(`/order/archive/${id}`);
 }
 
+/** 撤销归档并同步上游状态 */
+export function revokeArchive(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(`/order/revoke-archive/${id}`);
+}
+
 /** 备注订单 */
 export function remark(id: number, remark: string): Promise<BaseResponse> {
   return http.post<BaseResponse<null>, any>(`/order/remark/${id}`, {
@@ -336,4 +341,20 @@ export function updateAutoSettings(
     BaseResponse<null>,
     { auto_renew?: boolean | null; auto_reissue?: boolean | null }
   >(`/order/auto-settings/${id}`, { data });
+}
+
+/** 撤回证书最后更新满一分钟仍未完成的取消申请。 */
+export function revokeCancel(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(`/order/revoke-cancel/${id}`);
+}
+
+export function batchRevokeCancel(ids: string): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>("/order/batch-revoke-cancel", {
+    data: { ids }
+  });
+}
+
+/** 重试尚未完成的取消任务。 */
+export function retryCancel(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(`/order/retry-cancel/${id}`);
 }

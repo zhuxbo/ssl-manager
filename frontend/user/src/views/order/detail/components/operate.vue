@@ -20,20 +20,29 @@
       >续费</el-button
     >
     <el-button
-      v-if="['processing', 'active'].includes(status)"
-      type="warning"
-      plain
-      size="small"
-      @click="archive"
-      >归档</el-button
-    >
-    <el-button
       v-if="allowCancel"
       type="danger"
       plain
       size="small"
       @click="commitCancel"
       >取消</el-button
+    >
+    <el-button
+      v-if="canRevokeOrderCancellation(order, now.getTime())"
+      type="warning"
+      plain
+      size="small"
+      @click="revokeCancel"
+      >撤回</el-button
+    >
+    <el-button
+      v-if="canRevokeOrderCancellation(order, now.getTime())"
+      type="warning"
+      plain
+      size="small"
+      :loading="retryingCancel"
+      @click="retryCancel"
+      >重试</el-button
     >
   </div>
   <el-button
@@ -52,7 +61,7 @@
     >发送邮件</el-button
   >
   <el-dialog v-model="sendEmailDialog" title="发送邮件">
-    <el-form-item label="邮箱" :label-width="100">
+    <el-form-item label="邮箱" :label-width="50">
       <el-input v-model="email" autocomplete="off" />
     </el-form-item>
     <template #footer>
@@ -71,6 +80,8 @@
 </template>
 
 <script setup lang="ts">
+import { useNow } from "@vueuse/core";
+import { canRevokeOrderCancellation } from "@shared/utils/orderCancellation";
 import { ref, inject, reactive, computed } from "vue";
 import { buildUUID } from "@pureadmin/utils";
 import router from "@/router";
@@ -84,10 +95,10 @@ import { useDetail } from "@/views/order/detail";
 import dayjs from "dayjs";
 import {
   cancellationMessage,
-  confirmOrderAction,
-  confirmOrderCancellation,
-  archiveMessage
+  confirmOrderCancellation
 } from "@shared/utils/orderConfirmation";
+
+const now = useNow({ interval: 1000 });
 
 const props = withDefaults(
   defineProps<{ placement?: "toolbar" | "send" | "transfer" | "commit" }>(),
@@ -184,14 +195,21 @@ const commitCancel = async () => {
   }
 };
 
-const archive = async () => {
-  if (
-    await confirmOrderAction("archive", archiveMessage, () =>
-      OrderApi.archive(order.id)
-    )
-  ) {
-    message("归档成功", { type: "success" });
-    get(true);
+const revokeCancel = async () => {
+  await OrderApi.revokeCancel(order.id);
+  message("撤回取消成功，正在同步订单状态", { type: "success" });
+  get(true);
+};
+const retryingCancel = ref(false);
+const retryCancel = async () => {
+  if (retryingCancel.value) return;
+  retryingCancel.value = true;
+  try {
+    await OrderApi.retryCancel(order.id);
+    message("取消任务已重新提交", { type: "success" });
+    await get(true);
+  } finally {
+    retryingCancel.value = false;
   }
 };
 </script>

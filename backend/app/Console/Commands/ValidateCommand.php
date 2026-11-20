@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Models\CnameDelegation;
 use App\Models\DomainValidationRecord;
 use App\Models\Order;
 use App\Services\Delegation\AutoDcvTxtService;
@@ -87,7 +86,7 @@ class ValidateCommand extends Command
     private function runValidation(): void
     {
         // 查询所有待验证的订单：状态为processing或approving且有DCV配置的证书
-        $orders = Order::with(['latestCert'])
+        $orders = Order::with(['latestCert', 'product'])
             ->whereHas('latestCert', function ($query) {
                 $query->whereIn('status', ['processing', 'approving'])
                     ->where('dcv', '!=', null)
@@ -121,8 +120,9 @@ class ValidateCommand extends Command
 
                     // 对于需要验证内容的方法，优先检查 validation 是否就绪
                     $method = $cert->dcv['method'] ?? '';
+                    $validation = CnameDelegationService::validationForCheck($order);
                     if (in_array($method, ['txt', 'cname', 'file', 'http', 'https'], true)) {
-                        if (! $action->isValidationReady($cert->validation ?? null, $method)) {
+                        if (! $action->isValidationReady($validation, $method)) {
                             $this->info("订单 #$order->id: validation 未就绪，先执行同步");
                             try {
                                 $action->sync($order->id, true);
@@ -132,7 +132,8 @@ class ValidateCommand extends Command
                             }
 
                             // 同步后再次检查
-                            if (! $action->isValidationReady($cert->validation ?? null, $method)) {
+                            $validation = CnameDelegationService::validationForCheck($order);
+                            if (! $action->isValidationReady($validation, $method)) {
                                 $this->warn("订单 #$order->id: 同步后 validation 仍未就绪，跳过本次验证");
                                 $this->setNextCheckAt($record);
 
@@ -142,7 +143,8 @@ class ValidateCommand extends Command
                     }
 
                     // 创建 delegation 任务处理 TXT 记录写入
-                    if ($cert->dcv['method'] === 'txt' && ($cert->dcv['is_delegate'] ?? false)) {
+                    $dcvMethod = strtolower($cert->dcv['method'] ?? '');
+                    if ($dcvMethod === 'txt' && ($cert->dcv['is_delegate'] ?? false)) {
                         // 检测 validation 是否为空
                         if (! empty($cert->validation)) {
                             // 检测是需要处理委托
@@ -155,14 +157,15 @@ class ValidateCommand extends Command
                     }
 
                     // 根据证书状态和验证方法决定验证方式
-                    if ($cert->status === 'processing' && in_array($cert->dcv['method'] ?? '',
+                    if ($cert->status === 'processing' && in_array($dcvMethod,
                         ['txt', 'cname', 'file', 'http', 'https'])) {
 
-                        // 委托验证：执行即时检测
-                        $this->checkDelegationValidity($cert->validation);
-
-                        // 执行域名验证（DNS/HTTP/HTTPS验证）
-                        $verified = VerifyUtil::verifyValidation($cert->validation);
+                        $ca = $cert->dcv['ca'] ?? $order->product->ca ?? '';
+                        $single = (int) $order->product->total_max === 1;
+                        $bound = empty($cert->dcv['is_delegate']) || $this->checkDelegationBindings($order->user_id, $validation, $ca, $single);
+                        $verified = $bound
+                            ? VerifyUtil::verifyValidation($validation, $ca, $single, $cert->dcv, $cert->alternative_names ?? '')
+                            : ['code' => 0, 'msg' => '委托绑定与验证域名不一致', 'sync_required' => true];
 
                         $infraDown = ($verified['dns_tools_down'] ?? false) === true;
 
@@ -177,6 +180,9 @@ class ValidateCommand extends Command
                             $errorMsg = $verified['msg'] ?: '验证失败';
                             $this->warn("订单 #$order->id: $errorMsg");
 
+                            if ($verified['sync_required'] ?? false) {
+                                $action->createTask($order->id, 'sync');
+                            }
                             if ($infraDown) {
                                 // dnsTools 全挂且本地不可判定：连续 N 次建 sync 安全网拉回 CA 完成态
                                 $this->accumulateDnsToolsDownSyncNet($order->id, $action);
@@ -277,41 +283,20 @@ class ValidateCommand extends Command
         return $lastNode + $intervals * 720;
     }
 
-    /**
-     * 检测委托验证的有效性
-     * 在执行验证前即时检测委托记录状态
-     *
-     * @param  array|null  $validation  验证信息数组
-     */
-    protected function checkDelegationValidity(?array $validation): void
+    /** 仅检测属于订单用户且与产品所需验证域一致的委托。 */
+    private function checkDelegationBindings(int $userId, array $validation, string $ca, bool $single): bool
     {
-        if (empty($validation)) {
-            return;
-        }
-
-        // 提取并去重 delegation_id，避免同一委托被多次检测
-        $delegationIds = collect($validation)
-            ->pluck('delegation_id')
-            ->filter()
-            ->unique()
-            ->values()
-            ->toArray();
-
-        if (empty($delegationIds)) {
-            return;
-        }
-
         $delegationService = app(CnameDelegationService::class);
-
-        foreach ($delegationIds as $delegationId) {
-            $delegation = CnameDelegation::find($delegationId);
+        $checked = [];
+        foreach ($validation as $item) {
+            $delegation = $delegationService->findBound($userId, $item, $ca, $single);
             if (! $delegation) {
-                $this->warn("委托记录 #$delegationId 不存在");
-
+                return false;
+            }
+            if (strtolower($ca) === 'certum' || isset($checked[$delegation->id])) {
                 continue;
             }
-
-            // 即时检测委托状态
+            $checked[$delegation->id] = true;
             $valid = $delegationService->checkAndUpdateValidity($delegation);
             if ($valid) {
                 $this->info("委托 #{$delegation->id} ({$delegation->zone}) 检测有效");
@@ -319,5 +304,7 @@ class ValidateCommand extends Command
                 $this->warn("委托 #{$delegation->id} ({$delegation->zone}) 检测无效: {$delegation->last_error}");
             }
         }
+
+        return true;
     }
 }

@@ -228,6 +228,23 @@ class DomainUtil
         return strtolower($domains);
     }
 
+    /** 生成实际送签的域名列表，委托预检与证书创建共用相同的赠送和保留规则。 */
+    public static function certificateDomains(string $requested, array $product, ?string $previous = null): string
+    {
+        $domains = self::lowercaseDomains($requested);
+        if (($product['ca'] ?? '') === 'certum') {
+            $domains = self::convertToUnicodeDomains($domains);
+        }
+        if ($product['gift_root_domain'] ?? false) {
+            $domains = self::addGiftDomain($domains);
+        }
+        if ($previous !== null && ! ($product['replace_san'] ?? false)) {
+            $domains = implode(',', array_unique(explode(',', trim($domains.','.$previous, ','))));
+        }
+
+        return $domains;
+    }
+
     /**
      * 移除赠送的域名，返回最少的域名列表
      *

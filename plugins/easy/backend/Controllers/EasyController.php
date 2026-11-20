@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Plugins\Easy\Models\Agiso;
+use Plugins\Easy\Services\EasyDnsRecords;
 use Throwable;
 
 class EasyController extends Controller
@@ -135,11 +136,12 @@ class EasyController extends Controller
             $this->success([
                 'step' => 1,
                 'product' => [
-                    'ca' => $product['ca'],
+                    'ca' => $order->product->ca,
                     'is_wildcard' => $product['is_wildcard'],
                     'validation_methods' => $product['validation_methods'],
                 ],
                 'validation' => $order->latestCert->validation[0] ?? [],
+                'dns_records' => (new EasyDnsRecords)->forCertificate($order->latestCert, $order->product, $order->user_id),
                 'cert' => [
                     'dcv' => $order->latestCert->dcv,
                     'domains' => $order->latestCert->alternative_names,

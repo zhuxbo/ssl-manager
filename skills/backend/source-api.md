@@ -4,11 +4,32 @@ description: Source API 接入 - 新增上游来源的开发指南。修改 Orde
 
 # Source API 接入指南
 
+## 提交结果恢复
+
+- default 来源的新购、续费、重签均先按稳定 `refer_id` 反查，不因查询失败更换标识或重新生成申请。上游需支持现有 V2 反查接口；接口不可用时停止本轮提交，不降级盲提。
+- 认领已有申请后保存 api_id 和验证信息，事务提交后立即创建 sync 任务，复用完整证书同步、通知、回调及终态保护。外层事务回滚不派任务。原提交成功路径保持不变。
+- `订单处理中，请稍后重试` 是 Gateway 的未受理占位响应，并不证明 CA 未收到请求；重新调用原入口必须由上游按原 refer_id 复用申请，并保留其结果未知时仅核查的保护。
+
 ## 普通订单有效期同步
 
 - `Order\Action::sync` 首次取得完整签发时间且订单尚无 `period_from` 时初始化有效期，上游 `period_till` 优先；已初始化订单不回算。
 - 上游缺少 `period_till` 时，续费以新证书 `issued_at` 与前驱证书所属旧订单 `period_till` 的较晚者为起点，调用 `calculatePeriodTill(..., period, 0)`：承接剩余时间，使用固定天数周期并减 1 秒，不额外赠送 30 天，也不按单张证书期限抬高结果。缺少旧订单关联或旧订单已到期时，从新证书生效时间计算。
 - `period_from` 仍为新证书生效时间。续费字段白名单忽略 `plus`；新购缺少上游有效期时保留原有本地推算及赠送规则。
+
+## DNS 验证记录
+
+单域名产品取 `product.total_max == 1`。Certum 单域名可能同时返回根域和赠送的 www，SAN 条数不能用来判断产品类型。
+
+| 产品与方式                          | 必查主机                                                       |
+| ----------------------------------- | -------------------------------------------------------------- |
+| 非 Certum 单域名，TXT、CNAME 或委托 | 对应前缀下的注册根域                                           |
+| Certum 单域名直接 TXT               | 根域和直属 `www` 查询根域的 `_certum`，其他子域查询自身主机    |
+| Certum 单域名包含直属 www，委托     | `_certum` 和 `_certum.www` 各自的 CNAME 及冻结目标的 TXT       |
+| 多域名产品，所有 CA                 | 每条 SAN 自身的验证主机，www 也逐条检查；通配符查询时去掉 `*.` |
+
+Gateway 的逐域 host 可能是历史裸前缀、根域相对记录或 FQDN。主机写法变化而实际查询主机相同时保留原绑定。TXT 值区分大小写，CNAME 目标按域名比较。DNS 检测从 `/api/dns/query` 读取原始记录，逐项验证；订单级验证方式相同，各 SAN 的 token 仍可能不同。
+
+已签发 Certum 快照显式清空旧挑战时，保留原验证方式和本地委托选择供自动重签读取，清除旧 token、文件内容及已清空的逐域挑战。待验证响应中的空值继续按增量快照处理。
 
 Manager 通过两套 Source API 分发层与上游交互，均按 `product.source` 字段路由：
 
@@ -179,7 +200,7 @@ app()->instance(\App\Services\Acme\Api\Api::class, $mockFactory);
 
 **Order default Sdk**：`call()` 带可选第四参 `?int $timeout`，经 `makeClient()` 注入缝传给 Guzzle client config（`connect_timeout = min(10, $timeout)` + `timeout`；Guzzle `timeout` 含 connect，单次墙钟上限 = `timeout`）。connect_timeout 取 10s（早期 3s）：manager 是多级代理，上游可能是任意深度的另一个 manager，网络路径/DNS/地域全不可控，按"不可控上游"处理，对齐 callback 的 `connectTimeout(10)`；10 < 50 不破坏 1205 防护（总 timeout 45s 封顶不变，connect 不叠加），黑洞上游失败慢一点换多级链路的连接宽容，是有意取舍。
 
-- 锁内：`new` / `renew` / `reissue` / `cancel` → **45s**。commit 锁内**只有一个**上游调用（下单或 cancel），`45 < 50`（留 5s 裕度 + 锁内 `save()` 开销）。**default 源只对接同构 V2 的上游，上游对已存在 refer_id 一律幂等返回 order_id（code=1），绝不返回含 "Refer id" 的 code=0，故本地不做 refer_id 反查、锁内不会串第二个调用**（对接其它 CA 走独立 source 另行处理，不共用本预算约定）
+- 锁内：普通订单经 `submitByReferId` 先用原 `refer_id` 调 `get-order-id-by-refer-id`（5s）；明确 `Refer id not found` 或 Gateway 约定的 `订单处理中，请稍后重试` 才调用原 new/renew/reissue 入口（40s），由上游复用占位并执行提交或结果核查。其他错误直接保留 pending。反查命中则读取 get（40s），只认领 processing/approving/active；空订单号、缺状态及终态拒绝认领；有 CSR 的请求必须与上游返回 CSR 一致（归一化换行和首尾空白），保留原幂等入口的一致性约束。两次调用预算合计 ≤45s，低于 session 锁等待 50s。单独 SDK new/renew/reissue/cancel 仍为 45s。
 - 锁外也设超时上限**防 FPM worker 被上游挂死永久占用**（`max_execution_time` 不计 socket 阻塞、只有 FPM `request_terminate_timeout` 能兜且部署默认未设，不可靠）：
   - `uploadDocument`（唯一调用方 `SubmitDocumentJob`(queue)，被 worker `--timeout 60` 的 SIGALRM 硬杀；单文件 ≤5MB，base64 ~6.7MB 正常网络 <10s）→ **55s**（< worker 60，让 Guzzle 自己先干净断，交给 Job 的 backoff 重试，而非被 SIGALRM 硬杀进程）
   - 其他 `sync` 的 `get`（默认 30s）/`getProducts`/`getOrders`/`revalidate`/`updateDCV` → **30s**（非耗时，仅防 hang）

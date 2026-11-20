@@ -98,10 +98,7 @@ window.API = (function () {
       domain: validation.domain,
       method: validation.method.toLowerCase()
     };
-    if (["txt", "cname"].includes(requestData.method)) {
-      requestData.host = validation.host || "@";
-      requestData.value = validation.value;
-    } else if (["file", "http", "https"].includes(requestData.method)) {
+    if (["file", "http", "https"].includes(requestData.method)) {
       const protocol =
         requestData.method === "file" ? "" : requestData.method + ":";
       const name = validation.file_name || validation.name || "";
@@ -133,89 +130,136 @@ window.API = (function () {
     };
   }
 
-  // 委托验证 CNAME 检测
-  async function verifyCname(domain, host, expectedTarget) {
+  function dnsName(name) {
+    const normalized = (name || "").trim().toLowerCase().replace(/\.$/, "");
+    if (!normalized || /[/\\?#:@]/.test(normalized)) return normalized;
     try {
-      const data = await requestDetection(Config.getDCVEndpoints(), [
-        { domain, method: "cname", host, value: expectedTarget }
-      ]);
-      const result = readDcvResult(data, domain);
-      return {
-        detected_value: result?.value || "",
-        checked: result?.matched === "true",
-        error:
-          result?.error ||
-          (result?.matched === "true"
-            ? ""
-            : result?.matched === "false"
-              ? "验证未通过"
-              : data?.msg || "验证结果无法判定")
-      };
-    } catch (error) {
-      return { checked: false, detected_value: "", error: error.message };
-    }
-  }
-
-  // 委托验证 TXT 检测
-  async function verifyDelegationTxt(targetFqdn, expectedValue) {
-    try {
-      const data = await requestDetection(
-        Config.getDnsToolsHosts().map(host => `${host}/api/dns/query`),
-        { domain: targetFqdn, type: "TXT" }
-      );
-      if (data?.code !== 1 || !Array.isArray(data.data?.records)) {
-        return {
-          checked: false,
-          detected_value: "",
-          error: data?.msg || "未获取到 DNS 查询结果"
-        };
-      }
-      const txtValues = data.data.records
-        .filter(r => r?.type === "TXT" && typeof r.value === "string")
-        .map(r => r.value.replace(/^"|"$/g, "").trim());
-      if (!txtValues.length) {
-        return {
-          checked: false,
-          detected_value: "",
-          error: "未检测到 TXT 记录"
-        };
-      }
-      const expectedLower = expectedValue.toLowerCase().trim();
-      const matched = txtValues.some(
-        value => value.toLowerCase() === expectedLower
-      );
-      return {
-        checked: matched,
-        detected_value: txtValues.join(", "),
-        error: matched ? "" : "TXT 记录不匹配"
-      };
-    } catch (error) {
-      return { checked: false, detected_value: "", error: error.message };
-    }
-  }
-
-  // 保留指定主机的直接 TXT 记录，排除 CNAME 链目标。
-  async function queryTxtRecords(host) {
-    try {
-      const data = await requestDetection(
-        Config.getDnsToolsHosts().map(baseUrl => `${baseUrl}/api/dns/query`),
-        { domain: host, type: "TXT" }
-      );
-      if (data?.code !== 1 || !Array.isArray(data.data?.records)) return [];
-      const normalizedHost = host.toLowerCase().replace(/\.$/, "");
-      return data.data.records
-        .filter(
-          r =>
-            r?.type === "TXT" &&
-            typeof r.value === "string" &&
-            (!r.name ||
-              (typeof r.name === "string" &&
-                r.name.toLowerCase().replace(/\.$/, "") === normalizedHost))
-        )
-        .map(r => r.value.replace(/^"|"$/g, "").trim());
+      return new URL("http://" + normalized).hostname;
     } catch {
-      return [];
+      return normalized;
     }
+  }
+
+  async function dnsValues(owner, type, direct) {
+    const data = await requestDetection(
+      Config.getDnsToolsHosts().map(baseUrl => `${baseUrl}/api/dns/query`),
+      { domain: owner, type }
+    );
+    if (data?.code !== 1 || !Array.isArray(data.data?.records)) {
+      throw new Error(data?.msg || "未获取到 DNS 查询结果");
+    }
+    return data.data.records
+      .filter(record => record?.type === type && typeof record.value === "string" &&
+        (!direct || dnsName(record.name) === dnsName(owner)))
+      .map(record => type === "TXT"
+        ? record.value.replace(/^"(.*)"$/, "$1")
+        : record.value);
+  }
+
+  async function verifyDnsRecord(owner, type, expected, direct) {
+    if (!owner || !expected) {
+      return { checked: false, detected_value: "", error: "验证记录尚未就绪" };
+    }
+    try {
+      const values = await dnsValues(owner, type, direct);
+      const checked = type === "CNAME"
+        ? values.some(value => dnsName(value) === dnsName(expected))
+        : values.includes(expected);
+      return { checked, detected_value: values.join(", "), error: checked ? "" : `${type} 记录不匹配` };
+    } catch (error) {
+      return { checked: false, detected_value: "", error: error.message };
+    }
+  }
+
+  async function verifyDnsRow(record) {
+    if (!record.is_delegate) {
+      const type = record.method.toUpperCase();
+      return verifyDnsRecord(record.owner, type, record.value, type === "CNAME" || record.direct_txt);
+    }
+    const [cname, txt, conflicts] = await Promise.all([
+      verifyDnsRecord(record.owner, "CNAME", record.delegation_target, true),
+      verifyDnsRecord(record.delegation_target, "TXT", record.value, true),
+      record.owner ? dnsValues(record.owner, "TXT", true).catch(() => []) : []
+    ]);
+    return {
+      checked: cname.checked && txt.checked && !conflicts.length,
+      delegation_cname_checked: cname.checked,
+      delegation_cname_detected: cname.detected_value,
+      delegation_cname_error: cname.error,
+      delegation_txt_checked: txt.checked,
+      delegation_txt_detected: txt.detected_value,
+      delegation_txt_error: txt.error,
+      delegation_txt_conflict: conflicts.length
+        ? `检测到 ${record.owner} 存在同名 TXT 记录，请删除后再配置 CNAME` : "",
+      error: ""
+    };
+  }
+
+  // 签发诊断独立于 DCV；仅外部 DNS Tools 提供此接口。
+  async function verifyIssuance(domain, brand) {
+    const warnings = { caa: "", dnssec: null };
+    if (domain.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(domain)) {
+      return warnings;
+    }
+    warnings.dnssec = {
+      state: "indeterminate",
+      message: "DNSSEC 暂无法判定：检测服务不可用，请重新检测"
+    };
+    if (!brand) {
+      warnings.dnssec.message = "DNSSEC 暂无法判定：缺少证书 CA 信息";
+      return warnings;
+    }
+    for (const host of Config.getDnsToolsHosts().filter(Boolean)) {
+      try {
+        const data = await requestDetection(
+          [`${host}/api/domain/issue-verify`],
+          { brand, domains: domain }
+        );
+        const results = data?.code === 1 ? data.data?.results : data?.errors;
+        const normalize = value => String(value || "").toLowerCase().replace(/\.$/, "");
+        const result = Array.isArray(results)
+          ? results.find(item =>
+              normalize(item?.domain) === normalize(domain) ||
+              normalize(item?.display_domain) === normalize(domain)
+            )
+          : null;
+        if (!result || typeof result.valid !== "boolean") continue;
+
+        const caaConflict = result.valid === false &&
+          Array.isArray(result.caa_records) && result.caa_records.length > 0;
+        warnings.caa = caaConflict
+          ? `检测到 ${domain} 的 CAA 记录不允许当前 CA（${brand}）签发，请删除已有 CAA 记录，或添加允许该 CA 签发的 CAA 记录`
+          : "";
+
+        const info = result.dnssec;
+        if (!info || !["insecure", "secure", "bogus", "indeterminate"].includes(info.state)) {
+          continue;
+        }
+        if (info.state === "insecure") {
+          warnings.dnssec = null;
+        } else if (info.state === "secure") {
+          warnings.dnssec = { state: "secure", message: "有效 DNSSEC" };
+        } else if (info.state === "bogus") {
+          const detail = typeof info.message === "string" ? info.message : "";
+          const action = typeof info.action === "string" ? info.action : "";
+          warnings.dnssec = {
+            state: "bogus",
+            message: [detail.startsWith("DNSSEC 配置错误")
+              ? detail : `DNSSEC 配置错误${detail ? `：${detail}` : ""}`, action]
+              .filter(Boolean).join("；")
+          };
+        } else {
+          warnings.dnssec = {
+            state: "indeterminate",
+            message: `DNSSEC 暂无法判定${typeof info.message === "string" && info.message ? `：${info.message}` : ""}，请重新检测`
+          };
+        }
+        return warnings;
+      } catch {
+        // 节点不可用时继续尝试下一节点。
+      }
+    }
+    return warnings;
   }
 
   return {
@@ -223,8 +267,7 @@ window.API = (function () {
     apply,
     check,
     verifyDCV,
-    verifyCname,
-    verifyDelegationTxt,
-    queryTxtRecords
+    verifyDnsRow,
+    verifyIssuance
   };
 })();
