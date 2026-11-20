@@ -658,12 +658,13 @@ jobs:
           node --input-type=module -e 'import fs from "node:fs"; const sha = JSON.parse(fs.readFileSync("plugins/cloud-deploy/backend/tests/Fixtures/certimate-form-contracts.json")).source.sha; if (!/^[a-f0-9]{40}$/.test(sha)) process.exit(1); fs.appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);'
 
       - name: Checkout pinned Certimate source
-        uses: actions/checkout@v5
-        with:
-          repository: certimate-go/certimate
-          ref: ${{ steps.certimate-forms.outputs.sha }}
-          path: .superpowers/certimate-form-source
-          persist-credentials: false
+        env:
+          CERTIMATE_SHA: ${{ steps.certimate-forms.outputs.sha }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          git init --quiet .superpowers/certimate-form-source
+          git -C .superpowers/certimate-form-source -c credential.helper= fetch --no-tags --depth=1 https://github.com/certimate-go/certimate.git "$CERTIMATE_SHA"
+          git -C .superpowers/certimate-form-source checkout --quiet --detach FETCH_HEAD
 
       - name: Verify generated Certimate form baseline
         run: node plugins/cloud-deploy/tools/sync-certimate-forms.mjs .superpowers/certimate-form-source plugins/cloud-deploy/backend/tests/Fixtures/certimate-form-contracts.json --check
