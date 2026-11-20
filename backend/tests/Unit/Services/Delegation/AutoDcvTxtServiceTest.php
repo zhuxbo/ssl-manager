@@ -78,12 +78,13 @@ test('handle order returns false when validation empty', function () {
     expect($result)->toBeFalse();
 });
 
-test('handle order returns true when all processed', function () {
+test('handle order returns true when all required records are processed', function (array $extra) {
     $user = $this->createTestUser();
     $delegation = $this->createTestDelegation($user);
     $product = $this->createTestProduct();
     $order = $this->createTestOrder($user, $product);
     $this->createTestCert($order, [
+        'alternative_names' => 'example.com',
         'dcv' => ['method' => 'txt', 'is_delegate' => true, 'dns' => ['host' => '_dnsauth']],
         'validation' => [
             [
@@ -93,6 +94,7 @@ test('handle order returns true when all processed', function () {
                 'auto_txt_written' => true,
                 'delegation_id' => $delegation->id,
             ],
+            ...$extra,
         ],
     ]);
 
@@ -100,7 +102,10 @@ test('handle order returns true when all processed', function () {
     $result = $this->service->handleOrder($order);
 
     expect($result)->toBeTrue();
-});
+})->with([
+    '仅必需记录' => [[]],
+    '保留无关记录' => [[['domain' => 'outside.example.com', 'method' => 'txt', 'is_delegate' => false]]],
+]);
 
 test('handle order routes each delegation write through its bound proxy domain', function () {
     $user = $this->createTestUser();

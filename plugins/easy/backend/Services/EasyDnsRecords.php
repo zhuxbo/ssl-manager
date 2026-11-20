@@ -85,7 +85,7 @@ class EasyDnsRecords
                 'value' => $currentMethod ? ($item['value'] ?? $dns['value'] ?? '') : '',
                 'is_delegate' => $delegate,
                 'delegation_target' => $target,
-                'direct_txt' => $ca === 'certum' && $single && $method === 'txt',
+                'direct_txt' => false,
             ];
         }
 

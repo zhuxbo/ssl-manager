@@ -27,7 +27,7 @@ plugins/
 
 开发规范按主题拆分，索引见 [`skills/SKILL.md`](../skills/SKILL.md)。
 
-Easy 验证页按订单产品和每条 SAN 展示 DNS 主机与记录值，“复制全部”和检测使用同一份记录。单域产品的非 Certum 记录使用根域。Certum 单域直接 TXT 只接受根域验证主机自己的 TXT；根域与 www 的委托分别核对 CNAME 和各自冻结目标上的 TXT。多域产品按 SAN 精确检测，任一必需记录缺失或不匹配时，整单检测无法通过。
+Easy 验证页按订单产品和每条 SAN 展示 DNS 主机与记录值，“复制全部”和检测使用同一份记录。单域产品的非 Certum 记录使用根域。Certum 单域的根域与直属 www 普通 TXT 使用根域验证主机，允许解析器返回的 CNAME 链目标 TXT；根域与 www 的委托分别核对 CNAME 和各自冻结目标上的 TXT。多域产品按 SAN 精确检测，任一必需记录缺失或不匹配时，整单检测无法通过。
 
 Easy 的解析检测弹窗提示 TXT 委托冲突；CAA 记录存在且不允许当前证书 CA 签发时提示删除已有记录或添加允许该 CA 的记录。DNSSEC / CAA 复用静态页 `config.json` 中 `dnsTools` 节点的 `/api/domain/issue-verify` 接口，保留通配符域名进行检查，IP 地址跳过检查。这些提示不改变 DCV 检测状态。
 

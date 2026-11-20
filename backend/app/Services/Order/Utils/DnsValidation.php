@@ -17,6 +17,9 @@ final class DnsValidation
         $delegated = ! empty($dcv['is_delegate']);
         $orderMethod = strtolower($dcv['method'] ?? $validation[0]['method'] ?? '');
         $domains = $domains ?: implode(',', array_column($validation, 'domain'));
+        if ($delegated) {
+            $validation = CnameDelegationService::filterValidationForOrder($validation, $domains, $ca, $single);
+        }
         $names = array_filter(explode(',', $domains));
         if ($single && $delegated) {
             $names = CnameDelegationService::requiredZones($domains, $ca, true);
@@ -25,19 +28,11 @@ final class DnsValidation
         }
         // 多域产品保留 SAN 原名。通配符和根域能查同一主机，但可有两条独立挑战。
         $missing = array_fill_keys(array_map(DnsHost::normalize(...), $names), true);
-        $required = $missing;
         $templateValue = count($missing) === 1 ? ($dcv['dns']['value'] ?? '') : '';
         $records = [];
         foreach ($validation as $item) {
             $method = strtolower($item['method'] ?? $orderMethod);
             $domain = $item['domain'] ?? '';
-            if ($delegated && $single && strtolower($ca) === 'certum') {
-                $name = DnsHost::normalize($domain);
-                $root = DnsHost::validationZone($domain, $ca, true, 'txt');
-                if ($name === 'www.'.$root && isset($required[$root]) && ! isset($required[$name])) {
-                    continue;
-                }
-            }
             $token = $item['value'] ?? $templateValue;
             if ($method !== $orderMethod || ! in_array($method, ['txt', 'cname'], true) || $token === '' || $domain === '') {
                 return self::incomplete();

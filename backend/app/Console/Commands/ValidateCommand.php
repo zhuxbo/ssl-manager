@@ -120,8 +120,9 @@ class ValidateCommand extends Command
 
                     // 对于需要验证内容的方法，优先检查 validation 是否就绪
                     $method = $cert->dcv['method'] ?? '';
+                    $validation = CnameDelegationService::validationForCheck($order);
                     if (in_array($method, ['txt', 'cname', 'file', 'http', 'https'], true)) {
-                        if (! $action->isValidationReady($cert->validation ?? null, $method)) {
+                        if (! $action->isValidationReady($validation, $method)) {
                             $this->info("订单 #$order->id: validation 未就绪，先执行同步");
                             try {
                                 $action->sync($order->id, true);
@@ -131,7 +132,8 @@ class ValidateCommand extends Command
                             }
 
                             // 同步后再次检查
-                            if (! $action->isValidationReady($cert->validation ?? null, $method)) {
+                            $validation = CnameDelegationService::validationForCheck($order);
+                            if (! $action->isValidationReady($validation, $method)) {
                                 $this->warn("订单 #$order->id: 同步后 validation 仍未就绪，跳过本次验证");
                                 $this->setNextCheckAt($record);
 
@@ -160,9 +162,9 @@ class ValidateCommand extends Command
 
                         $ca = $cert->dcv['ca'] ?? $order->product->ca ?? '';
                         $single = (int) $order->product->total_max === 1;
-                        $bound = empty($cert->dcv['is_delegate']) || $this->checkDelegationBindings($order->user_id, $cert->validation, $ca, $single);
+                        $bound = empty($cert->dcv['is_delegate']) || $this->checkDelegationBindings($order->user_id, $validation, $ca, $single);
                         $verified = $bound
-                            ? VerifyUtil::verifyValidation($cert->validation, $ca, $single, $cert->dcv, $cert->alternative_names ?? '')
+                            ? VerifyUtil::verifyValidation($validation, $ca, $single, $cert->dcv, $cert->alternative_names ?? '')
                             : ['code' => 0, 'msg' => '委托绑定与验证域名不一致', 'sync_required' => true];
 
                         $infraDown = ($verified['dns_tools_down'] ?? false) === true;

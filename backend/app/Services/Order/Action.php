@@ -1009,12 +1009,12 @@ class Action
         // 对于需要验证内容的方法，优先检查 validation 是否就绪
         $method = $cert->dcv['method'] ?? '';
         if (in_array($method, ['txt', 'cname', 'file', 'http', 'https'], true)) {
-            if (! $this->isValidationReady($cert->validation ?? null, $method)) {
+            if (! $this->isValidationReady(CnameDelegationService::validationForCheck($order), $method)) {
                 $this->sync($orderId, true);
                 $cert->refresh();
 
                 // 同步后仍未就绪则报错
-                if (! $this->isValidationReady($cert->validation ?? null, $method)) {
+                if (! $this->isValidationReady(CnameDelegationService::validationForCheck($order), $method)) {
                     $this->error('验证记录同步中，请稍后再试');
                 }
             }

@@ -139,7 +139,12 @@ class AutoDcvTxtService
 
         // 即使旧订单已标记写入，也要核实其 ID 对应当条独立委托。
         [$txtRecordsByDelegation, $updatedValidation, $hasChanges, $this->lastError] = $this->collectTxtRecords($order);
-        if (! $hasChanges && $this->lastError === null && $this->allTxtRecordsProcessed($updatedValidation)) {
+        $checked = CnameDelegationService::filterValidationForOrder(
+            $updatedValidation, $cert->alternative_names ?? '', $cert->dcv['ca'] ?? $order->product->ca ?? '',
+            (int) $order->product->total_max === 1,
+        );
+        $complete = $checked !== [] && $this->allTxtRecordsProcessed($checked);
+        if (! $hasChanges && $this->lastError === null && $complete) {
             return true;
         }
 
@@ -178,7 +183,7 @@ class AutoDcvTxtService
                 $this->lastError = '验证记录已变更，请重新检测';
             }
 
-            return $affected === 1 && $this->lastError === null && $this->allTxtRecordsProcessed($updatedValidation);
+            return $affected === 1 && $this->lastError === null && $complete;
         }
 
         $this->lastError ??= '未找到可写入的委托 TXT 记录';
@@ -210,20 +215,22 @@ class AutoDcvTxtService
     {
         $cert = $order->latestCert;
         $validation = $cert->validation;
+        $ca = strtolower($cert->dcv['ca'] ?? $order->product->ca ?? '');
+        $singleDomain = (int) $order->product->total_max === 1;
 
         // 同一逻辑委托可能存在历史目标快照，必须按委托与目标域共同分组。
         $txtRecordsByDelegation = [];
         // 更新后的validation数组，包含已标记auto_txt_written的记录
-        $updatedValidation = [];
+        $updatedValidation = $validation;
         // 是否有记录被处理的标记，用于判断是否需要保存cert
         $hasChanges = false;
         $error = null;
 
-        foreach ($validation as $index => $item) {
+        foreach (CnameDelegationService::filterValidationForOrder(
+            $validation, $cert->alternative_names ?? '', $ca, $singleDomain,
+        ) as $index => $item) {
             if (($item['is_delegate'] ?? null) === false
                 || strtolower($item['method'] ?? 'txt') !== 'txt') {
-                $updatedValidation[$index] = $item;
-
                 continue;
             }
 
@@ -241,12 +248,9 @@ class AutoDcvTxtService
                     'value' => $value,
                 ]);
 
-                $updatedValidation[$index] = $item;
-
                 continue;
             }
 
-            $ca = strtolower($cert->dcv['ca'] ?? $order->product->ca ?? '');
             $host = $host === ''
                 ? DnsHost::fromTemplate($cert->dcv['dns']['host'] ?? '', $domain)
                 : DnsHost::owner($host, $domain, legacyCertum: $ca === 'certum', legacyBare: $ca !== 'certum');
@@ -265,19 +269,15 @@ class AutoDcvTxtService
                     'host' => $host,
                 ]);
 
-                $updatedValidation[$index] = $item;
-
                 continue;
             }
 
-            $singleDomain = (int) $order->product->total_max === 1;
             $requiredZone = CnameDelegationService::resolveZone($domain, $ca, $singleDomain);
             $requiredPrefix = CnameDelegationService::getDelegationPrefixForCa($ca);
             $exactSan = CnameDelegationService::resolveZone($domain, $ca);
             // 历史非 Certum 单域记录可能仍使用 SAN 展开前缀。
             if ($prefix !== $requiredPrefix || ($zone !== $requiredZone && ! ($singleDomain && $ca !== 'certum' && $zone === $exactSan))) {
                 $error = '验证主机与委托域不匹配';
-                $updatedValidation[$index] = $item;
 
                 continue;
             }
@@ -297,15 +297,11 @@ class AutoDcvTxtService
                     'ca' => $ca,
                 ]);
 
-                $updatedValidation[$index] = $item;
-
                 continue;
             }
 
             $sameBinding = (int) $previousId === $delegation->id;
             if ($sameBinding && ($item['auto_txt_written'] ?? false) === true) {
-                $updatedValidation[$index] = $item;
-
                 continue;
             }
             $target = $item['delegation_target'] ?? null;
@@ -321,7 +317,6 @@ class AutoDcvTxtService
                     'order_id' => $order->id,
                     'delegation_id' => $delegation->id,
                 ]);
-                $updatedValidation[$index] = $item;
 
                 continue;
             }

@@ -98,6 +98,49 @@ test('多域订单的子域快照引用根域委托 ID 时先同步', function (
     Http::assertNothingSent();
 });
 
+test('保留的非 SAN 记录不影响委托验证，缺少必需 SAN 时仍先同步', function (string $domains, bool $verified) {
+    $order = makeProcessingTxtOrder();
+    $order->product->update(['ca' => 'certum', 'total_max' => 5]);
+    $delegation = CnameDelegation::factory()->create([
+        'user_id' => $order->user_id, 'zone' => 'example.com', 'prefix' => '_certum',
+    ]);
+    $target = $delegation->target_fqdn;
+    $order->latestCert->update([
+        'alternative_names' => $domains,
+        'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true],
+        'validation' => [
+            [
+                'domain' => 'outside.example.com', 'method' => 'txt', 'is_delegate' => false,
+                'value' => str_contains($domains, 'outside.example.com') ? 'STALE' : null,
+            ],
+            [
+                'domain' => 'example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'TOKEN',
+                'delegation_zone' => 'example.com', 'delegation_id' => $delegation->id,
+                'delegation_target' => $target, 'auto_txt_written' => true,
+            ],
+        ],
+    ]);
+    Http::preventStrayRequests();
+    Http::fake(['dnstool1.test/*' => function ($request) use ($target) {
+        $records = match ([$request['domain'], $request['type']]) {
+            ['_certum.example.com', 'CNAME'] => [['name' => '_certum.example.com', 'type' => 'CNAME', 'value' => $target]],
+            [$target, 'TXT'] => [['name' => $target, 'type' => 'TXT', 'value' => 'TOKEN']],
+            default => throw new LogicException('不应查询此 DNS 记录'),
+        };
+
+        return Http::response(['code' => 1, 'data' => ['records' => $records]]);
+    }]);
+
+    $this->artisan('schedule:validate')->assertSuccessful();
+
+    expect(Task::where('order_id', $order->id)->where('action', 'revalidate')->exists())->toBe($verified)
+        ->and(Task::where('order_id', $order->id)->where('action', 'sync')->exists())->toBe(! $verified);
+})->with([
+    '必需记录齐全' => ['example.com', true],
+    '必需记录缺失' => ['example.com,missing.example.com', false],
+    '必需记录已解绑' => ['example.com,outside.example.com', false],
+]);
+
 // N 安全网：连续 3 轮 infra-down 后建 sync；未达 3 不建
 test('dnsTools 全挂 + 本地不可判定 → 连续 3 轮后建 sync 任务，未达不建', function () {
     fakeDnsToolsDown();

@@ -42,7 +42,7 @@ test('简易申请返回绑定到订单产品和冻结目标的全部 DNS 记录
         ];
     }
     $cert->update([
-        'status' => 'processing', 'alternative_names' => 'example.com',
+        'status' => 'processing', 'alternative_names' => 'example.com,www.example.com',
         'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true],
         'validation' => $items,
     ]);
@@ -62,9 +62,12 @@ test('简易申请返回绑定到订单产品和冻结目标的全部 DNS 记录
     expect($missing['owner'])->toBe('_certum.www.example.com')
         ->and($missing['delegation_target'])->toBe('')
         ->and($missing['value'])->toBe('');
+
+    $cert->update(['alternative_names' => 'example.com', 'validation' => $items]);
+    expect(array_column($check(), 'owner'))->toBe(['_certum.example.com']);
 });
 
-test('简易申请按产品容量计算普通 DNS 主机并保留逐域验证值', function (string $ca, int $max, string $method, array $expected, bool $direct) {
+test('简易申请按产品容量计算普通 DNS 主机并保留逐域验证值', function (string $ca, int $max, string $method, array $expected) {
     [$cert, $params] = easyDnsOrder($ca, $max);
     $prefix = $ca === 'certum' ? '_certum' : '_token';
     $cert->update([
@@ -79,13 +82,13 @@ test('简易申请按产品容量计算普通 DNS 主机并保留逐域验证值
         ->assertOk()->assertJsonPath('code', 1)->json('data.dns_records');
     expect(array_column($records, 'owner'))->toBe($expected)
         ->and(array_column($records, 'value'))->toBe(['a', 'b'])
-        ->and(array_column($records, 'direct_txt'))->toBe([$direct, $direct]);
+        ->and(array_column($records, 'direct_txt'))->toBe([false, false]);
 })->with([
-    ['sectigo', 1, 'cname', ['_token.example.com', '_token.example.com'], false],
-    ['sectigo', 5, 'cname', ['_token.example.com', '_token.www.example.com'], false],
-    ['certum', 1, 'txt', ['_certum.example.com', '_certum.example.com'], true],
-    ['certum', 1, 'cname', ['_certum.example.com', '_certum.www.example.com'], false],
-    ['certum', 5, 'txt', ['_certum.example.com', '_certum.www.example.com'], false],
+    ['sectigo', 1, 'cname', ['_token.example.com', '_token.example.com']],
+    ['sectigo', 5, 'cname', ['_token.example.com', '_token.www.example.com']],
+    ['certum', 1, 'txt', ['_certum.example.com', '_certum.example.com']],
+    ['certum', 1, 'cname', ['_certum.example.com', '_certum.www.example.com']],
+    ['certum', 5, 'txt', ['_certum.example.com', '_certum.www.example.com']],
 ]);
 
 test('多域根和通配符虽然主机相同，缺少其中一个 SAN 不能借用另一条挑战', function (bool $delegate) {

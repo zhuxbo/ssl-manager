@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Delegation;
 
 use App\Models\CnameDelegation;
+use App\Models\Order;
 use App\Services\Order\Utils\DnsHost;
 use App\Services\Order\Utils\DomainUtil;
 use App\Services\Order\Utils\VerifyUtil;
@@ -148,6 +149,55 @@ class CnameDelegationService
             ->find($item['delegation_id']);
     }
 
+    public static function validationForCheck(Order $order): array
+    {
+        $cert = $order->latestCert;
+        $validation = $cert->validation ?? [];
+        if (empty($cert->dcv['is_delegate'])) {
+            return $validation;
+        }
+
+        return self::filterValidationForOrder(
+            $validation, $cert->alternative_names ?? '', $cert->dcv['ca'] ?? $order->product->ca ?? '',
+            (int) $order->product->total_max === 1,
+        );
+    }
+
+    public static function filterValidationForOrder(array $validation, string $domains, string $ca, bool $singleDomain): array
+    {
+        $allowed = self::allowedValidationDomains($domains, $ca, $singleDomain);
+        if ($allowed === []) {
+            return $validation;
+        }
+
+        return array_filter($validation, function (array $item) use ($allowed, $ca, $singleDomain): bool {
+            $domain = DnsHost::normalize($item['domain'] ?? '');
+            if (in_array($domain, $allowed, true)) {
+                return true;
+            }
+
+            // 保留上游的额外记录以供查询，校验只处理当前订单的绑定。
+            if (($item['is_delegate'] ?? null) === false) {
+                return false;
+            }
+
+            // 旧版可能为只含根域的 Certum 单域订单补出一条 www 委托。
+            $root = DnsHost::validationZone($domain, $ca, $singleDomain, 'txt');
+
+            return ! ($singleDomain && strtolower($ca) === 'certum'
+                && $domain === 'www.'.$root && in_array($root, $allowed, true));
+        });
+    }
+
+    private static function allowedValidationDomains(string $domains, string $ca, bool $singleDomain): array
+    {
+        $sans = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
+
+        return array_map([DnsHost::class, 'normalize'], $singleDomain
+            ? [...$sans, ...self::requiredZones($domains, $ca, true)]
+            : $sans);
+    }
+
     /**
      * 绑定当前订单要求的每个 CNAME；上游可能只返回赠送域对中的一条。
      * 缺失条目使用自己的冻结目标。Certum 单域名根域和 www 可共用上游根域挑战。
@@ -170,7 +220,7 @@ class CnameDelegationService
             : DnsHost::normalize($domain);
         $sans = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
         $required = $singleDomain ? $zones : $sans;
-        $allowed = array_map([DnsHost::class, 'normalize'], $singleDomain ? [...$sans, ...$zones] : $sans);
+        $allowed = self::allowedValidationDomains($domains, $ca, $singleDomain);
         $present = [];
         $rootTokens = [];
         foreach ($validation as $row) {
