@@ -265,6 +265,46 @@ const root = () => "example.com";
 const apex = "example.com";
 const www = "www.example.com";
 const product = (ca: string, total_max: number) => ({ ca, total_max });
+
+test("浏览器编码星号时，通配域名仍能生成 TXT 记录", t => {
+  const getHostname = Object.getOwnPropertyDescriptor(
+    URL.prototype,
+    "hostname"
+  )!.get!;
+  t.mock.method(
+    URL.prototype,
+    "hostname",
+    function (this: URL) {
+      return getHostname.call(this).replace(/^\*\./, "%2A.");
+    },
+    { getter: true }
+  );
+
+  for (const [domain, base] of [
+    ["*.example.com", "example.com"],
+    ["*.证书.example.com", "xn--1jqs90m.example.com"]
+  ]) {
+    const dns = { host: "_certum", value: "MiXeD" };
+    const cert = {
+      alternative_names: domain,
+      dcv: { method: "txt", dns },
+      validation: [{ domain, method: "txt", ...dns }]
+    };
+    const rows = orderDcvRows(cert, product("certum", 1), name =>
+      name === base ? apex : null
+    );
+    assert.equal(rows[0].domain, domain);
+    assert.deepEqual(
+      orderDnsRecords(rows).map(record => [
+        record.owner,
+        record.type,
+        record.value
+      ]),
+      [[`_certum.${base}`, "TXT", "MiXeD"]]
+    );
+  }
+});
+
 const binding = (domain: string, id: number) => ({
   domain,
   method: "txt",

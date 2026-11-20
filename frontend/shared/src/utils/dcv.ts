@@ -105,8 +105,12 @@ export async function queryDnsWithFallback(
 export function normalizeDnsName(name: string): string {
   const normalized = name.trim().toLowerCase().replace(/\.$/, "");
   if (!normalized || /[/\\?#:@]/.test(normalized)) return normalized;
+  // Chromium 会把 URL 主机名中的 * 编码成 %2A。
+  const wildcard = normalized.startsWith("*.") ? "*." : "";
   try {
-    return new URL(`http://${normalized}`).hostname;
+    return (
+      wildcard + new URL(`http://${normalized.slice(wildcard.length)}`).hostname
+    );
   } catch {
     return normalized;
   }
