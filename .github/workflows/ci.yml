@@ -32,13 +32,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -71,16 +71,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -115,13 +110,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -154,16 +149,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -198,13 +188,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -237,16 +227,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -281,13 +266,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -320,16 +305,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -369,13 +349,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -409,16 +389,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
@@ -482,13 +457,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: ssl_manager_test
         ports:
-          - 3306:3306
+          - 3306/tcp
         options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
 
     steps:
@@ -521,16 +496,11 @@ jobs:
 
       - name: Copy .env (mysql)
         working-directory: backend
-        run: |
-          cp .env.example .env
-          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=mysql/' .env
-          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env
-          sed -i 's/DB_PORT=.*/DB_PORT=3306/' .env
-          sed -i 's/DB_DATABASE=.*/DB_DATABASE=ssl_manager_test/' .env
-          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env
-          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=password/' .env
-          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env
-          sed -i 's/DB_COLLATION=.*/DB_COLLATION=${{ matrix.collation }}/' .env
+        env:
+          MYSQL_COLLATION: ${{ matrix.collation }}
+          MYSQL_HOST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          REDIS_HOST_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: bash ../.github/scripts/setup-mysql-test-env.sh
 
       - name: Generate keys
         working-directory: backend
