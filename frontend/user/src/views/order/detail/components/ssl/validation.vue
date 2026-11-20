@@ -1,33 +1,7 @@
 <template>
-  <div v-if="dnsRecords.length" class="descriptions">
-    <table>
-      <thead>
-        <tr>
-          <th>主机记录</th>
-          <th>解析类型</th>
-          <th>记录值</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="(record, index) in dnsRecords" :key="index">
-          <td>
-            <el-input :model-value="record.host" spellcheck="false">
-              <template #suffix><Copy :copied="record.host" /></template>
-              <template v-if="record.host !== record.owner" #append
-                >.{{ record.zone }}</template
-              >
-            </el-input>
-          </td>
-          <td>{{ record.type }}</td>
-          <td>
-            <el-input :model-value="record.value" spellcheck="false">
-              <template #suffix><Copy :copied="record.value" /></template>
-            </el-input>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
+  <OrderDnsRecords :records="dnsRecords" class="descriptions">
+    <template #copy="{ value }"><Copy :copied="value" /></template>
+  </OrderDnsRecords>
   <div
     v-if="
       ['file', 'http', 'https'].includes(cert.dcv?.method) &&
@@ -488,6 +462,7 @@
 <script setup lang="ts">
 import { ref, inject, computed, onMounted, watch } from "vue";
 import Copy from "./copy.vue";
+import OrderDnsRecords from "@shared/components/OrderDnsRecords.vue";
 import {
   SuccessFilled,
   WarningFilled,

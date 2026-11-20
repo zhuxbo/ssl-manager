@@ -113,7 +113,7 @@ export function normalizeDnsName(name: string): string {
 }
 
 type RootDomain = (domain: string) => string | null;
-type DnsRecord = {
+export type DnsRecord = {
   owner: string;
   zone: string;
   host: string;
