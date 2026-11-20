@@ -1,5 +1,5 @@
 {
-    "test": "P\\Tests\\Feature\\Http\\Controllers\\DcvControllerTest::__pest_evaluable_Certum_单域_TXT_根域直接记录与_CNAME_链目标严格区分@('_certum.example.com', 'true') with data ('_certum.example.com', 'true')",
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\DcvControllerTest::__pest_evaluable_Certum_单域_www_从根域查询_TXT，支持_CNAME_链目标@('label.proxy.test') with data ('label.proxy.test')",
     "version": "1.0.0",
     "calls": [
         {

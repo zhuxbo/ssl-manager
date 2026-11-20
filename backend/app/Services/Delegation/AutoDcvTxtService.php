@@ -118,7 +118,7 @@ class AutoDcvTxtService
         $this->lastError = null;
         $cert = $order->latestCert;
 
-        if ($cert->dcv['method'] !== 'txt' || ! ($cert->dcv['is_delegate'] ?? false)) {
+        if (strtolower($cert->dcv['method'] ?? '') !== 'txt' || ! ($cert->dcv['is_delegate'] ?? false)) {
             $this->lastError = '订单未使用 TXT 委托验证';
 
             return false;

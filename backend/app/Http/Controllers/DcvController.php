@@ -61,7 +61,7 @@ class DcvController extends Controller
                 if ($records !== null) {
                     $values = array_column($records, 'value');
                     $expected = trim($item['value'] ?? '');
-                    $matched = DnsValidation::matches($records, $host, strtoupper($method), $expected, $method === 'cname' || (! empty($item['single_domain']) && $ca === 'certum'));
+                    $matched = DnsValidation::matches($records, $host, strtoupper($method), $expected, $method === 'cname');
                     $result['value'] = implode(', ', $values);
                     $result['matched'] = $matched ? 'true' : 'false';
                     $result['error'] = $matched ? '' : '验证未通过';

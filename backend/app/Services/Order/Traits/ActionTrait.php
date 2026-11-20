@@ -836,6 +836,13 @@ trait ActionTrait
                     if ($singleDomain && strtolower($ca) !== 'certum') {
                         $previousOwner = DnsHost::validationOwner($previousOwner, $domain, $ca, true, $method) ?: $previousOwner;
                         $newOwner = DnsHost::validationOwner($newOwner, $domain, $ca, true, $method) ?: $newOwner;
+                    } elseif ($singleDomain && $method === 'txt' && ! empty($certDcv['is_delegate'])) {
+                        $root = DnsHost::validationZone($domain, $ca, true, 'txt');
+                        // Gateway 返回根域 TXT，Manager 的 www CNAME 仍保留原委托。
+                        if ($zone === 'www.'.$root && DnsHost::owner($item['host'], $domain) === '_certum.'.$root
+                            && $previousOwner === '_certum.'.$zone) {
+                            $newOwner = $previousOwner;
+                        }
                     }
                     $ownerChanged = $previousOwner !== '' && $newOwner !== $previousOwner;
                 }

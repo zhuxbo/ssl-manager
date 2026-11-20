@@ -320,7 +320,7 @@ test("单域产品查询根域，多域产品即使只有一条 SAN 也精确查
   }
 });
 
-test("Certum 单域直接 TXT 强制根域且拒绝链上或缺少所属名称的 TXT；普通 CNAME 保留 www", async () => {
+test("Certum 单域 www 的 TXT 查询根域，普通 CNAME 保留 www", async () => {
   const cert = {
     alternative_names: www,
     dcv: { method: "txt" },
@@ -333,9 +333,17 @@ test("Certum 单域直接 TXT 强制根域且拒绝链上或缺少所属名称�
       assert.equal(domain, row.record?.owner);
       return { code: 1, data: { records: [{ name, type, value: "Token" }] } };
     });
+    assert.equal((await verifyOrderDnsRow(query, row)).checked, true);
+  }
+  for (const domain of ["api.example.com", "*.www.example.com"]) {
+    const rows = orderDcvRows(
+      { ...cert, alternative_names: domain, validation: [] },
+      product("certum", 1),
+      root
+    );
     assert.equal(
-      (await verifyOrderDnsRow(query, row)).checked,
-      name === row.record?.owner
+      rows[0].record?.owner,
+      `_certum.${domain.replace(/^\*\./, "")}`
     );
   }
   for (const total of [1, 5]) {
@@ -403,7 +411,7 @@ test("Certum 缺少 www 独立绑定、token 或历史共用根域时保留未�
     [binding(apex, 1), { ...binding(www, 2), value: "" }]
   ]) {
     const rows = orderDcvRows(
-      delegation(apex, validation),
+      delegation(`${apex},${www}`, validation),
       product("certum", 1),
       root
     );
@@ -422,9 +430,15 @@ test("Certum 缺少 www 独立绑定、token 或历史共用根域时保留未�
   }
 });
 
-test("Certum 单域通配符和普通子域不额外生成 www", () => {
-  for (const name of ["*.example.com", "shop.example.com"]) {
-    const cert = delegation(name, [binding(name, 1)]);
+test("Certum 单域裸域、通配符和普通子域不额外生成 www", () => {
+  for (const name of [
+    apex,
+    "*.example.com",
+    "*.www.example.com",
+    "shop.example.com"
+  ]) {
+    const cert = delegation(name, [binding(name, 1), binding(www, 2)]);
+    if (name === "*.www.example.com") cert.validation.pop();
     assert.deepEqual(
       orderDnsRecords(orderDcvRows(cert, product("certum", 1), root)).map(
         r => r.owner

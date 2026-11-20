@@ -295,14 +295,14 @@ test('www 单域的不同主机写法按必查的根域解释', function (string
     expect($merged[0])->toMatchArray(['delegation_id' => 42, 'delegation_target' => 'label.proxy.test']);
 })->with(['_dnsauth.example.com', '_dnsauth.www', '_dnsauth.www.example.com.']);
 
-test('同步只返回裸域时保留 Certum 单域名的独立 www 委托', function (?string $templateValue) {
+test('同步时按 SAN 补齐 Certum 单域名委托并优先使用逐域 TXT', function (string $names, ?string $templateValue, bool $withWww) {
     $this->configureTestDelegationProxyDomain();
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'certum', 'total_max' => 1, 'gift_root_domain' => 0]));
     $root = $this->createTestDelegation($user, ['zone' => 'example.com', 'prefix' => '_certum']);
     $cert = $this->createTestCert($order, [
         'api_id' => 'certum-one-domain', 'status' => 'processing',
-        'common_name' => 'example.com', 'alternative_names' => 'example.com',
+        'common_name' => 'example.com', 'alternative_names' => $names,
         'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true],
         'validation' => [[
             'domain' => 'example.com', 'method' => 'txt', 'host' => '_certum',
@@ -322,14 +322,19 @@ test('同步只返回裸域时保留 Certum 单域名的独立 www 委托', func
     app(Action::class)->sync($order->id, true);
 
     $rows = collect($cert->fresh()->validation)->keyBy('domain');
-    expect($rows)->toHaveCount(2)
+    expect($rows)->toHaveCount($withWww ? 2 : 1)
         ->and($rows['example.com']['value'])->toBe('RootToken')
-        ->and($rows['example.com']['delegation_id'])->toBe($root->id)
-        ->and($rows['www.example.com']['delegation_id'])->not->toBe($root->id)
-        ->and($rows['www.example.com']['delegation_target'])->toBe($root->target_fqdn)
-        ->and($rows['www.example.com']['delegation_valid'])->toBeFalse()
-        ->and($rows['www.example.com']['value'] ?? null)->toBe($templateValue);
-})->with([null, 'OrderToken']);
+        ->and($rows['example.com']['delegation_id'])->toBe($root->id);
+    if ($withWww) {
+        expect($rows['www.example.com'])->toMatchArray([
+            'delegation_target' => $root->target_fqdn, 'delegation_valid' => false, 'value' => 'RootToken',
+        ])->and($rows['www.example.com']['delegation_id'])->not->toBe($root->id);
+    }
+})->with([
+    ['example.com', null, false],
+    ['example.com,www.example.com', null, true],
+    ['example.com,www.example.com', 'OrderToken', true],
+]);
 
 test('同步按冻结 CA 判断签发证据，单独的签发时间或 PEM 保留原挑战', function (bool $withTime, bool $withPem, bool $clearsChallenge) {
     $user = $this->createTestUser();

@@ -113,6 +113,21 @@ export function normalizeDnsName(name: string): string {
 }
 
 type RootDomain = (domain: string) => string | null;
+
+function validationZone(
+  name: string,
+  root: string,
+  single: boolean,
+  ca: string | undefined,
+  method: string
+) {
+  return single &&
+    (ca?.toLowerCase() !== "certum" ||
+      (method === "txt" && name === `www.${root}`))
+    ? root
+    : name.replace(/^\*\./, "");
+}
+
 export type DnsRecord = {
   owner: string;
   zone: string;
@@ -130,7 +145,8 @@ export function dcvDnsRecord(
 ): DnsRecord | undefined {
   const method = item.method?.toLowerCase();
   if (method !== "txt" && method !== "cname") return;
-  const domain = normalizeDnsName(item.domain.replace(/^\*\./, ""));
+  const name = normalizeDnsName(item.domain);
+  const domain = name.replace(/^\*\./, "");
   const zone = normalizeDnsName(getRootDomain(domain) || "");
   if (
     !zone ||
@@ -141,7 +157,7 @@ export function dcvDnsRecord(
     return;
 
   const certum = ca?.toLowerCase() === "certum";
-  const required = single && (!certum || method === "txt") ? zone : domain;
+  const required = validationZone(name, zone, single, ca, method);
   let owner = required;
   if (certum) {
     owner = `_certum.${required}`;
@@ -188,7 +204,6 @@ type DcvProduct = { ca?: string; total_max?: number | string };
 export type OrderDcvRow = DcvItem & {
   record?: DnsRecord;
   delegated?: boolean;
-  directTxt?: boolean;
 };
 
 /** 展示、复制和检测共用同一组预期记录，缺失的逐域快照保留为待就绪。 */
@@ -204,8 +219,6 @@ export function orderDcvRows(
   const ca = (dcv?.ca || product?.ca || "").toLowerCase();
   const single = Number(product?.total_max) === 1;
   const delegated = !!dcv?.is_delegate;
-  const rootOnly =
-    single && (ca !== "certum" || (!delegated && method === "txt"));
   const names = (cert?.alternative_names || cert?.common_name || "")
     .split(",")
     .map(name => name.trim())
@@ -217,22 +230,22 @@ export function orderDcvRows(
     const domain = normalizeDnsName(name);
     if (!single) return domain;
     const ownerDomain = domain.replace(/^\*\./, "");
-    return rootOnly ? getRootDomain(ownerDomain) || ownerDomain : ownerDomain;
+    const root = normalizeDnsName(getRootDomain(ownerDomain) || ownerDomain);
+    return validationZone(
+      domain,
+      root,
+      single,
+      ca,
+      delegated ? "delegation" : method
+    );
   };
   const required = new Map(names.map(name => [identity(name), name]));
-  if (
-    delegated &&
-    single &&
-    ca === "certum" &&
-    !names.some(name => name.startsWith("*."))
-  ) {
+  if (delegated && single && ca === "certum") {
     for (const name of names) {
       const domain = normalizeDnsName(name);
-      const root = getRootDomain(domain);
-      if (root && (domain === root || domain === `www.${root}`)) {
-        for (const zone of [root, `www.${root}`]) {
-          if (!required.has(zone)) required.set(zone, zone);
-        }
+      const root = normalizeDnsName(getRootDomain(domain) || "");
+      if (root && domain === `www.${root}` && !required.has(root)) {
+        required.set(root, root);
       }
     }
   }
@@ -273,12 +286,11 @@ export function orderDcvRows(
         ...item,
         method,
         value,
-        record,
-        directTxt: single && ca === "certum" && method === "txt"
+        record
       };
     }
     const domain = normalizeDnsName(item.domain.replace(/^\*\./, ""));
-    const zone = rootOnly ? getRootDomain(domain) : domain;
+    const zone = single ? identity(item.domain) : domain;
     const bound =
       sameMethod &&
       item.is_delegate !== false &&
@@ -445,8 +457,7 @@ export async function verifyOrderDnsRow(
     query,
     record?.owner || "",
     record?.type ?? "TXT",
-    record?.value ?? "",
-    record?.type === "CNAME" || row.directTxt
+    record?.value ?? ""
   );
   return {
     checked: result.checked,

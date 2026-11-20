@@ -413,26 +413,26 @@ test('裸前缀 host 且 domain 缺失 → 无法补全 → 不可判定 code=0'
         ->and($result['sync_required'])->toBeTrue();
 });
 
-test('Certum 单域直接 TXT 排除链目标及仅大小写不同的值', function (string $query, string $value) {
+test('Certum 单域 www 从根域查 TXT 并按大小写精确匹配', function (string $value, int $code) {
     setDnsToolsUrls(['http://dnstool1.test']);
     Http::preventStrayRequests();
     Http::fake(['dnstool1.test/*' => Http::response([
         'code' => 1,
-        'data' => ['records' => [['type' => 'TXT', 'name' => $query, 'value' => $value]]],
+        'data' => ['records' => [['type' => 'TXT', 'name' => 'label.proxy.test', 'value' => $value]]],
     ])]);
     $resolver = Mockery::mock(DnsResolver::class);
-    $resolver->shouldReceive('queryRecords')->once()->with('_certum.example.com', 'TXT')->andReturn([]);
+    $resolver->shouldReceive('queryRecords')->times($code === 1 ? 0 : 1)->with('_certum.example.com', 'TXT')->andReturn([]);
     app()->instance(DnsResolver::class, $resolver);
 
     $result = VerifyUtil::verifyValidation([[
-        'domain' => 'api.example.com', 'method' => 'txt', 'host' => '_certum.example.com', 'value' => 'Token',
+        'domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'Token',
     ]], 'certum', true);
 
     Http::assertSent(fn (Request $request): bool => $request->data() === ['domain' => '_certum.example.com', 'type' => 'TXT']);
-    expect($result['code'])->toBe(0);
+    expect($result['code'])->toBe($code);
 })->with([
-    ['label.proxy.test', 'Token'],
-    ['_certum.example.com', 'token'],
+    ['Token', 1],
+    ['token', 0],
 ]);
 
 test('Certum 自动检测本地查逐域完整 CNAME，保留目标大小写与尾点兼容', function () {
@@ -464,6 +464,8 @@ test('按产品和验证方式精确查询 DNS 主机', function (string $ca, bo
     ['sectigo', false, 'www.example.com', 'cname', '_hash', '_hash.www.example.com'],
     ['digicert', false, '*.deep.api.example.co.uk', 'txt', '_dnsauth.api', '_dnsauth.deep.api.example.co.uk'],
     ['certum', true, 'www.example.com', 'txt', '_certum.www', '_certum.example.com'],
+    ['certum', true, 'api.example.com', 'txt', '_certum.api', '_certum.api.example.com'],
+    ['certum', true, '*.www.example.com', 'txt', '_certum.www', '_certum.www.example.com'],
     ['certum', false, 'www.example.com', 'txt', '_certum', '_certum.www.example.com'],
     ['certum', true, 'www.example.com', 'cname', '_certum', '_certum.www.example.com'],
 ]);
@@ -479,7 +481,7 @@ test('单域 Certum 逐域快照仍是旧 CNAME 时等待同步到订单选择�
         ->toMatchArray(['code' => 0, 'sync_required' => true]);
 });
 
-test('单域 Certum 委托必须同时覆盖根域和 www 的 CNAME 及各自的 TXT', function () {
+test('单域 Certum 委托只检测 SAN 所需的 CNAME 及其目标 TXT', function (string $domains, bool $withWww) {
     setDnsToolsUrls([]);
     $resolver = Mockery::mock(DnsResolver::class);
     $rows = [];
@@ -487,14 +489,18 @@ test('单域 Certum 委托必须同时覆盖根域和 www 的 CNAME 及各自的
         $target = "label$i.proxy.test";
         $rows[] = ['domain' => $zone, 'method' => 'txt', 'value' => "Token$i", 'delegation_zone' => $zone, 'delegation_id' => $i + 1, 'delegation_target' => $target];
         $owner = '_certum.'.$zone;
-        $resolver->shouldReceive('queryRecords')->once()->with($owner, 'CNAME')->andReturn([['type' => 'CNAME', 'name' => $owner, 'value' => $target]]);
-        $resolver->shouldReceive('queryRecords')->once()->with($target, 'TXT')->andReturn([['type' => 'TXT', 'name' => $target, 'value' => "Token$i"]]);
+        $calls = (int) ($i === 0 || $withWww);
+        $resolver->shouldReceive('queryRecords')->times($calls)->with($owner, 'CNAME')->andReturn([['type' => 'CNAME', 'name' => $owner, 'value' => $target]]);
+        $resolver->shouldReceive('queryRecords')->times($calls)->with($target, 'TXT')->andReturn([['type' => 'TXT', 'name' => $target, 'value' => "Token$i"]]);
     }
     app()->instance(DnsResolver::class, $resolver);
     $dcv = ['method' => 'txt', 'is_delegate' => true];
-    expect(VerifyUtil::verifyValidation([$rows[0]], 'certum', true, $dcv, 'example.com')['sync_required'])->toBeTrue()
-        ->and(VerifyUtil::verifyValidation($rows, 'certum', true, $dcv, 'example.com')['code'])->toBe(1);
-});
+    expect(VerifyUtil::verifyValidation([$rows[0]], 'certum', true, $dcv, 'example.com,www.example.com')['sync_required'])->toBeTrue()
+        ->and(VerifyUtil::verifyValidation($rows, 'certum', true, $dcv, $domains)['code'])->toBe(1);
+})->with([
+    ['example.com,www.example.com', true],
+    ['example.com', false],
+]);
 
 test('多域名缺少其他 SAN 的挑战不能凭根域通过', function (string $domains) {
     setDnsToolsUrls([]);

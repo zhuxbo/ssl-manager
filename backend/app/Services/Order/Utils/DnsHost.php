@@ -57,15 +57,22 @@ final class DnsHost
 
     public static function validationZone(string $domain, string $ca, bool $single, string $method): string
     {
-        $domain = DnsHost::normalize(preg_replace('/^\\*\\./', '', trim($domain)));
+        $name = self::normalize($domain);
+        $domain = preg_replace('/^\*\./', '', $name);
+        if (! $single) {
+            return $domain;
+        }
 
-        return $single && (strtolower($ca) !== 'certum' || strtolower($method) === 'txt')
-            ? DnsHost::normalize(DomainUtil::getRootDomain($domain)) : $domain;
+        $root = self::normalize(DomainUtil::getRootDomain($domain));
+
+        return strtolower($ca) !== 'certum' || (strtolower($method) === 'txt' && $name === 'www.'.$root)
+            ? $root : $domain;
     }
 
     /** 从历史裸前缀、根域相对记录或 FQDN 得到当前产品实际要求查询的主机。 */
     public static function validationOwner(string $host, string $domain, string $ca, bool $single, string $method): string
     {
+        $zone = self::validationZone($domain, $ca, $single, $method);
         $domain = self::normalize(preg_replace('/^\*\./', '', trim($domain)));
         $root = self::normalize(DomainUtil::getRootDomain($domain));
         if ($domain === '' || $root === '') {
@@ -73,7 +80,6 @@ final class DnsHost
         }
 
         $certum = strtolower($ca) === 'certum';
-        $zone = self::validationZone($domain, $ca, $single, $method);
         if ($certum) {
             return '_certum.'.$zone;
         }

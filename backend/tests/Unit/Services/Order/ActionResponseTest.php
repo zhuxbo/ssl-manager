@@ -647,7 +647,7 @@ test('updateDCV processing 委托方法对上游转 txt 并创建委托任务', 
 test('updateDCV 单域 Certum 转委托返回两条独立绑定并冻结当前代理域', function (string $status) {
     [$order, $cert, , $user] = orderMutationFixture($status, [], [
         'common_name' => 'example.com',
-        'alternative_names' => 'example.com',
+        'alternative_names' => 'example.com,www.example.com',
         'csr' => 'unused-csr',
         'dcv' => ['method' => 'cname'],
         'validation' => [['domain' => 'example.com', 'method' => 'cname', 'value' => 'old.cname.test', 'verified' => 1]],
@@ -888,13 +888,13 @@ test('commit 为 SSL DV 新单不会泄露 SMIME 组织或前驱字段', functio
 
 test('commit 单域 Certum 只收到 www 挑战时返回本地补齐的根域绑定', function () {
     [$order, $cert] = orderMutationFixture('pending', [], [
-        'action' => 'new', 'amount' => '1.00', 'common_name' => 'example.com', 'alternative_names' => 'example.com',
+        'action' => 'new', 'amount' => '1.00', 'common_name' => 'example.com', 'alternative_names' => 'example.com,www.example.com',
         'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true], 'validation' => [],
     ], ['ca' => 'certum', 'total_max' => 1]);
     $api = Mockery::mock(Api::class);
     $api->shouldReceive('new')->once()->andReturn(['code' => 1, 'data' => [
         'api_id' => 'new-id', 'cert_apply_status' => 1,
-        'validation' => [['domain' => 'www.example.com', 'host' => '_certum.www', 'value' => 'WwwToken']],
+        'validation' => [['domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'SharedToken']],
     ]]);
     injectOrderMutationApi($this->orderMutationAction, $api);
 
@@ -907,8 +907,8 @@ test('commit 单域 Certum 只收到 www 挑战时返回本地补齐的根域绑
         ->and($response['data']['dcv'])->toEqual(['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true])
         ->and($response['data']['validation'])->toEqual($cert->validation)
         ->and($rows)->toHaveCount(2)
-        ->and($rows['www.example.com']['value'])->toBe('WwwToken')
-        ->and($rows['example.com'])->not->toHaveKey('value')
+        ->and($rows['www.example.com']['value'])->toBe('SharedToken')
+        ->and($rows['example.com']['value'])->toBe('SharedToken')
         ->and($rows['www.example.com']['delegation_id'])->not->toBe($rows['example.com']['delegation_id']);
     foreach ($rows as $domain => $row) {
         $bound = CnameDelegation::where('user_id', $order->user_id)->where('zone', $domain)->where('prefix', '_certum')->sole();

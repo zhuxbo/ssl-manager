@@ -665,8 +665,11 @@ test('委托按产品、CA 与 SAN 计算独立域', function (string $domains, 
 })->with([
     ['www.example.co.uk', 'sectigo', true, ['example.co.uk']],
     ['shop.example.com', 'digicert', true, ['example.com']],
-    ['example.com', 'Certum', true, ['example.com', 'www.example.com']],
+    ['example.com', 'Certum', true, ['example.com']],
     ['www.example.com', 'Certum', true, ['www.example.com', 'example.com']],
+    ['example.com,www.example.com', 'Certum', true, ['example.com', 'www.example.com']],
+    ['www.api.example.com', 'Certum', true, ['www.api.example.com']],
+    ['*.www.example.com', 'Certum', true, ['www.example.com']],
     ['*.example.com,example.com', 'Certum', true, ['example.com']],
     ['shop.example.com', 'Certum', true, ['shop.example.com']],
     ['www.example.com,api.example.com', 'sectigo', false, ['www.example.com', 'api.example.com']],
@@ -706,6 +709,6 @@ test('补齐条目保留逐 SAN 的凭据边界与独立委托状态', function 
         expect($rows[$missing]['delegation_id'])->toBe($rows[$reported]['delegation_id']);
     }
 })->with([
-    ['example.com', true, 'example.com', 'www.example.com'],
+    ['example.com,www.example.com', true, 'example.com', 'www.example.com'],
     ['*.example.com,example.com', false, '*.example.com', 'example.com'],
 ]);

@@ -137,11 +137,11 @@ test('本地回落按项目 IDNA 口径解析国际化域名', function () {
     expect($response->json('data.results')['例子.com']['query'])->toBe('_certum.xn--fsqu00a.com');
 });
 
-test('Certum 单域 TXT 根域直接记录与 CNAME 链目标严格区分', function (string $name, string $matched) {
+test('Certum 单域 www 从根域查询 TXT，支持 CNAME 链目标', function (string $name) {
     $owner = '_certum.example.com';
     localDcvResolver($owner, 'TXT', [['name' => $name, 'type' => 'TXT', 'value' => 'Token']]);
     $response = $this->postJson('/api/dcv/verify', [[
         'domain' => 'www.example.com', 'ca' => 'certum', 'single_domain' => true, 'method' => 'txt', 'host' => '_certum.www', 'value' => 'Token',
     ]])->assertOk();
-    expect($response->json('data.results')['www.example.com'])->toMatchArray(['query' => $owner, 'matched' => $matched]);
-})->with([['_certum.example.com', 'true'], ['label.proxy.test', 'false']]);
+    expect($response->json('data.results')['www.example.com'])->toMatchArray(['query' => $owner, 'matched' => 'true']);
+})->with(['_certum.example.com', 'label.proxy.test']);

@@ -150,7 +150,7 @@ class CnameDelegationService
 
     /**
      * 绑定当前订单要求的每个 CNAME；上游可能只返回赠送域对中的一条。
-     * 缺失条目只使用自己的冻结目标和订单级挑战，不能借用兄弟域的 TXT 值或验证结果。
+     * 缺失条目使用自己的冻结目标。Certum 单域名根域和 www 可共用上游根域挑战。
      */
     public function completeValidation(
         int $userId,
@@ -172,9 +172,27 @@ class CnameDelegationService
         $required = $singleDomain ? $zones : $sans;
         $allowed = array_map([DnsHost::class, 'normalize'], $singleDomain ? [...$sans, ...$zones] : $sans);
         $present = [];
+        $rootTokens = [];
         foreach ($validation as $row) {
-            if (in_array(DnsHost::normalize($row['domain'] ?? ''), $allowed, true)) {
-                $present[] = $validationKey($row['domain']);
+            if (! in_array(DnsHost::normalize($row['domain'] ?? ''), $allowed, true)) {
+                continue;
+            }
+            $domain = $row['domain'];
+            $present[] = $validationKey($domain);
+            if ($singleDomain && strtolower($ca) === 'certum' && strtolower($row['method'] ?? 'txt') === 'txt'
+                && ($row['is_delegate'] ?? true) !== false && ($row['value'] ?? '') !== '') {
+                $root = DomainUtil::getRootDomain(DnsHost::normalize($domain));
+                if (in_array('www.'.$root, $zones, true)
+                    && in_array(DnsHost::normalize($domain), [DnsHost::normalize($root), DnsHost::normalize('www.'.$root)], true)
+                    && DnsHost::owner($row['host'] ?? '', $domain) === DnsHost::normalize("$prefix.$root")) {
+                    $rootTokens[$root][$row['value']] = $row['value'];
+                }
+            }
+        }
+        $sharedValues = [];
+        foreach ($rootTokens as $root => $tokens) {
+            if (count($tokens) === 1) {
+                $sharedValues[$root] = $sharedValues['www.'.$root] = reset($tokens);
             }
         }
         foreach ($required as $domain) {
@@ -185,15 +203,21 @@ class CnameDelegationService
             $present[] = $key;
             $zone = self::resolveZone($domain, $ca, $singleDomain);
             $item = ['domain' => $domain, 'method' => 'txt'];
+            $templateHost = $dcv['dns']['host'] ?? '';
+            if (isset($sharedValues[$zone])) {
+                $item['value'] = $sharedValues[$zone];
+            } elseif (isset($dcv['dns']['value']) && ($templateHost === '' || DnsHost::fromTemplate($templateHost, $zone) === DnsHost::normalize("$prefix.$zone"))) {
+                $item['value'] = $dcv['dns']['value'];
+            }
             foreach ($previous as $old) {
                 if ($validationKey($old['domain'] ?? '') === $key) {
-                    $item += array_intersect_key($old, array_flip(['delegation_id', 'delegation_target', 'is_delegate']));
+                    $keys = ['delegation_id', 'delegation_target', 'is_delegate'];
+                    if (isset($item['value']) && $item['value'] === ($old['value'] ?? null)) {
+                        array_push($keys, 'auto_txt_written', 'auto_txt_written_at');
+                    }
+                    $item += array_intersect_key($old, array_flip($keys));
                     break;
                 }
-            }
-            $templateHost = $dcv['dns']['host'] ?? '';
-            if (isset($dcv['dns']['value']) && ($templateHost === '' || DnsHost::fromTemplate($templateHost, $zone) === DnsHost::normalize("$prefix.$zone"))) {
-                $item['value'] = $dcv['dns']['value'];
             }
             $validation[] = $item;
         }
@@ -207,6 +231,10 @@ class CnameDelegationService
             }
             if (($item['is_delegate'] ?? null) === false || strtolower($item['method'] ?? 'txt') !== 'txt') {
                 continue;
+            }
+
+            if (isset($sharedValues[$zone])) {
+                $item['value'] ??= $sharedValues[$zone];
             }
 
             $delegation = $this->createOrGet($userId, $zone, $prefix);
@@ -542,15 +570,12 @@ class CnameDelegationService
         $names = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
         $zones = [];
         foreach ($names as $name) {
-            $zones[] = self::resolveZone($name, $ca, $singleDomain);
-        }
-
-        if ($singleDomain && strtolower($ca) === 'certum' && ! collect($names)->contains(fn ($name) => str_starts_with($name, '*.'))) {
-            foreach ($zones as $zone) {
+            $zone = self::resolveZone($name, $ca, $singleDomain);
+            $zones[] = $zone;
+            if ($singleDomain && strtolower($ca) === 'certum' && ! str_starts_with($name, '*.')) {
                 $root = DomainUtil::getRootDomain($zone);
-                if ($root && ($zone === $root || $zone === 'www.'.$root)) {
+                if ($root && $zone === 'www.'.$root) {
                     $zones[] = $root;
-                    $zones[] = 'www.'.$root;
                 }
             }
         }

@@ -141,7 +141,8 @@ class ValidateCommand extends Command
                     }
 
                     // 创建 delegation 任务处理 TXT 记录写入
-                    if ($cert->dcv['method'] === 'txt' && ($cert->dcv['is_delegate'] ?? false)) {
+                    $dcvMethod = strtolower($cert->dcv['method'] ?? '');
+                    if ($dcvMethod === 'txt' && ($cert->dcv['is_delegate'] ?? false)) {
                         // 检测 validation 是否为空
                         if (! empty($cert->validation)) {
                             // 检测是需要处理委托
@@ -154,7 +155,7 @@ class ValidateCommand extends Command
                     }
 
                     // 根据证书状态和验证方法决定验证方式
-                    if ($cert->status === 'processing' && in_array($cert->dcv['method'] ?? '',
+                    if ($cert->status === 'processing' && in_array($dcvMethod,
                         ['txt', 'cname', 'file', 'http', 'https'])) {
 
                         $ca = $cert->dcv['ca'] ?? $order->product->ca ?? '';

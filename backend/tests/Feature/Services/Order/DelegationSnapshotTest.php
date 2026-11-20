@@ -64,14 +64,14 @@ test('多域名同步按最新 SAN 绑定新挑战，保留已有冻结目标并
     $this->assertDatabaseMissing('cname_delegations', ['user_id' => $user->id, 'zone' => 'outside.example.com']);
 });
 
-test('Certum 单域名提交仅回赠送 www 时创建独立绑定并保留裸域原目标', function () {
+test('Certum 单域名提交以根域 TXT 补齐委托，并保留裸域原目标', function (string $reported) {
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'certum', 'total_max' => 1]));
     $root = $this->createTestDelegation($user, ['zone' => 'example.com', 'prefix' => '_certum']);
     $historicTarget = $root->label.'.original.example.net';
     $cert = $this->createTestCert($order, [
         'status' => 'pending', 'amount' => '100.00',
-        'common_name' => 'example.com', 'alternative_names' => 'example.com',
+        'common_name' => 'example.com', 'alternative_names' => 'example.com,www.example.com',
         'dcv' => ['method' => 'txt', 'is_delegate' => true],
         'validation' => [[
             'domain' => 'example.com', 'method' => 'txt', 'delegation_id' => $root->id,
@@ -81,7 +81,7 @@ test('Certum 单域名提交仅回赠送 www 时创建独立绑定并保留裸�
     $api = Mockery::mock(Api::class);
     $api->shouldReceive('new')->once()->andReturn(['code' => 1, 'data' => [
         'api_id' => 'certum-new', 'dcv' => ['method' => 'TXT'],
-        'validation' => [['domain' => 'www.example.com', 'method' => 'TXT', 'host' => '_certum.www', 'value' => 'OnlyForWww']],
+        'validation' => [['domain' => $reported, 'method' => 'TXT', 'host' => '_certum', 'value' => 'SharedToken']],
     ]]);
     app()->instance(Api::class, $api);
 
@@ -97,44 +97,46 @@ test('Certum 单域名提交仅回赠送 www 时创建独立绑定并保留裸�
     expect($cert->status)->toBe('processing')
         ->and($rows)->toHaveCount(2)
         ->and($rows['www.example.com'])->toMatchArray([
-            'delegation_zone' => 'www.example.com', 'value' => 'OnlyForWww', 'delegation_valid' => false,
+            'delegation_zone' => 'www.example.com', 'host' => '_certum.www', 'value' => 'SharedToken', 'delegation_valid' => false,
         ])
         ->and($rows['www.example.com']['delegation_id'])->not->toBe($root->id)
         ->and($rows['example.com'])->toMatchArray([
             'delegation_id' => $root->id, 'delegation_target' => $historicTarget, 'delegation_zone' => $root->zone,
-        ])
-        ->and($rows['example.com'])->not->toHaveKey('value');
-});
+            'host' => '_certum', 'value' => 'SharedToken',
+        ]);
+})->with(['example.com', 'www.example.com']);
 
-test('单域名旧 SAN 主机切到根域写法仍保留冻结目标和写入状态', function () {
+test('单域名旧 SAN 主机切到根域写法仍保留冻结目标和写入状态', function (string $ca, string $prefix, string $zone, string $expectedHost, int $count) {
     $user = $this->createTestUser();
-    // CA 配置变更后，旧单仍按原 DigiCert 单域名产品解释同一主机。
-    $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'certum', 'total_max' => 1]));
-    $root = $this->createTestDelegation($user, ['zone' => 'example.com', 'prefix' => '_dnsauth']);
-    $frozen = $root->label.'.old.example.net';
+    $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'sectigo', 'total_max' => 1]));
+    $delegation = $this->createTestDelegation($user, ['zone' => $zone, 'prefix' => $prefix]);
+    $frozen = $delegation->label.'.old.example.net';
     $cert = $this->createTestCert($order, [
         'status' => 'processing', 'api_id' => 'old-single-domain', 'common_name' => 'www.example.com',
-        'alternative_names' => 'www.example.com', 'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'digicert'],
+        'alternative_names' => 'www.example.com', 'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => $ca],
         'validation' => [[
-            'domain' => 'WWW.EXAMPLE.COM', 'host' => '_dnsauth.www', 'value' => 'SameToken',
-            'delegation_id' => $root->id, 'delegation_zone' => $root->zone, 'delegation_target' => $frozen,
+            'domain' => 'WWW.EXAMPLE.COM', 'host' => $prefix.'.www', 'value' => 'SameToken',
+            'delegation_id' => $delegation->id, 'delegation_zone' => $zone, 'delegation_target' => $frozen,
             'auto_txt_written' => true,
         ]],
     ]);
     $api = Mockery::mock(Api::class);
     $api->shouldReceive('get')->once()->andReturn(['code' => 1, 'data' => [
         'status' => 'processing', 'dcv' => ['method' => 'txt'],
-        'validation' => [['domain' => 'www.example.com', 'host' => '_dnsauth.example.com.', 'value' => 'SameToken']],
+        'validation' => [['domain' => 'www.example.com', 'host' => $prefix.'.example.com.', 'value' => 'SameToken']],
     ]]);
     app()->instance(Api::class, $api);
 
     app(Action::class)->sync($order->id, true);
 
     $cert->refresh();
-    expect($cert->validation)->toHaveCount(1)
+    expect($cert->validation)->toHaveCount($count)
         ->and($cert->validation[0])->toMatchArray([
-            'delegation_id' => $root->id, 'delegation_zone' => 'example.com', 'delegation_target' => $frozen,
-            'host' => '_dnsauth', 'value' => 'SameToken', 'auto_txt_written' => true,
+            'delegation_id' => $delegation->id, 'delegation_zone' => $zone, 'delegation_target' => $frozen,
+            'host' => $expectedHost, 'value' => 'SameToken', 'auto_txt_written' => true,
         ])
-        ->and(CnameDelegation::where('user_id', $user->id)->count())->toBe(1);
-});
+        ->and(CnameDelegation::where('user_id', $user->id)->count())->toBe($count);
+})->with([
+    ['digicert', '_dnsauth', 'example.com', '_dnsauth', 1],
+    ['certum', '_certum', 'www.example.com', '_certum.www', 2],
+]);
