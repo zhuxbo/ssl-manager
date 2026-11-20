@@ -424,6 +424,14 @@ jobs:
         working-directory: plugins/cloud-deploy/backend
         run: composer install --prefer-dist --no-progress --no-interaction --optimize-autoloader
 
+      - name: Ensure keytool is available
+        run: |
+          if ! command -v keytool >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends openjdk-21-jre-headless
+          fi
+          keytool -help >/dev/null 2>&1
+
       - name: Run Cloud-Deploy plugin tests
         working-directory: backend
         run: php artisan test ../plugins/cloud-deploy/backend/tests
