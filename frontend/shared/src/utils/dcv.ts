@@ -439,7 +439,8 @@ export async function verifyDcvDelegation(
     delegation_txt_conflict: directTxt
       ? `检测到 ${owner} 存在同名 TXT 记录，请删除后再配置 CNAME`
       : "",
-    error: !token
+    // 使用独立字段保存本地检测错误，避免合并时覆写上游 CA 的 item.error。
+    check_error: !token
       ? "TXT 验证值尚未就绪"
       : !Array.isArray(records) || conflict?.code !== 1
         ? "未获取到同名 TXT 查询结果"
@@ -454,7 +455,7 @@ export async function verifyOrderDnsRow(
   const record = row.record;
   if (row.delegated) {
     if (!record?.value)
-      return { checked: undefined, error: "该域名的委托记录尚未就绪" };
+      return { checked: undefined, check_error: "该域名的委托记录尚未就绪" };
     return verifyDcvDelegation(query, record.owner, record.value, row.value);
   }
   const result = await verifyDnsRecord(
@@ -466,7 +467,7 @@ export async function verifyOrderDnsRow(
   return {
     checked: result.checked,
     detected_value: result.value,
-    error: result.error,
+    check_error: result.error,
     query: record?.owner
   };
 }

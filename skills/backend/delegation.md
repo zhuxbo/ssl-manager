@@ -67,7 +67,7 @@ Seeder 首次创建“域名委托”设置组时，按数据库中“证书接�
 - `total_max == 1` 为单域名产品。非 Certum 单域名按注册根域绑定；Certum 按实际 SAN 绑定，通配符去除 `*.`。SAN 包含注册根域的直属 `www` 时，配置 `_certum` 和 `_certum.www` 两条 CNAME。只有裸根域时配置 `_certum`。
 - 多域名产品对每个 SAN 精确绑定，www 与根域独立。手工管理委托也保留输入的精确域名。
 - Deploy 和自动续签按最终送签的 SAN 预检，包括产品赠送的域名及产品要求保留的旧 SAN。
-- `CnameDelegationService::requiredZones()` 统一给出所需 zone，每个 `(user_id, zone, prefix)` 有自己的 ID、检查时间、有效状态及命中的代理域。新记录的 label 取用户 ID、CA 前缀和注册根域的 SHA256 前 32 位，因此同一用户、前缀、根域下的各主机可以指向同一目标。已有精确记录继续使用原 label 和订单冻结目标；根域已有历史 label 时，新建子域委托沿用该 label。
+- `CnameDelegationService::requiredZones()` 统一给出所需 zone，每个 `(user_id, zone, prefix)` 有自己的 ID、检查时间、有效状态及命中的代理域。新记录的 label 取用户 ID、CA 前缀和注册根域的 SHA256 前 32 位，因此同一用户、前缀、根域下的各主机可以指向同一目标。已有精确记录继续使用原 label 和订单冻结目标；根域已有委托记录时，新建子域委托沿用其 `label`，并在根域 `proxy_domain` 仍处于有效配置中时一并沿用该代理域（否则回落默认 `delegationDomain`）。
 - 提交、同步或切换验证方式时补全必需的本地委托条目。Certum 单域名的裸根域和直属 `www` 可共用 Gateway 回传到根域的唯一 TXT 值，两条 CNAME 分别检查并保留各自的冻结目标。其他缺失挑战仅采用适用的订单级 TXT 模板。
 
 > ACME 通道证书由客户端自行验证，不走委托体系，不使用 `_acme-challenge` 前缀。
@@ -193,4 +193,4 @@ CA active 只更新证书状态，保留各主机原有的委托
 
 ---
 
-委托 DNS 写入保持布尔返回契约，通过 `lastError()` 将安全原因传给委托任务结果。三家适配器的 `DnsProviderException` 只包含本地文案、操作名、白名单错误码和 HTTP 状态；未知远端错误码、Message、请求 URL、凭据和原始异常不进入任务结果或日志。腾讯云重复记录仍按成功处理。
+委托 DNS 写入保持布尔返回契约，通过 `lastError()` 将安全原因传给委托任务结果。三家适配器的 `DnsProviderException` 只包含本地文案、操作名、白名单错误码和 HTTP 状态；未知远端错误码、Message、请求 URL、凭据和原始异常不进入任务结果、日志或管理员告警。同一代理域连续写入 TXT 失败达到阈值（2 次）后，发送按代理域固定指纹去重（TTL 24h）的 `delegation_dns_write` `SystemAlert`，写入恢复成功即清零计数并复位去重键。腾讯云重复记录仍按成功处理。

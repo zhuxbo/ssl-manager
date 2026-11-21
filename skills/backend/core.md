@@ -189,24 +189,24 @@ php artisan queue:work --queue tasks,notifications  # 队列 worker（消费 Tas
 
 ### 委托验证与自动续签
 
-| 文件                                             | 关键方法/位置                                    | 说明                                                            |
-| ------------------------------------------------ | ------------------------------------------------ | --------------------------------------------------------------- |
-| `Services/Order/Traits/ActionTrait.php`          | `generateDcv()`                                  | delegation→txt 转换，设置 is_delegate                           |
-| `Services/Order/Traits/ActionTrait.php`          | `generateValidation()`                           | 委托记录查找/创建                                               |
-| `Services/Order/Traits/ActionTrait.php`          | `writeDelegationTxtRecords()`                    | 订单创建时写入 TXT                                              |
-| `Services/Order/Traits/ActionTrait.php`          | `mergeDcv()`                                     | API 响应合并保留委托标记                                        |
-| `Services/Delegation/CnameDelegationService.php` | `getDelegationPrefixForCa()` / `requiredZones()` | 按 CA 取前缀，按产品和 SAN 取委托域                             |
-| `Services/Delegation/CnameDelegationService.php` | `resolveZone($domain,$ca,$single)`               | 按产品类型、CA 和 SAN 计算实际委托域                            |
-| `Services/Delegation/CnameDelegationService.php` | `findDelegation()` / `findValidDelegation()`     | 按用户、验证域和 CA 前缀精确查找委托                            |
-| `Services/Delegation/CnameDelegationService.php` | `findExact()`                                    | 精确 (zone,prefix) 查找不回落（DCV host 已知 zone+prefix 场景） |
-| `Services/Delegation/CnameDelegationService.php` | `checkAndUpdateValidity()`                       | 即时检测 CNAME 并更新有效性                                     |
-| `Services/Delegation/DelegationDnsService.php`   | `setTxtByLabel()`                                | 批量写入 TXT 记录                                               |
-| `Services/Delegation/AutoDcvTxtService.php`      | `handleOrder()`                                  | 订单级 TXT 处理                                                 |
-| `Console/Commands/AutoRenewCommand.php`          | `checkDelegationValidity()`                      | 发起前即时检查委托有效性                                        |
-| `Console/Commands/AutoRenewCommand.php`          | `processOrder()`                                 | 自动续费/重签处理                                               |
-| `Console/Commands/AutoRenewCommand.php`          | `autoPayAndCommit()`                             | 自动支付提交                                                    |
-| `Console/Commands/ValidateCommand.php`           | `checkDelegationBindings()`                      | 验证前即时检测                                                  |
-| `Console/Commands/DelegationCleanupCommand.php`  | `handle()`                                       | 清理非 processing 状态的 DNS 记录                               |
+| 文件                                             | 关键方法/位置                                                | 说明                                                            |
+| ------------------------------------------------ | ------------------------------------------------------------ | --------------------------------------------------------------- |
+| `Services/Order/Traits/ActionTrait.php`          | `generateDcv()`                                              | delegation→txt 转换，设置 is_delegate                           |
+| `Services/Order/Traits/ActionTrait.php`          | `generateValidation()`                                       | 委托记录查找/创建                                               |
+| `Services/Order/Traits/ActionTrait.php`          | `writeDelegationTxtRecords()`                                | 订单创建时写入 TXT                                              |
+| `Services/Order/Traits/ActionTrait.php`          | `mergeDcv()`                                                 | API 响应合并保留委托标记                                        |
+| `Services/Delegation/CnameDelegationService.php` | `getDelegationPrefixForCa()` / `requiredZones()`             | 按 CA 取前缀，按产品和 SAN 取委托域                             |
+| `Services/Delegation/CnameDelegationService.php` | `resolveZone($domain,$ca,$single)`                           | 按产品类型、CA 和 SAN 计算实际委托域                            |
+| `Services/Delegation/CnameDelegationService.php` | `findDelegation()` / `findValidDelegation()`                 | 按用户、验证域和 CA 前缀精确查找委托                            |
+| `Services/Delegation/CnameDelegationService.php` | `findExact()`                                                | 精确 (zone,prefix) 查找不回落（DCV host 已知 zone+prefix 场景） |
+| `Services/Delegation/CnameDelegationService.php` | `checkAndUpdateValidity()`                                   | 即时检测 CNAME 并更新有效性                                     |
+| `Services/Delegation/DelegationDnsService.php`   | `setTxtByLabel()`                                            | 批量写入 TXT 记录                                               |
+| `Services/Delegation/AutoDcvTxtService.php`      | `handleOrder()`                                              | 订单级 TXT 处理                                                 |
+| `Console/Commands/AutoRenewCommand.php`          | `checkDelegationValidity()`                                  | 发起前即时检查委托有效性                                        |
+| `Console/Commands/AutoRenewCommand.php`          | `processOrder()`                                             | 自动续费/重签处理                                               |
+| `Console/Commands/AutoRenewCommand.php`          | `autoPayAndCommit()`                                         | 自动支付提交                                                    |
+| `Console/Commands/ValidateCommand.php`           | `resolveBoundDelegations()` / `refreshDelegationsValidity()` | 验证前绑定核验与即时检测                                        |
+| `Console/Commands/DelegationCleanupCommand.php`  | `handle()`                                                   | 清理非 processing 状态的 DNS 记录                               |
 
 ### 调度配置
 

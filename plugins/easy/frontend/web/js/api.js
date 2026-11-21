@@ -176,22 +176,26 @@ window.API = (function () {
       const type = record.method.toUpperCase();
       return verifyDnsRecord(record.owner, type, record.value, type === "CNAME" || record.direct_txt);
     }
-    const [cname, txt, conflicts] = await Promise.all([
+    const [cname, txt, conflict] = await Promise.all([
       verifyDnsRecord(record.owner, "CNAME", record.delegation_target, true),
       verifyDnsRecord(record.delegation_target, "TXT", record.value, true),
-      record.owner ? dnsValues(record.owner, "TXT", true).catch(() => []) : []
+      record.owner
+        ? dnsValues(record.owner, "TXT", true)
+            .then(records => ({ ok: true, records, error: "" }))
+            .catch(error => ({ ok: false, records: [], error: error.message }))
+        : Promise.resolve({ ok: true, records: [], error: "" })
     ]);
     return {
-      checked: cname.checked && txt.checked && !conflicts.length,
+      checked: cname.checked && txt.checked && conflict.ok && !conflict.records.length,
       delegation_cname_checked: cname.checked,
       delegation_cname_detected: cname.detected_value,
       delegation_cname_error: cname.error,
       delegation_txt_checked: txt.checked,
       delegation_txt_detected: txt.detected_value,
       delegation_txt_error: txt.error,
-      delegation_txt_conflict: conflicts.length
+      delegation_txt_conflict: conflict.records.length
         ? `检测到 ${record.owner} 存在同名 TXT 记录，请删除后再配置 CNAME` : "",
-      error: ""
+      error: !conflict.ok ? conflict.error || "未获取到同名 TXT 查询结果" : ""
     };
   }
 

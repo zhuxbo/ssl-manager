@@ -438,12 +438,12 @@
           </el-tag>
         </el-descriptions-item>
         <el-descriptions-item
-          v-if="currentCheckItem.error"
+          v-if="currentCheckItem.check_error"
           label="错误信息"
           label-align="right"
         >
           <div style="color: var(--el-color-danger)">
-            {{ currentCheckItem.error }}
+            {{ currentCheckItem.check_error }}
           </div>
         </el-descriptions-item>
       </el-descriptions>
@@ -628,6 +628,7 @@ async function batchVerifyValidation(validation: any[]) {
   const normalResults = await verifyDcvWithFallback(hosts, requestData, post);
 
   return validation.map((item: any) => {
+    // 仅合并本地检测字段，绝不覆写上游 CA 的 item.error
     if (checks.has(item)) return { ...item, ...checks.get(item) };
 
     // 普通验证项使用普通验证结果
@@ -639,7 +640,7 @@ async function batchVerifyValidation(validation: any[]) {
           checkResult.matched === "unknown"
             ? undefined
             : checkResult.matched === "true",
-        error:
+        check_error:
           checkResult.error ||
           (checkResult.matched === "false" ? "验证失败" : "")
       };
@@ -673,7 +674,7 @@ async function checkSingleValidation(item: any) {
   currentCheckItem.value = item;
   checkDialogVisible.value = true;
 
-  // 如果检测失败，自动重新检测一次
+  // 如果尚未检测通过，自动重新检测一次
   if (!item.checked) {
     await debouncedVerifyItem();
   }
@@ -697,11 +698,10 @@ async function verifyItem() {
     ) {
       const newItem = result[0];
 
-      // 如果检测成功，清除错误相关字段
+      // 仅清理本地检测错误，不覆写上游 CA 的 item.error
       if (newItem.checked) {
-        newItem.error = "";
+        newItem.check_error = "";
         newItem.detected_value = newItem.detected_value || "";
-        newItem.errors = undefined;
       }
 
       const index = validation.indexOf(item);

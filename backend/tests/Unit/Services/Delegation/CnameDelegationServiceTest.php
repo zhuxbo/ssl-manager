@@ -689,6 +689,37 @@ test('多域名子域独立保存状态且与根域共用 label，保留已有�
         ->and($this->service->createOrGet($user->id, 'api.example.com', '_certum')->target_fqdn)->toBe($legacy->target_fqdn);
 });
 
+test('切换默认代理域后新建子域委托沿用根域仍在用的有效代理域，根域代理失效时回落默认域', function () {
+    $user = $this->createTestUser();
+    $root = $this->service->createOrGet($user->id, 'example.com', '_certum');
+    expect($root->proxy_domain)->toBe('proxy.example.com');
+
+    // 新增并切换到新默认代理域，旧代理域仍在配置中
+    configureCnameDelegationProxyDomain('new.example.net');
+
+    $www = $this->service->createOrGet($user->id, 'www.example.com', '_certum');
+    expect($www->label)->toBe($root->label)
+        ->and($www->proxy_domain)->toBe('proxy.example.com')
+        ->and($www->target_fqdn)->toBe($root->target_fqdn);
+
+    // 根域指向已移除配置的旧代理域时，新建子域回落当前默认域
+    $root->update(['proxy_domain' => 'retired.example.org']);
+    $api = $this->service->createOrGet($user->id, 'api.example.com', '_certum');
+    expect($api->label)->toBe($root->label)
+        ->and($api->proxy_domain)->toBe('new.example.net');
+
+    // 根域 proxy_domain 为 null（旧版升级遗留）或畸形域名时，安全回落默认域不抛 TypeError/InvalidArgumentException
+    $root->update(['proxy_domain' => null]);
+    $mail = $this->service->createOrGet($user->id, 'mail.example.com', '_certum');
+    expect($mail->label)->toBe($root->label)
+        ->and($mail->proxy_domain)->toBe('new.example.net');
+
+    $root->update(['proxy_domain' => 'invalid domain!!']);
+    $cdn = $this->service->createOrGet($user->id, 'cdn.example.com', '_certum');
+    expect($cdn->label)->toBe($root->label)
+        ->and($cdn->proxy_domain)->toBe('new.example.net');
+});
+
 test('补齐条目保留逐 SAN 的凭据边界与独立委托状态', function (string $domains, bool $single, string $reported, string $missing) {
     $user = $this->createTestUser();
     $reportedZone = CnameDelegationService::resolveZone($reported, 'certum', $single);

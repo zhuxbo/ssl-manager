@@ -47,9 +47,13 @@ class CnameDelegationService
         $key = ['user_id' => $userId, 'zone' => $zone, 'prefix' => $prefix];
 
         return CnameDelegation::firstOrCreate($key, function () use ($userId, $zone, $prefix): array {
+            $rootDelegation = $this->findRootDelegation($userId, $zone, $prefix);
+
             return [
-                'label' => $this->rootLabel($userId, $zone, $prefix),
-                'proxy_domain' => $this->defaultProxyDomain(),
+                'label' => $rootDelegation
+                    ? $rootDelegation->label
+                    : $this->generateLabel($userId, "$prefix.".(DomainUtil::getRootDomain($zone) ?: $zone)),
+                'proxy_domain' => $this->resolveInitialProxyDomain($rootDelegation),
                 'valid' => false,
                 'fail_count' => 0,
                 'last_error' => '',
@@ -92,15 +96,40 @@ class CnameDelegationService
             : null;
     }
 
+    private function findRootDelegation(int $userId, string $zone, string $prefix): ?CnameDelegation
+    {
+        $root = DomainUtil::getRootDomain($zone) ?: $zone;
+        if ($root === $zone) {
+            return null;
+        }
+
+        return $this->findExact($userId, $root, $prefix);
+    }
+
+    private function resolveInitialProxyDomain(?CnameDelegation $rootDelegation): string
+    {
+        // 子域新建委托时优先沿用根域仍在用的有效代理域，避免切换默认域后同订单拆出两个代理域目标。
+        $rootProxyDomain = $rootDelegation?->proxy_domain;
+        if (is_string($rootProxyDomain) && $rootProxyDomain !== '') {
+            try {
+                if ($this->configService->get($rootProxyDomain) !== []) {
+                    return $this->configService->normalizeDomain($rootProxyDomain);
+                }
+            } catch (\InvalidArgumentException) {
+                // 根域残留畸形代理域时安全回落当前默认域
+            }
+        }
+
+        return $this->defaultProxyDomain();
+    }
+
     private function rootLabel(int $userId, string $zone, string $prefix): string
     {
         $root = DomainUtil::getRootDomain($zone) ?: $zone;
         // 根域可能已有旧版 64 位 label，子域继续使用客户已配置的目标。
-        if ($root !== $zone) {
-            $existing = $this->findExact($userId, $root, $prefix);
-            if ($existing) {
-                return $existing->label;
-            }
+        $existing = $this->findRootDelegation($userId, $zone, $prefix);
+        if ($existing) {
+            return $existing->label;
         }
 
         return $this->generateLabel($userId, "$prefix.$root");

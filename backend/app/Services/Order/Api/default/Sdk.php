@@ -13,6 +13,12 @@ use GuzzleHttp\Exception\GuzzleException;
 
 class Sdk
 {
+    private const LOCK_TIMEOUT_BUDGET = 45;
+
+    private const REFER_LOOKUP_TIMEOUT = 5;
+
+    private const REFER_GET_TIMEOUT = 30;
+
     /**
      * 获取产品
      */
@@ -57,7 +63,8 @@ class Sdk
     }
 
     /**
-     * 先按原申请反查，再认领或提交；锁内总 HTTP 预算不超过 45 秒。
+     * 按 refer_id 直接提交，仅在冲突或结果不确定的失败时按需反查认领；
+     * 锁内总 HTTP 墙钟预算不超过 45 秒。
      */
     public function submitByReferId(string $action, array $params): array
     {
@@ -65,12 +72,68 @@ class Sdk
             return ['code' => 0, 'msg' => '提交类型或 Refer id 无效'];
         }
 
-        $lookup = $this->call('get-order-id-by-refer-id', ['refer_id' => $params['refer_id']], 'get', 5);
+        $startedAt = $this->now();
+        $result = $this->call($action, $params, 'post', self::LOCK_TIMEOUT_BUDGET);
+        if (($result['code'] ?? 0) === 1) {
+            return $result;
+        }
+
+        if (! $this->shouldRecoverByReferId($result)) {
+            return $result;
+        }
+
+        return $this->recoverByReferId($params, $result, $startedAt);
+    }
+
+    /**
+     * 判断提交失败是否属于 refer_id 冲突（旧上游拒绝重复提交或并发唯一索引 409）。
+     */
+    private function isReferIdConflict(array $result): bool
+    {
+        $msg = is_string($result['msg'] ?? null) ? $result['msg'] : '';
+
+        return stripos($msg, 'refer id already exists') !== false
+            || $msg === 'Http status code 409'
+            || ! empty($result['errors']['refer_id']);
+    }
+
+    /**
+     * 仅在 refer_id 冲突或结果不确定的传输/网关异常时按需反查恢复，
+     * 避免常规首次提交和明确业务/鉴权/WAF 拒绝触发无意义的 get-order-id-by-refer-id。
+     */
+    private function shouldRecoverByReferId(array $result): bool
+    {
+        if ($this->isReferIdConflict($result)) {
+            return true;
+        }
+
+        $msg = is_string($result['msg'] ?? null) ? $result['msg'] : '';
+
+        return in_array($msg, [
+            '上游连接超时，请稍后重试',
+            '上游请求失败，请稍后重试',
+            'Http status code 502',
+            'Http status code 503',
+            'Http status code 504',
+        ], true);
+    }
+
+    /**
+     * 按 refer_id 反查并认领已受理订单；遵守 45s 锁内墙钟预算与 CSR 一致性校验。
+     */
+    private function recoverByReferId(array $params, array $submitResult, float $startedAt): array
+    {
+        $remaining = $this->remainingLockBudget($startedAt);
+        if ($remaining < 2) {
+            return $submitResult;
+        }
+
+        $lookupTimeout = min(self::REFER_LOOKUP_TIMEOUT, $remaining - 1);
+        $lookup = $this->call('get-order-id-by-refer-id', ['refer_id' => $params['refer_id']], 'get', $lookupTimeout);
         if (($lookup['code'] ?? 0) !== 1) {
-            // Gateway 的占位由原 new/renew/reissue 入口按 refer_id 复用并推进，
-            // 包括结果未知时仅核查 CA 的保护；不能把普通查询失败当成不存在。
-            if (in_array($lookup['msg'] ?? '', ['Refer id not found', '订单处理中，请稍后重试'], true)) {
-                return $this->call($action, $params, 'post', 40);
+            // 上游未查到订单，或原提交为不确定网络/网关错误时，保留原提交错误而非覆盖为反查错误。
+            if (($lookup['msg'] ?? '') === 'Refer id not found' || ! $this->isReferIdConflict($submitResult)) {
+                return $submitResult;
             }
 
             return $lookup;
@@ -81,7 +144,12 @@ class Sdk
             return ['code' => 0, 'msg' => '上游反查未返回订单号'];
         }
 
-        $result = $this->get($apiId, 40);
+        $remainingForGet = $this->remainingLockBudget($startedAt);
+        if ($remainingForGet < 1) {
+            return $submitResult;
+        }
+
+        $result = $this->get($apiId, min(self::REFER_GET_TIMEOUT, $remainingForGet));
         if (($result['code'] ?? 0) !== 1) {
             return $result;
         }
@@ -99,6 +167,13 @@ class Sdk
         $result['recovered'] = true;
 
         return $result;
+    }
+
+    private function remainingLockBudget(float $startedAt): int
+    {
+        $elapsed = max(0.0, $this->now() - $startedAt);
+
+        return max(0, self::LOCK_TIMEOUT_BUDGET - (int) ceil($elapsed));
     }
 
     /**
@@ -165,7 +240,7 @@ class Sdk
 
         // 锁内调用（commit 下单 new/renew/reissue / cancel）传入 $timeout，限制持锁时长 < innodb_lock_wait_timeout(默认 50s)，
         // 否则上游慢/挂时持锁无限，并发访问同一订单行的 for update 会报 1205 锁等待超时。
-        // 取值：submitByReferId 反查 5s + 提交/读取 40s，总计 ≤45s；单独下单/cancel 45s，留 5s 写库裕度。
+        // 取值：submitByReferId 按 45s 墙钟预算先直接提交，仅冲突/不确定失败时用剩余预算反查与读取；单独下单/cancel 45s，留 5s 写库裕度。
         // 锁外调用也设超时上限防 FPM worker 被上游挂死永久占用（max_execution_time 不计 socket 阻塞）：
         // 文档上传 55s（对齐 worker --timeout 60，让 Guzzle 先干净断）、其他查询/操作（sync get / getProducts /
         // getOrders / revalidate / updateDCV）30s。$timeout=null 才不限时（当前已无此调用，留作扩展通道）。
@@ -214,11 +289,19 @@ class Sdk
             return $result;
         }
 
-        $result = json_decode($response->getBody()->getContents(), true);
+        $rawBody = $response->getBody()->getContents();
+        $decoded = json_decode($rawBody, true);
+        $result = is_array($decoded) ? $decoded : null;
 
         $httpStatusCode = $response->getStatusCode();
 
-        $this->logCall($apiUrl, $uri, $data, $result, $httpStatusCode, $startTime);
+        // 非 JSON 响应（如 Nginx WAF 403 / 502 HTML 页）保留截断文本，避免 ca_logs.response 记为 null 难以排查。
+        $logResponse = $result;
+        if ($logResponse === null && trim($rawBody) !== '') {
+            $logResponse = ['content' => mb_substr(trim($rawBody), 0, 500)];
+        }
+
+        $this->logCall($apiUrl, $uri, $data, $logResponse, $httpStatusCode, $startTime);
 
         // Http 状态码 200 为成功
         if ($httpStatusCode == 200) {
@@ -269,5 +352,13 @@ class Sdk
     protected function makeClient(array $config = []): Client
     {
         return new Client($config);
+    }
+
+    /**
+     * 当前时间戳（秒，注入缝：测试可覆盖以精确验证锁内 45s 墙钟预算）。
+     */
+    protected function now(): float
+    {
+        return microtime(true);
     }
 }

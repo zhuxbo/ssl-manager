@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   cachedDcvDnsQuery,
@@ -656,4 +657,104 @@ test("单域非委托尚无快照时只显示和检测唯一主机的订单级�
     orderDnsRecords(wildcard).map(r => [r.owner, r.value]),
     [["_certum.example.com", "Initial"]]
   );
+});
+
+test("本地 DNS 与委托检测使用独立 check_error，合并时不覆写上游 CA 的 item.error", async () => {
+  const caError = { type: "caa", detail: "CA 校验失败" };
+  const failingQuery = cachedDcvDnsQuery([], async () => ({
+    code: 0,
+    msg: "查询失败"
+  }));
+  const emptyQuery = cachedDcvDnsQuery([], async () => ({
+    code: 1,
+    data: { records: [] }
+  }));
+
+  for (const query of [failingQuery, emptyQuery]) {
+    const delegationResult = await verifyDcvDelegation(
+      query,
+      "_certum.example.com",
+      "id1.proxy.test",
+      "Token"
+    );
+    assert.equal("error" in delegationResult, false);
+    assert.ok("check_error" in delegationResult);
+    assert.ok(delegationResult.delegation_cname_error);
+    assert.ok(delegationResult.delegation_txt_error);
+
+    const [dnsRow] = orderDcvRows(
+      {
+        alternative_names: apex,
+        dcv: { method: "txt" },
+        validation: [
+          {
+            domain: apex,
+            method: "txt",
+            value: "Token",
+            verified: 2,
+            error: caError
+          }
+        ]
+      },
+      product("certum", 1),
+      root
+    );
+    const dnsCheck = await verifyOrderDnsRow(query, dnsRow);
+    assert.equal("error" in dnsCheck, false);
+    assert.ok(dnsCheck.check_error);
+    const mergedDns = { ...dnsRow, ...dnsCheck };
+    assert.deepEqual(mergedDns.error, caError);
+
+    const [delegatedRow] = orderDcvRows(
+      delegation(apex, [
+        { ...binding(apex, 1), verified: 2, error: caError } as any
+      ]),
+      product("certum", 1),
+      root
+    );
+    const delegatedCheck = await verifyOrderDnsRow(query, delegatedRow);
+    assert.equal("error" in delegatedCheck, false);
+    const mergedDelegated = { ...delegatedRow, ...delegatedCheck };
+    assert.deepEqual(mergedDelegated.error, caError);
+  }
+
+  const [unreadyDelegated] = orderDcvRows(
+    delegation(apex, []),
+    product("certum", 1),
+    root
+  );
+  const unreadyResult = await verifyOrderDnsRow(emptyQuery, unreadyDelegated);
+  assert.equal(unreadyResult.checked, undefined);
+  assert.equal("error" in unreadyResult, false);
+  assert.ok(unreadyResult.check_error);
+});
+
+test("admin/user 订单验证弹窗保留本地错误提示，且绝不覆写 CA 的 item.error", () => {
+  for (const app of ["admin", "user"]) {
+    const content = readFileSync(
+      new URL(
+        `../../${app}/src/views/order/detail/components/ssl/validation.vue`,
+        import.meta.url
+      ),
+      "utf8"
+    );
+    // 保留右侧上游 CA 错误提示与弹窗本地错误提示
+    assert.match(content, /v-if="item\.verified == 2 && item\.error"/);
+    assert.match(content, /v-if="currentCheckItem\.check_error"/);
+    assert.match(content, /v-if="currentCheckItem\.delegation_cname_error"/);
+    assert.match(content, /v-if="currentCheckItem\.delegation_txt_error"/);
+    // 本地检测逻辑绝不读写 item.error / currentCheckItem.error / newItem.error
+    for (const forbidden of [
+      "currentCheckItem.error",
+      "newItem.error",
+      "newItem.errors"
+    ]) {
+      assert.equal(
+        content.includes(forbidden),
+        false,
+        `${app} validation.vue 不应包含 ${forbidden}`
+      );
+    }
+    assert.doesNotMatch(content, /\berror:\s*checkResult\.error/);
+  }
 });

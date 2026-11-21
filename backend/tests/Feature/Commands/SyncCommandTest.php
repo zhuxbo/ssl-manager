@@ -103,6 +103,14 @@ test('validation 为空数组 []（非 NULL）的订单不被处理（仅 NULL �
     expect(hasSyncTask($order->id))->toBeFalse();
 });
 
+test('SSL 内容验证方式且 validation 为 NULL 的订单归 schedule:validate，不被本命令重复处理', function () {
+    $order = makeSyncOrder(['status' => 'processing', 'dcv' => ['method' => 'TXT'], 'validation' => null]);
+
+    $this->artisan('schedule:sync')->assertSuccessful();
+
+    expect(hasSyncTask($order->id))->toBeFalse();
+});
+
 test('pending 状态订单不被处理', function () {
     $order = makeSyncOrder(['status' => 'pending', 'dcv' => null, 'validation' => null]);
 
