@@ -266,6 +266,14 @@ class Api implements OrderSourceApiInterface
     }
 
     /**
+     * 发送 SimplySign 重新激活邮件（仅 Certum 代码签名/文档签名）
+     */
+    public function regainAccess(string|int $apiId, array $cert = []): array
+    {
+        return $this->sdk->regainAccess($apiId);
+    }
+
+    /**
      * 生成唯一值 Unique Value
      */
     protected function generateUniqueValue(): string

@@ -78,6 +78,7 @@ Route::middleware('api.user')->group(function () {
         Route::post('commit/{id}', [OrderController::class, 'commit'])->where('id', '[0-9]+');
         Route::post('revalidate/{id}', [OrderController::class, 'revalidate'])->where('id', '[0-9]+');
         Route::post('update-dcv/{id}', [OrderController::class, 'updateDCV'])->where('id', '[0-9]+');
+        Route::post('regain-access/{id}', [OrderController::class, 'regainAccess'])->where('id', '[0-9]+');
         Route::post('sync/{id}', [OrderController::class, 'sync'])->where('id', '[0-9]+');
         Route::post('commit-cancel/{id}', [OrderController::class, 'commitCancel'])->where('id', '[0-9]+');
         Route::post('revoke-cancel/{id}', [OrderController::class, 'revokeCancel'])->where('id', '[0-9]+');

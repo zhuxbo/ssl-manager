@@ -1,5 +1,6 @@
 import { http } from "@/utils/http";
 import { downloadByData } from "@pureadmin/utils";
+import { REGAIN_ACCESS_TIMEOUT } from "@shared/utils/orderRegainAccess";
 
 export interface IndexParams {
   currentPage?: number;
@@ -93,6 +94,15 @@ export function updateDCV(id: number, method: string): Promise<BaseResponse> {
   return http.post<BaseResponse<null>, any>(`/order/update-dcv/${id}`, {
     data: { method }
   });
+}
+
+/** 重发 SimplySign 激活邮件（仅 Certum 代码签名/文档签名，10 分钟内限一次） */
+export function regainAccess(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(
+    `/order/regain-access/${id}`,
+    {},
+    { timeout: REGAIN_ACCESS_TIMEOUT }
+  );
 }
 
 /** 同步订单 */

@@ -296,6 +296,27 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ApiResponse" }
 
+  /regain-access:
+    post:
+      tags: [订单操作]
+      summary: 重发激活邮件
+      description: 仅支持 Certum 代码签名与文档签名已签发订单，向对应 SimplySign 账号重发重新激活邮件。同一订单 10 分钟内限一次。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id]
+              properties:
+                order_id: { type: integer }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+
   /download:
     get:
       tags: [订单操作]

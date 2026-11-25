@@ -14,8 +14,12 @@ test('核心日志审计动作按动作保留且不受成功失败影响', funct
     '用户下单' => ['user', 'Order', 'new', 'POST', '/api/order', null],
     '用户提交签发' => ['user', 'Order', 'commit', 'POST', '/api/order/commit', null],
     '用户取消' => ['user', 'Order', 'commitCancel', 'POST', '/api/order/cancel', null],
+    '用户重发激活邮件' => ['user', 'Order', 'regainAccess', 'POST', '/api/order/regain-access/1', null],
+    '管理员重发激活邮件' => ['admin', 'Order', 'regainAccess', 'POST', '/api/admin/order/regain-access/1', null],
     'API 下单' => ['api', 'Api', 'new', 'POST', '/api/v2/new', null],
+    'API 重发激活邮件' => ['api', 'Api', 'regainAccess', 'POST', '/api/v2/regain-access', null],
     'CA 下单' => ['ca', null, null, null, null, 'new'],
+    'CA 重发激活邮件' => ['ca', null, null, null, null, 'regain-access'],
 ]);
 
 test('诊断动作不因失败升级为审计日志', function (string $channel, ?string $module, ?string $action, ?string $method, ?string $url, ?string $api) {

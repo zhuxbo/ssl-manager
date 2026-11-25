@@ -369,6 +369,35 @@ class Sdk
     }
 
     /**
+     * 发送 SimplySign 重新激活邮件（仅 Certum 代码签名/文档签名，10 分钟内限一次）
+     */
+    public function regainAccess(string|int $apiId): array
+    {
+        // 180s：上游需经 Certum 面板登录（最多 3 跳）+ 查询 + 提交（每跳 30s + 登录锁等待），锁外 FPM 同步调用。
+        $result = $this->call('regain-access', ['order_id' => $apiId], 'post', 180);
+
+        if (($result['code'] ?? 0) !== 1 && $this->isDeliveryUnknown($result)) {
+            $result['delivery_unknown'] = true;
+        }
+
+        return $result;
+    }
+
+    /**
+     * 判断上游发送结果是否未知（超时、连接异常、5xx 或非 JSON 响应时上游可能已发信）
+     */
+    private function isDeliveryUnknown(array $result): bool
+    {
+        $msg = is_string($result['msg'] ?? null) ? $result['msg'] : '';
+
+        return in_array($msg, [
+            '上游连接超时，请稍后重试',
+            '上游请求失败，请稍后重试',
+            'No return code',
+        ], true) || preg_match('/^Http status code 5\d{2}$/', $msg) === 1;
+    }
+
+    /**
      * 提交接口请求
      */
     protected function call(string $uri, array $data = [], $method = 'post', ?int $timeout = null): array
@@ -387,8 +416,9 @@ class Sdk
         // 否则上游慢/挂时持锁无限，并发访问同一订单行的 for update 会报 1205 锁等待超时。
         // 取值：submitByReferId 按 45s 墙钟预算先直接提交，仅冲突/不确定失败时用剩余预算反查与读取；单独下单/cancel 45s，留 5s 写库裕度。
         // 锁外调用也设超时上限防 FPM worker 被上游挂死永久占用（max_execution_time 不计 socket 阻塞）：
-        // 文档上传 55s（对齐 worker --timeout 60，让 Guzzle 先干净断）、其他查询/操作（sync get / getProducts /
-        // getOrders / revalidate / updateDCV）30s。$timeout=null 才不限时（当前已无此调用，留作扩展通道）。
+        // 重发激活邮件 180s（上游经 Certum 面板登录最多 3 跳 + 查询 + 提交）、文档上传 55s（对齐 worker --timeout 60，
+        // 让 Guzzle 先干净断）、其他查询/操作（sync get / getProducts / getOrders / revalidate / updateDCV）30s。
+        // $timeout=null 才不限时（当前已无此调用，留作扩展通道）。
         // connect_timeout 统一封顶 10s（连接子阶段，总时长仍受 $timeout 限）。
         // manager 是多级代理：上游可能是任意深度的另一个 manager，网络路径/DNS/地域全不可控，
         // 按"不可控上游"处理，从早期 3s 放宽到 10s（对齐 callback 的 connectTimeout(10)）。

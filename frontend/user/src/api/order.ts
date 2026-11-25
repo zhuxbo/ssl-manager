@@ -1,6 +1,7 @@
 import { http } from "@/utils/http";
 import { downloadByData } from "@pureadmin/utils";
 import { useUserStoreHook } from "@/store/modules/user";
+import { REGAIN_ACCESS_TIMEOUT } from "@shared/utils/orderRegainAccess";
 
 /** 从响应中提取 balance 并同步余额 */
 function syncBalance(res: BaseResponse): BaseResponse {
@@ -117,6 +118,15 @@ export function updateDCV(id: number, method: string): Promise<BaseResponse> {
   return http.post<BaseResponse<null>, any>(`/order/update-dcv/${id}`, {
     data: { method }
   });
+}
+
+/** 重发 SimplySign 激活邮件（仅 Certum 代码签名/文档签名，10 分钟内限一次） */
+export function regainAccess(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(
+    `/order/regain-access/${id}`,
+    {},
+    { timeout: REGAIN_ACCESS_TIMEOUT }
+  );
 }
 
 /** 同步订单 */

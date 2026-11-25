@@ -57,6 +57,14 @@ trait OrderController
     }
 
     /**
+     * 发送重新激活邮件（仅 Certum 代码签名/文档签名，10 分钟内限一次）
+     */
+    public function regainAccess(int $id): void
+    {
+        $this->action->regainAccess($id);
+    }
+
+    /**
      * 同步订单
      */
     public function sync(int $id): void

@@ -9,7 +9,7 @@ final class CoreLogRetentionPolicy
     /** @var array<string, list<string>> */
     private const USER_AUDIT_ACTIONS = [
         'Auth' => ['login', 'register', 'resetPassword', 'updateUsername', 'updatePassword', 'bindEmail', 'bindMobile', 'logout'],
-        'Order' => ['retryCancel', 'new', 'batchNew', 'renew', 'reissue', 'pay', 'batchPay', 'commit', 'batchCommit', 'commitCancel', 'batchCommitCancel', 'revokeCancel', 'batchRevokeCancel', 'updateDCV', 'uploadDocument', 'updateDocument', 'deleteDocument', 'submitDocuments', 'archive', 'updateAutoSettings'],
+        'Order' => ['retryCancel', 'new', 'batchNew', 'renew', 'reissue', 'pay', 'batchPay', 'commit', 'batchCommit', 'commitCancel', 'batchCommitCancel', 'revokeCancel', 'batchRevokeCancel', 'updateDCV', 'regainAccess', 'uploadDocument', 'updateDocument', 'deleteDocument', 'submitDocuments', 'archive', 'updateAutoSettings'],
         'Acme' => ['new', 'pay', 'batchPay', 'commit', 'batchCommit', 'commitCancel', 'batchCommitCancel', 'revokeCancel', 'batchRevokeCancel'],
         'Setting' => ['updateApiToken', 'updateCallback', 'updateDeployToken', 'deleteDeployToken', 'updateAutoPreferences'],
         'TopUp' => ['alipay', 'wechat'],
@@ -30,6 +30,7 @@ final class CoreLogRetentionPolicy
         'clearPayCache', 'directLogin', 'createUser', 'store', 'batchStore', 'update',
         'batchUpdate', 'destroy', 'batchDestroy', 'new', 'batchNew', 'renew', 'reissue',
         'transfer', 'input', 'pay', 'batchPay', 'commit', 'batchCommit', 'updateDCV',
+        'regainAccess',
         'retryCancel', 'commitCancel', 'batchCommitCancel', 'revokeCancel', 'batchRevokeCancel',
         'archive', 'remark', 'sendActive', 'updateAutoSettings', 'updateAmount',
         'updateApplicant', 'uploadDocument', 'updateDocument', 'deleteDocument',
@@ -42,7 +43,7 @@ final class CoreLogRetentionPolicy
     ];
 
     private const API_AUDIT_ACTIONS = [
-        'new', 'renew', 'reissue', 'cancel', 'updateDCV', 'uploadDocument',
+        'new', 'renew', 'reissue', 'cancel', 'updateDCV', 'regainAccess', 'uploadDocument',
         'update', 'callback', 'toggleAutoReissue',
     ];
 
@@ -51,7 +52,7 @@ final class CoreLogRetentionPolicy
         'revalidate', 'heartbeat', 'config', 'status',
     ];
 
-    private const CA_AUDIT_ACTIONS = ['new', 'renew', 'reissue', 'cancel', 'update-dcv', 'upload-document'];
+    private const CA_AUDIT_ACTIONS = ['new', 'renew', 'reissue', 'cancel', 'update-dcv', 'regain-access', 'upload-document'];
 
     private const CA_DIAGNOSTIC_ACTIONS = ['get', 'get-products', 'revalidate', 'sync', 'status'];
 
@@ -246,6 +247,7 @@ final class CoreLogRetentionPolicy
             'get-orders' => 'getOrders',
             'get-order-id-by-refer-id' => 'getOrderIdByReferId',
             'update-dcv' => 'updateDCV',
+            'regain-access' => 'regainAccess',
             'upload-document' => 'uploadDocument',
             'toggle-auto-reissue' => 'toggleAutoReissue',
             default => $last !== '' ? $last : null,

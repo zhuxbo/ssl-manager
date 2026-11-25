@@ -21,6 +21,7 @@ Route::prefix('v2')->middleware('api.v2')->group(function () {
     Route::post('cancel', [ApiController::class, 'cancel']);
     Route::post('revalidate', [ApiController::class, 'revalidate']);
     Route::post('update-dcv', [ApiController::class, 'updateDCV']);
+    Route::post('regain-access', [ApiController::class, 'regainAccess']);
     Route::get('download', [ApiController::class, 'download']);
     Route::post('upload-document', [ApiController::class, 'uploadDocument']);
 });
