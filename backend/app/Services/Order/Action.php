@@ -1063,7 +1063,7 @@ class Action
         $product = FindUtil::Product($order->product_id);
         $cert = $order->latestCert;
 
-        if (strtolower((string) $product->ca) !== 'certum'
+        if (strtolower($product->ca) !== 'certum'
             || ! in_array($product->product_type, [Product::TYPE_CODESIGN, Product::TYPE_DOCSIGN], true)) {
             $this->error('此订单不支持发送重新激活邮件');
         }
@@ -1071,7 +1071,7 @@ class Action
         $cert->status !== 'active' && $this->error('仅已签发状态的订单支持发送重新激活邮件');
         empty($cert->api_id) && $this->error('订单尚未提交，无法执行此操作');
 
-        $cacheKey = 'regainAccess_'.md5((string) json_encode([$orderId]));
+        $cacheKey = 'regainAccess_'.md5(json_encode([$orderId]));
         $later = $this->checkDuplicate('regainAccess', [$orderId], 600);
         $later && $this->error("10 分钟内仅可发送一次重新激活邮件，请在 $later 秒后再试");
 

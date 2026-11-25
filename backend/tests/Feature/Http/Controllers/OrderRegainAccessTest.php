@@ -71,7 +71,7 @@ test('Admin、User 与 V2 发送重新激活邮件支持 Certum 代码签名和�
     $owner = $this->createTestUser();
     $v2Token = ApiToken::createToken($owner->id);
     $codesign = createCertumSigningOrder($owner, Product::TYPE_CODESIGN);
-    $docsign = createCertumSigningOrder($owner, Product::TYPE_DOCSIGN);
+    $docsign = createCertumSigningOrder($owner, Product::TYPE_DOCSIGN, [], ['ca' => 'Certum']);
 
     $mockApi = Mockery::mock(Api::class);
     $mockApi->shouldReceive('regainAccess')->once()->with($codesign['order']->id)->andReturn(['code' => 1]);
@@ -140,6 +140,57 @@ test('上游明确失败时不消耗 10 分钟冷却，可立即重试', functio
         ->postJson("/api/admin/order/regain-access/{$order->id}")
         ->assertOk()
         ->assertJson(['code' => 1]);
+});
+
+test('上游调用抛异常时释放 10 分钟冷却，可立即重试', function () {
+    $owner = $this->createTestUser();
+    $order = createCertumSigningOrder($owner, Product::TYPE_CODESIGN)['order'];
+
+    $mockApi = Mockery::mock(Api::class);
+    $mockApi->shouldReceive('regainAccess')
+        ->once()
+        ->with($order->id)
+        ->andThrow(new RuntimeException('upstream crashed'));
+    $mockApi->shouldReceive('regainAccess')
+        ->once()
+        ->with($order->id)
+        ->andReturn(['code' => 1]);
+    app()->instance(Api::class, $mockApi);
+
+    $this->actingAsAdmin()
+        ->postJson("/api/admin/order/regain-access/{$order->id}")
+        ->assertStatus(400)
+        ->assertJson(['code' => 0]);
+
+    $this->actingAsAdmin()
+        ->postJson("/api/admin/order/regain-access/{$order->id}")
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+});
+
+test('上游失败缺少 msg 时回落默认文案，且仅 debug 模式返回 errors', function () {
+    $owner = $this->createTestUser();
+    $order = createCertumSigningOrder($owner, Product::TYPE_DOCSIGN)['order'];
+
+    $mockApi = Mockery::mock(Api::class);
+    $mockApi->shouldReceive('regainAccess')
+        ->twice()
+        ->with($order->id)
+        ->andReturn(['code' => 0, 'errors' => ['detail' => 'raw']]);
+    app()->instance(Api::class, $mockApi);
+
+    config(['app.debug' => false]);
+    $nonDebug = $this->actingAsAdmin()
+        ->postJson("/api/admin/order/regain-access/{$order->id}")
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => '重新激活邮件发送失败']);
+    expect($nonDebug->json('errors'))->toBeNull();
+
+    config(['app.debug' => true]);
+    $this->actingAsAdmin()
+        ->postJson("/api/admin/order/regain-access/{$order->id}")
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => '重新激活邮件发送失败', 'errors' => ['detail' => 'raw']]);
 });
 
 test('上游发送结果未知（delivery_unknown）时保留 10 分钟冷却防重复发信', function () {
