@@ -625,14 +625,39 @@ jobs:
         run: |
           node --input-type=module -e 'import fs from "node:fs"; const sha = JSON.parse(fs.readFileSync("plugins/cloud-deploy/backend/tests/Fixtures/certimate-form-contracts.json")).source.sha; if (!/^[a-f0-9]{40}$/.test(sha)) process.exit(1); fs.appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);'
 
+      - name: Cache pinned Certimate source
+        uses: actions/cache@v5
+        with:
+          path: .superpowers/certimate-form-source
+          key: certimate-source-v1-${{ steps.certimate-forms.outputs.sha }}
+
       - name: Checkout pinned Certimate source
         env:
           CERTIMATE_SHA: ${{ steps.certimate-forms.outputs.sha }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
-          git init --quiet .superpowers/certimate-form-source
-          git -C .superpowers/certimate-form-source -c credential.helper= fetch --no-tags --depth=1 https://github.com/certimate-go/certimate.git "$CERTIMATE_SHA"
-          git -C .superpowers/certimate-form-source checkout --quiet --detach FETCH_HEAD
+          if [ -d .superpowers/certimate-form-source/.git ] && [ "$(git -C .superpowers/certimate-form-source rev-parse HEAD 2>/dev/null || true)" = "$CERTIMATE_SHA" ]; then
+            echo "复用已缓存的 Certimate 基线提交 ${CERTIMATE_SHA}"
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
+            rm -rf .superpowers/certimate-form-source
+            git init --quiet .superpowers/certimate-form-source
+            if git -C .superpowers/certimate-form-source \
+              -c credential.helper= \
+              -c http.version=HTTP/1.1 \
+              -c http.lowSpeedLimit=10240 \
+              -c http.lowSpeedTime=30 \
+              fetch --no-tags --depth=1 https://github.com/certimate-go/certimate.git "$CERTIMATE_SHA"; then
+              git -C .superpowers/certimate-form-source checkout --quiet --detach FETCH_HEAD
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "拉取 Certimate 基线失败（已重试 5 次）" >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
 
       - name: Verify generated Certimate form baseline
         run: node plugins/cloud-deploy/tools/sync-certimate-forms.mjs .superpowers/certimate-form-source plugins/cloud-deploy/backend/tests/Fixtures/certimate-form-contracts.json --check
