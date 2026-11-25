@@ -822,6 +822,13 @@ class Action
             ! empty($data['issuer']) && $cert->issuer = $data['issuer'];
             // 写回目标 cert A（外层 $cert 即 A 同一行）：终态时上面已 unset $data['status']，
             // 故并发重签下不会复活 A；$cert 在 sync 内未被改动，update 仅写 $data 键，无 stale 回写风险。
+            // 待验证订单的挑战值发生轮换或补齐时，重置验证退避记录以便下一分钟重新触发写入与校验。
+            if (! $hasStatusChanged
+                && $lockedStatus === 'processing'
+                && array_key_exists('validation', $data)
+                && $data['validation'] !== $cert->validation) {
+                DomainValidationRecord::where('order_id', $orderId)->delete();
+            }
             $cert->update($data);
         }); // attempts=3：controller 直调时本事务为最外层，死锁/锁超时自动重试（上游 get 在事务外，重试只重跑锁+写回，安全）；
         // 经 TaskJob 调用时为嵌套事务，Laravel 直接抛 DeadlockException 到外层，由 TaskJob job 级重试兜底
@@ -997,7 +1004,7 @@ class Action
     /**
      * 重新验证
      */
-    public function revalidate(int $orderId): void
+    public function revalidate(int $orderId, bool $forceRewriteTxt = false): void
     {
         $later = $this->checkDuplicate('revalidate', [$orderId]);
         $later && $this->error('请在 '.$later.' 秒后再提交验证');
@@ -1007,11 +1014,12 @@ class Action
         $cert->status != 'processing' && $this->error('订单状态只有是待验证才能重新验证');
 
         // 对于需要验证内容的方法，优先检查 validation 是否就绪
-        $method = $cert->dcv['method'] ?? '';
+        $method = strtolower($cert->dcv['method'] ?? '');
         if (in_array($method, ['txt', 'cname', 'file', 'http', 'https'], true)) {
             if (! $this->isValidationReady(CnameDelegationService::validationForCheck($order), $method)) {
                 $this->sync($orderId, true);
                 $cert->refresh();
+                $method = strtolower($cert->dcv['method'] ?? '');
 
                 // 同步后仍未就绪则报错
                 if (! $this->isValidationReady(CnameDelegationService::validationForCheck($order), $method)) {
@@ -1020,8 +1028,12 @@ class Action
             }
         }
 
+        if ($forceRewriteTxt) {
+            $this->resetValidationForManualTrigger([$order]);
+        }
+
         // 创建 delegation 任务处理 TXT 记录写入（SMIME/CodeSign/DocSign 没有 DCV）
-        if (isset($cert->dcv['method']) && $cert->dcv['method'] === 'txt' && ($cert->dcv['is_delegate'] ?? false)) {
+        if ($method === 'txt' && ($cert->dcv['is_delegate'] ?? false)) {
             // 检测 validation 是否为空
             $isEmpty = empty($cert->validation);
 
@@ -1074,12 +1086,12 @@ class Action
             return $previous;
         }
 
+        $singleDomain = (int) $order->product->total_max === 1;
+        $ca = $dcv['ca'] ?? $order->product->ca;
         $delegated = ! empty($dcv['is_delegate']) && strtolower($dcv['method'] ?? '') === 'txt' && $domains;
         if ($delegated) {
-            $dcv['ca'] ??= $order->product->ca ?? '';
+            $dcv['ca'] = $ca;
             // 在合并前提供本地所需主机，首次返回的赠送域也能绑定；实际主机变更仍由 mergeValidation 解绑。
-            $ca = $dcv['ca'];
-            $singleDomain = (int) $order->product->total_max === 1;
             $zones = CnameDelegationService::requiredZones($domains, $ca, $singleDomain);
             $previous ??= [];
             $known = array_map(fn ($row) => DnsHost::normalize($row['domain'] ?? ''), $previous);
@@ -1094,17 +1106,30 @@ class Action
         }
 
         $validation = $this->mergeValidation(
-            $upstream, $previous ?? [], $apiDcv, $previousDcv, (int) $order->product->total_max === 1,
-            $dcv['ca'] ?? $order->product->ca ?? '',
+            $upstream, $previous ?? [], $apiDcv, $previousDcv, $singleDomain, $ca,
         );
         if (! $delegated || ($validation && ! collect($validation)->contains(fn ($row) => strtolower($row['method'] ?? '') === 'txt' && ($row['is_delegate'] ?? null) !== false))) {
             return $validation;
         }
 
-        return app(CnameDelegationService::class)->completeValidation(
-            $order->user_id, $domains, $validation, $dcv, (int) $order->product->total_max === 1,
-            previous: $previous ?? [],
-        );
+        try {
+            return app(CnameDelegationService::class)->completeValidation(
+                $order->user_id,
+                $domains,
+                $validation,
+                $dcv,
+                $singleDomain,
+                previous: $previous ?? [],
+                inheritRootProxyDomain: in_array($order->latestCert->channel, ['auto', 'deploy'], true),
+            );
+        } catch (\RuntimeException $e) {
+            Log::warning('订单验证信息补齐委托记录失败，保留合并后的挑战记录', [
+                'order_id' => $order->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return $validation;
+        }
     }
 
     /**
@@ -1135,6 +1160,7 @@ class Action
                 $order->user_id,
                 true,
                 (int) $order->product->total_max === 1,
+                $order->product->ca,
             );
         } elseif ($cert->status === 'processing') {
             $newDcv = $this->generateDcv(
@@ -1153,6 +1179,7 @@ class Action
                 $order->user_id,
                 true,
                 (int) $order->product->total_max === 1,
+                $order->product->ca,
             ) ?? [];
             $cert->validation = $this->orderValidation(
                 $order, $result['data']['validation'] ?? null, $localValidation, $apiDcv,
@@ -1163,6 +1190,7 @@ class Action
         }
 
         $cert->save();
+        DomainValidationRecord::where('order_id', $orderId)->delete();
 
         // 切换到委托验证时，创建 delegation 任务写入 TXT 记录
         if (($cert->dcv['is_delegate'] ?? false) && $cert->status === 'processing') {

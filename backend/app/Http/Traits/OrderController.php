@@ -4,7 +4,6 @@ namespace App\Http\Traits;
 
 use App\Http\Requests\Order\GetIdsRequest;
 use App\Models\DeployToken;
-use App\Models\DomainValidationRecord;
 use App\Models\Order;
 use App\Models\Product;
 use App\Services\Notification\DTOs\NotificationIntent;
@@ -45,13 +44,7 @@ trait OrderController
      */
     public function revalidate(int $id): void
     {
-        // 重置域名验证记录，重新开始验证计时
-        DomainValidationRecord::where('order_id', $id)->delete();
-
-        // 清除委托写入标记，强制重新处理
-        $this->clearAutoTxtWrittenMarks($id);
-
-        $this->action->revalidate($id);
+        $this->action->revalidate($id, true);
     }
 
     /**
@@ -59,12 +52,6 @@ trait OrderController
      */
     public function updateDCV(int $id): void
     {
-        // 重置域名验证记录，重新开始验证计时
-        DomainValidationRecord::where('order_id', $id)->delete();
-
-        // 清除委托写入标记，切换验证方法时强制重新处理
-        $this->clearAutoTxtWrittenMarks($id);
-
         $method = request()->string('method', '')->trim();
         $this->action->updateDCV($id, $method);
     }
@@ -183,15 +170,6 @@ trait OrderController
     public function batchRevalidate(GetIdsRequest $request): void
     {
         $validated = $request->validated();
-
-        // 重置域名验证记录，重新开始验证计时
-        DomainValidationRecord::whereIn('order_id', $validated['ids'])->delete();
-
-        // 清除委托写入标记，强制重新处理
-        foreach ($validated['ids'] as $id) {
-            $this->clearAutoTxtWrittenMarks($id);
-        }
-
         $this->action->batchRevalidate($validated['ids']);
     }
 
@@ -324,38 +302,6 @@ trait OrderController
                 ? "$deployUrl?token=$token&order=$commonName&field=private_key"
                 : null,
         ]);
-    }
-
-    /**
-     * 清除订单的委托写入标记
-     */
-    protected function clearAutoTxtWrittenMarks(int $orderId): void
-    {
-        $order = Order::with('latestCert')->find($orderId);
-        if (! $order) {
-            return;
-        }
-
-        $cert = $order->latestCert;
-        $validation = $cert->validation;
-
-        if (empty($validation)) {
-            return;
-        }
-
-        $hasChanges = false;
-        foreach ($validation as &$item) {
-            if (isset($item['auto_txt_written'])) {
-                unset($item['auto_txt_written'], $item['auto_txt_written_at']);
-                $hasChanges = true;
-            }
-        }
-        unset($item);
-
-        if ($hasChanges) {
-            $cert->validation = $validation;
-            $cert->save();
-        }
     }
 
     public function retryCancel(int $id): void

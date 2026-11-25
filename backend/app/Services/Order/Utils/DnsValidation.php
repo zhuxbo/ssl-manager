@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\Http;
 /** 按订单要求的完整主机查询原始 DNS 记录，保留记录实际所属的主机。 */
 final class DnsValidation
 {
+    private const MAX_CNAME_HOPS = 8;
+
     public static function verify(array $validation, string $ca, bool $single, array $dcv, string $domains, array $urls): array
     {
         $delegated = ! empty($dcv['is_delegate']);
@@ -45,15 +47,15 @@ final class DnsValidation
                     return self::incomplete();
                 }
                 $prefix = CnameDelegationService::getDelegationPrefixForCa($ca);
-                $records[] = [$prefix.'.'.$zone, 'CNAME', $target, true];
-                $records[] = [$target, 'TXT', $token, true];
+                $records[] = [DnsHost::normalize($prefix.'.'.$zone), 'CNAME', $target, true, true];
+                $records[] = [$target, 'TXT', $token, true, false];
             } else {
                 $zone = DnsHost::validationZone($domain, $ca, $single, $method);
                 $host = DnsHost::validationOwner($item['host'] ?? $dcv['dns']['host'] ?? '', $domain, $ca, $single, $method);
                 if ($host === '') {
                     return self::incomplete();
                 }
-                $records[] = [$host, strtoupper($method), $token, $method === 'cname'];
+                $records[] = [$host, strtoupper($method), $token, $method === 'cname', false];
             }
             unset($missing[$single ? $zone : DnsHost::normalize($domain)]);
         }
@@ -64,17 +66,33 @@ final class DnsValidation
 
         $lookups = [];
         $unreachable = false;
-        foreach ($records as [$owner, $type, $expected, $direct]) {
+        $queryWithCache = static function (?string $url, string $queryOwner, string $queryType) use (&$lookups): ?array {
+            $key = ($url ?? '').'|'.$queryType.'|'.$queryOwner;
+            if (! array_key_exists($key, $lookups)) {
+                $lookups[$key] = $url === null
+                    ? app(DnsResolver::class)->queryRecords($queryOwner, $queryType)
+                    : self::queryRemote($url, $queryOwner, $queryType);
+            }
+
+            return $lookups[$key];
+        };
+
+        foreach ($records as [$owner, $type, $expected, $direct, $followChain]) {
             $matched = false;
             $remoteAnswered = false;
             foreach ([...$urls, null] as $url) {
-                $key = ($url ?? '').'|'.$type.'|'.$owner;
-                if (! array_key_exists($key, $lookups)) {
-                    $lookups[$key] = $url === null
-                        ? app(DnsResolver::class)->queryRecords($owner, $type)
-                        : self::queryRemote($url, $owner, $type);
+                if ($type === 'CNAME' && $followChain) {
+                    [$chainMatched, $answered] = self::matchesCnameChain($queryWithCache, $url, $owner, $expected);
+                    $remoteAnswered = $remoteAnswered || ($url !== null && $answered);
+                    if ($chainMatched) {
+                        $matched = true;
+                        break;
+                    }
+
+                    continue;
                 }
-                $answers = $lookups[$key];
+
+                $answers = $queryWithCache($url, $owner, $type);
                 $remoteAnswered = $remoteAnswered || ($url !== null && $answers !== null);
                 if (self::matches($answers ?? [], $owner, $type, $expected, $direct)) {
                     $matched = true;
@@ -90,6 +108,105 @@ final class DnsValidation
 
         return ['code' => 1, 'msg' => $urls === [] ? '本地 DCV 验证通过' : 'DCV 验证通过', 'errors' => []]
             + ($unreachable ? ['dns_tools_down' => true] : []);
+    }
+
+    /**
+     * 委托 CNAME 支持最多 8 跳链路追踪与防环，不阻塞多跳指向同一目标的场景。
+     *
+     * @param  callable(?string, string, string): ?array  $query
+     * @return array{0: bool, 1: bool} [matched, answered]
+     */
+    private static function matchesCnameChain(callable $query, ?string $url, string $owner, string $expected): array
+    {
+        $normalizedOwner = DnsHost::normalize($owner);
+        $normalizedExpected = DnsHost::normalize($expected);
+        if ($normalizedOwner === '' || $normalizedExpected === '') {
+            return [false, false];
+        }
+
+        $visited = [$normalizedOwner => true];
+        $current = $normalizedOwner;
+        $totalHops = 0;
+
+        while ($totalHops < self::MAX_CNAME_HOPS) {
+            $records = $query($url, $current, 'CNAME');
+            if ($records === null) {
+                return [false, false];
+            }
+
+            $step = self::followCnameRecords(
+                $current,
+                $records,
+                $visited,
+                $normalizedExpected,
+                self::MAX_CNAME_HOPS - $totalHops,
+            );
+            if ($step['hops'] === 0) {
+                return [false, true];
+            }
+            if ($step['matched']) {
+                return [true, true];
+            }
+            if ($step['loop']) {
+                return [false, true];
+            }
+
+            $totalHops += $step['hops'];
+            $current = $step['current'];
+        }
+
+        return [false, true];
+    }
+
+    /**
+     * @param  array<int, mixed>  $records
+     * @param  array<string, bool>  $visited
+     * @return array{hops: int, current: string, matched: bool, loop: bool}
+     */
+    private static function followCnameRecords(
+        string $start,
+        array $records,
+        array &$visited,
+        string $expected,
+        int $maxHops,
+    ): array {
+        $hops = 0;
+        $current = $start;
+
+        while ($hops < $maxHops) {
+            $candidates = [];
+            foreach ($records as $record) {
+                if (! is_array($record) || ($record['type'] ?? '') !== 'CNAME' || ! is_string($record['value'] ?? null)) {
+                    continue;
+                }
+                $target = DnsHost::normalize($record['value']);
+                if ($target === '') {
+                    continue;
+                }
+                $recordName = isset($record['name']) && is_string($record['name'])
+                    ? DnsHost::normalize($record['name'])
+                    : '';
+                if ($recordName !== '' ? $recordName === $current : $current === $start) {
+                    $candidates[] = $target;
+                }
+            }
+            if ($candidates === []) {
+                break;
+            }
+
+            $next = in_array($expected, $candidates, true) ? $expected : $candidates[0];
+            $hops++;
+            $current = $next;
+            if ($next === $expected) {
+                return ['hops' => $hops, 'current' => $current, 'matched' => true, 'loop' => false];
+            }
+            if (isset($visited[$next])) {
+                return ['hops' => $hops, 'current' => $current, 'matched' => false, 'loop' => true];
+            }
+            $visited[$next] = true;
+        }
+
+        return ['hops' => $hops, 'current' => $current, 'matched' => false, 'loop' => false];
     }
 
     private static function incomplete(): array

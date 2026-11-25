@@ -260,19 +260,24 @@
   // Toast 提示
   function showToast(message, type = "info") {
     const container = document.getElementById("toast-container");
+    if (!container) return;
     const toast = document.createElement("div");
     toast.className = `toast ${type}`;
-    toast.innerHTML = `
-            <span class="toast-message">${message}</span>
-            <span class="toast-close">&times;</span>
-        `;
 
-    container.appendChild(toast);
+    const messageEl = document.createElement("span");
+    messageEl.className = "toast-message";
+    messageEl.textContent = String(message ?? "");
 
-    // 点击关闭
-    toast.querySelector(".toast-close").addEventListener("click", () => {
+    const closeEl = document.createElement("span");
+    closeEl.className = "toast-close";
+    closeEl.textContent = "\u00d7";
+    closeEl.addEventListener("click", () => {
       toast.remove();
     });
+
+    toast.appendChild(messageEl);
+    toast.appendChild(closeEl);
+    container.appendChild(toast);
 
     // 自动关闭
     setTimeout(() => {
@@ -1095,6 +1100,8 @@
     );
   }
 
+  let verifyGeneration = 0;
+
   // 一次检测订单的全部 DNS 记录，弹窗可逐条查看实际查询与失败原因。
   async function performVerification() {
     const records = validationRows();
@@ -1102,8 +1109,11 @@
       showToast("验证信息不完整", "error");
       return;
     }
+    const currentGeneration = ++verifyGeneration;
     const validation = window.appState.validation;
+    window.appState.verifyingDns = true;
     setLoading(true, "recheck-btn");
+    setLoading(true, "test-validation-btn");
     for (const record of records) {
       delete record.checked;
       delete record.check_error;
@@ -1130,9 +1140,12 @@
           ? API.verifyDnsRow(record)
           : API.verifyDCV(record);
         const [result, issuance] = await Promise.all([
-          verification.catch(error => ({ checked: false, error: error.message })),
+          verification.catch(error => ({ checked: undefined, error: error.message })),
           issuanceByDomain.get(record.domain)
         ]);
+        if (currentGeneration !== verifyGeneration || window.appState.validation !== validation) {
+          return;
+        }
         const { error: checkError, notice: checkNotice, ...localResult } = result || {};
         Object.assign(record, localResult, {
           check_error: checkError || "",
@@ -1140,12 +1153,16 @@
           issuance_check: issuance
         });
       }));
-      if (window.appState.validation === validation) {
+      if (currentGeneration === verifyGeneration && window.appState.validation === validation) {
         renderCheckResults(records);
-        if (records.every(record => record.checked)) showToast("验证通过", "success");
+        if (records.every(record => record.checked === true)) showToast("验证通过", "success");
       }
     } finally {
-      setLoading(false, "recheck-btn");
+      if (currentGeneration === verifyGeneration) {
+        window.appState.verifyingDns = false;
+        setLoading(false, "recheck-btn");
+        setLoading(false, "test-validation-btn");
+      }
     }
   }
 
@@ -1202,8 +1219,8 @@
 
     // 每60秒刷新一次
     window.appState.autoRefreshTimer = setInterval(async () => {
-      // 页面不可见时跳过，减少无效请求
-      if (document.hidden) {
+      // 页面不可见或正在执行本地验证检测时跳过，避免覆盖检测中的状态
+      if (document.hidden || window.appState.verifyingDns) {
         return;
       }
       if (window.appState.step === 1) {

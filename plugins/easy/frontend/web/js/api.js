@@ -59,19 +59,38 @@ window.API = (function () {
     });
   }
 
+  function createTimeoutSignal(ms) {
+    if (
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+    ) {
+      return { signal: AbortSignal.timeout(ms), cancel() {} };
+    }
+    if (typeof AbortController !== "undefined") {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ms);
+      return { signal: controller.signal, cancel: () => clearTimeout(timer) };
+    }
+    return { signal: undefined, cancel() {} };
+  }
+
   // 正常 HTTP 响应立即采用，只有请求失败才切换节点。
   async function requestDetection(endpoints, body) {
     for (const endpoint of endpoints) {
       let response;
+      const timeout = createTimeoutSignal(15000);
       try {
-        response = await fetch(endpoint, {
+        const fetchOptions = {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          signal: AbortSignal.timeout(15000),
           body: JSON.stringify(body)
-        });
+        };
+        if (timeout.signal) fetchOptions.signal = timeout.signal;
+        response = await fetch(endpoint, fetchOptions);
       } catch {
         continue;
+      } finally {
+        timeout.cancel();
       }
       if (!response.ok) continue;
       try {
@@ -114,7 +133,12 @@ window.API = (function () {
     const result = readDcvResult(data, validation.domain);
     if (!result) throw new Error(data?.msg || "未获取到验证结果");
     return {
-      checked: result.matched === "true",
+      checked:
+        result.matched === "true"
+          ? true
+          : result.matched === "false"
+            ? false
+            : undefined,
       error:
         result.error ||
         (result.matched === "true"
@@ -142,6 +166,38 @@ window.API = (function () {
 
   const MAX_CNAME_HOPS = 8;
 
+  function isEmptyDnsResponse(data) {
+    if (!data) return false;
+    if (
+      data.data?.nxdomain === true ||
+      data.data?.nodata === true ||
+      /^(?:NOT_FOUND|NXDOMAIN|NODATA)$/i.test(String(data.error_code || ""))
+    ) {
+      return true;
+    }
+    const msg = typeof data.msg === "string" ? data.msg.trim() : "";
+    const isFailureMsg =
+      /(?:超时|timeout|不可用|unavailable|失败|fail|不合法|invalid|格式错误|频繁|rate\s*limit)/i.test(
+        msg
+      );
+    if (
+      data.code === 0 &&
+      Array.isArray(data.data?.records) &&
+      data.data.records.length === 0 &&
+      !isFailureMsg
+    ) {
+      return true;
+    }
+    return (
+      data.code === 0 &&
+      msg !== "" &&
+      !isFailureMsg &&
+      /(?:(?:未找到|没有找到|未查询到|不存在).*(?:DNS|解析|记录)|(?:查无|暂无|并无|无相关|^无)\s*(?:DNS\s*)?(?:解析)?记录)|no\s+(?:dns\s+)?records?\b|record\s+not\s+found|\b(?:nxdomain|nodata)\b/i.test(
+        msg
+      )
+    );
+  }
+
   function parseDnsQueryResponse(data) {
     if (data?.code === 1 && Array.isArray(data.data?.records)) {
       return {
@@ -150,11 +206,7 @@ window.API = (function () {
         error: ""
       };
     }
-    if (
-      data?.code === 0 &&
-      typeof data.msg === "string" &&
-      /未找到\s*DNS\s*记录/i.test(data.msg)
-    ) {
+    if (isEmptyDnsResponse(data)) {
       return { ok: true, records: [], error: "" };
     }
     return {
@@ -257,7 +309,7 @@ window.API = (function () {
       );
       if (!step.hops.length) {
         if (!chain.length) {
-          return { checked: false, detected_value: "", chain, error: "委托记录未配置" };
+          return { checked: false, detected_value: "", chain, error: "未检测到" };
         }
         return {
           checked: false,
@@ -387,17 +439,16 @@ window.API = (function () {
   async function verifyDnsRow(record) {
     if (!record.is_delegate) {
       const type = record.method.toUpperCase();
-      const result = await verifyDnsRecord(
+      return verifyDnsRecord(
         record.owner,
         type,
         record.value,
         type === "CNAME" || record.direct_txt
       );
-      return { ...result, checked: result.checked === true };
     }
     if (!record.delegation_target) {
       return {
-        checked: false,
+        checked: undefined,
         delegation_cname_checked: undefined,
         delegation_cname_detected: "",
         delegation_cname_error: "",
@@ -454,8 +505,15 @@ window.API = (function () {
     }
     const txtError =
       txt.checked === false && !txt.detected_value
-        ? "委托 TXT 记录未配置"
+        ? "系统尚未写入"
         : txt.error;
+
+    const checked =
+      directTxt || cname.checked === false || txt.checked === false
+        ? false
+        : ownerTxt.ok && cname.checked === true && txt.checked === true
+          ? true
+          : undefined;
 
     let error = "";
     if (directTxt) {
@@ -474,12 +532,18 @@ window.API = (function () {
       error = ownerTxt.error || "未获取到同名 TXT 查询结果";
     }
 
+    const multiHopText =
+      cname.chain.length > 1
+        ? `${normalizedOwner} → ${cname.detected_value}`
+        : "";
+    const notice = multiHopText
+      ? cname.checked === true
+        ? `检测到当前通过多跳 CNAME 链（${multiHopText}）指向委托目标`
+        : `检测到当前存在多跳 CNAME 链（${multiHopText}）`
+      : "";
+
     return {
-      checked:
-        cname.checked === true &&
-        txt.checked === true &&
-        ownerTxt.ok &&
-        !directTxt,
+      checked,
       delegation_cname_checked: cname.checked,
       delegation_cname_detected: cname.detected_value,
       delegation_cname_error: cname.error,
@@ -490,7 +554,7 @@ window.API = (function () {
         ? `检测到 ${record.owner} 存在同名 TXT 记录，请删除后再配置 CNAME`
         : "",
       error,
-      notice: ""
+      notice
     };
   }
 

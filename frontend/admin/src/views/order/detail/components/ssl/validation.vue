@@ -722,6 +722,8 @@ async function verifyItem() {
         currentCheckItem.value = newItem;
       }
     }
+  } catch {
+    message("检测失败，请稍后重试", { type: "error" });
   } finally {
     isChecking.value = false;
   }

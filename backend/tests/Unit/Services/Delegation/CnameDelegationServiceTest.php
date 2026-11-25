@@ -700,33 +700,40 @@ test('多域名子域独立保存状态且与根域共用 label，保留已有�
         ->and($this->service->createOrGet($user->id, 'api.example.com', '_certum')->target_fqdn)->toBe($legacy->target_fqdn);
 });
 
-test('切换默认代理域后新建子域委托沿用根域仍在用的有效代理域，根域代理失效时回落默认域', function () {
+test('切换默认代理域后自动续签新建子域沿用根域原代理域，手工新建使用当前新默认代理域', function () {
     $user = $this->createTestUser();
     $root = $this->service->createOrGet($user->id, 'example.com', '_certum');
     expect($root->proxy_domain)->toBe('proxy.example.com');
 
-    // 新增并切换到新默认代理域，旧代理域仍在配置中
+    // 新增并切换到新默认代理域，旧代理域仍在配置中（即使根域委托当前 valid=false 也不影响自动续签继承原域）
+    $root->update(['valid' => false]);
     configureCnameDelegationProxyDomain('new.example.net');
 
-    $www = $this->service->createOrGet($user->id, 'www.example.com', '_certum');
+    // 手工发起：使用当前新默认代理域
+    $manualSub = $this->service->createOrGet($user->id, 'manual.example.com', '_certum');
+    expect($manualSub->label)->toBe($root->label)
+        ->and($manualSub->proxy_domain)->toBe('new.example.net');
+
+    // 自动续签发起（inheritRootProxyDomain=true）：沿用根域原代理域
+    $www = $this->service->createOrGet($user->id, 'www.example.com', '_certum', inheritRootProxyDomain: true);
     expect($www->label)->toBe($root->label)
         ->and($www->proxy_domain)->toBe('proxy.example.com')
         ->and($www->target_fqdn)->toBe($root->target_fqdn);
 
-    // 根域指向已移除配置的旧代理域时，新建子域回落当前默认域
+    // 根域指向已移除配置的旧代理域时，自动续签新建子域安全回落当前默认域
     $root->update(['proxy_domain' => 'retired.example.org']);
-    $api = $this->service->createOrGet($user->id, 'api.example.com', '_certum');
+    $api = $this->service->createOrGet($user->id, 'api.example.com', '_certum', inheritRootProxyDomain: true);
     expect($api->label)->toBe($root->label)
         ->and($api->proxy_domain)->toBe('new.example.net');
 
     // 根域 proxy_domain 为 null（旧版升级遗留）或畸形域名时，安全回落默认域不抛 TypeError/InvalidArgumentException
     $root->update(['proxy_domain' => null]);
-    $mail = $this->service->createOrGet($user->id, 'mail.example.com', '_certum');
+    $mail = $this->service->createOrGet($user->id, 'mail.example.com', '_certum', inheritRootProxyDomain: true);
     expect($mail->label)->toBe($root->label)
         ->and($mail->proxy_domain)->toBe('new.example.net');
 
     $root->update(['proxy_domain' => 'invalid domain!!']);
-    $cdn = $this->service->createOrGet($user->id, 'cdn.example.com', '_certum');
+    $cdn = $this->service->createOrGet($user->id, 'cdn.example.com', '_certum', inheritRootProxyDomain: true);
     expect($cdn->label)->toBe($root->label)
         ->and($cdn->proxy_domain)->toBe('new.example.net');
 });

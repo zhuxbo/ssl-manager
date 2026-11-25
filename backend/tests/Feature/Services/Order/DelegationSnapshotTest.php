@@ -2,11 +2,19 @@
 
 use App\Exceptions\ApiResponseException;
 use App\Models\CnameDelegation;
+use App\Models\DeployToken;
+use App\Models\DomainValidationRecord;
+use App\Models\ErrorLog;
+use App\Models\ProductPrice;
+use App\Models\Setting;
 use App\Services\Order\Action;
 use App\Services\Order\Api\Api;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Queue;
+use Tests\Traits\ActsAsUser;
 use Tests\Traits\CreatesTestData;
 
-uses(CreatesTestData::class);
+uses(ActsAsUser::class, CreatesTestData::class);
 
 beforeEach(function () {
     $this->configureTestDelegationProxyDomain();
@@ -140,3 +148,182 @@ test('单域名旧 SAN 主机切到根域写法仍保留冻结目标和写入状
     ['digicert', '_dnsauth', 'example.com', '_dnsauth', 1],
     ['certum', '_certum', 'www.example.com', '_certum.www', 2],
 ]);
+
+test('Certum 单域名共享根域 TXT 轮换时同步更新 www 兄弟条目并清除已写标记', function (array $wwwUpstreamRow) {
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'certum', 'total_max' => 1]));
+    $root = $this->createTestDelegation($user, ['zone' => 'example.com', 'prefix' => '_certum']);
+    $www = $this->createTestDelegation($user, ['zone' => 'www.example.com', 'prefix' => '_certum']);
+    $cert = $this->createTestCert($order, [
+        'status' => 'processing',
+        'api_id' => 'certum-rot-1',
+        'common_name' => 'example.com',
+        'alternative_names' => 'example.com,www.example.com',
+        'dcv' => ['method' => 'TXT', 'is_delegate' => true, 'ca' => 'certum'],
+        'validation' => [
+            [
+                'domain' => 'example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'OldSharedToken',
+                'is_delegate' => true, 'delegation_id' => $root->id, 'delegation_zone' => 'example.com',
+                'delegation_target' => $root->target_fqdn, 'auto_txt_written' => true, 'auto_txt_written_at' => '2026-01-01 00:00:00',
+            ],
+            [
+                'domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum.www', 'value' => 'OldSharedToken',
+                'is_delegate' => true, 'delegation_id' => $www->id, 'delegation_zone' => 'www.example.com',
+                'delegation_target' => $www->target_fqdn, 'auto_txt_written' => true, 'auto_txt_written_at' => '2026-01-01 00:00:00',
+            ],
+        ],
+    ]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn([
+        'code' => 1,
+        'data' => [
+            'status' => 'processing',
+            'dcv' => ['method' => 'TXT'],
+            'validation' => [
+                ['domain' => 'example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'NewSharedToken'],
+                $wwwUpstreamRow,
+            ],
+        ],
+    ]);
+    app()->instance(Api::class, $api);
+
+    app(Action::class)->sync($order->id, true);
+
+    $rows = collect($cert->fresh()->validation)->keyBy('domain');
+    expect($rows['example.com']['value'])->toBe('NewSharedToken')
+        ->and($rows['www.example.com']['value'])->toBe('NewSharedToken')
+        ->and($rows['example.com'])->not->toHaveKey('auto_txt_written')
+        ->and($rows['www.example.com'])->not->toHaveKey('auto_txt_written')
+        ->and($rows['www.example.com']['host'])->toBe('_certum.www');
+})->with([
+    'www 带根域 _certum 无 value' => [['domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum']],
+    'www 无 host 无 value（沿用本地 _certum.www）' => [['domain' => 'www.example.com', 'method' => 'txt']],
+]);
+
+test('跨租户越权请求不会篡改他人验证退避记录或委托 TXT 已写标记', function () {
+    Queue::fake();
+    Cache::store('runtime')->flush();
+    $victim = $this->createTestUser();
+    $attacker = $this->createTestUser();
+    $product = $this->createTestProduct(['ca' => 'sectigo', 'total_max' => 1, 'validation_methods' => ['txt', 'http', 'delegation']]);
+    $order = $this->createTestOrder($victim, $product);
+    $delegation = $this->createTestDelegation($victim, ['zone' => 'example.com', 'prefix' => '_pki-validation', 'valid' => true]);
+    $cert = $this->createTestCert($order, [
+        'status' => 'processing',
+        'api_id' => 'sec-order-1',
+        'common_name' => '*.example.com',
+        'alternative_names' => '*.example.com',
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'sectigo'],
+        'validation' => [[
+            'domain' => '*.example.com', 'method' => 'txt', 'host' => '_pki-validation', 'value' => 'Tok',
+            'is_delegate' => true, 'delegation_id' => $delegation->id, 'delegation_zone' => 'example.com',
+            'delegation_target' => $delegation->target_fqdn, 'auto_txt_written' => true, 'auto_txt_written_at' => '2026-01-01 00:00:00',
+        ]],
+    ]);
+    DomainValidationRecord::create([
+        'order_id' => $order->id,
+        'last_check_at' => now()->subHour(),
+        'next_check_at' => now()->addHours(6),
+    ]);
+
+    $this->actingAsUser($attacker)->postJson("/api/order/revalidate/{$order->id}")
+        ->assertOk()->assertJsonPath('code', 0)->assertJsonPath('msg', '订单或相关数据不存在');
+    $this->actingAsUser($attacker)->postJson("/api/order/update-dcv/{$order->id}", ['method' => 'txt'])
+        ->assertOk()->assertJsonPath('code', 0)->assertJsonPath('msg', '订单或相关数据不存在');
+    $this->actingAsUser($attacker)->postJson('/api/order/batch-revalidate', ['ids' => [$order->id]])
+        ->assertOk()->assertJsonPath('code', 0)->assertJsonPath('msg', '没有可以验证的订单');
+
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeTrue()
+        ->and($cert->fresh()->validation[0]['auto_txt_written'])->toBeTrue();
+});
+
+test('同租户请求被兼容性或 60 秒冷却守卫拦截时保留验证退避与已写标记', function () {
+    Queue::fake();
+    Cache::store('runtime')->flush();
+    $victim = $this->createTestUser();
+    $product = $this->createTestProduct(['ca' => 'sectigo', 'total_max' => 1, 'validation_methods' => ['txt', 'http', 'delegation']]);
+    $order = $this->createTestOrder($victim, $product);
+    $delegation = $this->createTestDelegation($victim, ['zone' => 'example.com', 'prefix' => '_pki-validation', 'valid' => true]);
+    $cert = $this->createTestCert($order, [
+        'status' => 'processing',
+        'api_id' => 'sec-order-2',
+        'common_name' => '*.example.com',
+        'alternative_names' => '*.example.com',
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'sectigo'],
+        'validation' => [[
+            'domain' => '*.example.com', 'method' => 'txt', 'host' => '_pki-validation', 'value' => 'Tok',
+            'is_delegate' => true, 'delegation_id' => $delegation->id, 'delegation_zone' => 'example.com',
+            'delegation_target' => $delegation->target_fqdn, 'auto_txt_written' => true, 'auto_txt_written_at' => '2026-01-01 00:00:00',
+        ]],
+    ]);
+    DomainValidationRecord::create([
+        'order_id' => $order->id,
+        'last_check_at' => now()->subHour(),
+        'next_check_at' => now()->addHours(6),
+    ]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('revalidate')->once()->with($order->id)->andReturn(['code' => 1]);
+    app()->instance(Api::class, $api);
+
+    // 兼容性拒绝（通配符选 http）：不破坏退避与已写标记
+    $this->actingAsUser($victim)->postJson("/api/order/update-dcv/{$order->id}", ['method' => 'http'])
+        ->assertOk()->assertJsonPath('code', 0);
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeTrue()
+        ->and($cert->fresh()->validation[0]['auto_txt_written'])->toBeTrue();
+
+    // 首次合法人工点击：清除标记并删除退避记录
+    $this->actingAsUser($victim)->postJson("/api/order/revalidate/{$order->id}")
+        ->assertOk()->assertJsonPath('code', 1);
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeFalse()
+        ->and($cert->fresh()->validation[0])->not->toHaveKey('auto_txt_written');
+
+    // 重新写回标记与退避后，60s 冷却期内的重复点击被拦截，不得删除新写入的标记与退避
+    $cert->update(['validation' => [array_merge($cert->fresh()->validation[0], ['auto_txt_written' => true])]]);
+    DomainValidationRecord::create(['order_id' => $order->id, 'last_check_at' => now(), 'next_check_at' => now()->addMinute()]);
+
+    $this->actingAsUser($victim)->postJson("/api/order/revalidate/{$order->id}")
+        ->assertOk()->assertJsonPath('code', 0);
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeTrue()
+        ->and($cert->fresh()->validation[0]['auto_txt_written'])->toBeTrue();
+});
+
+test('Deploy 更新入口在默认委托代理域未配置时返回统一业务错误且不写异常日志', function () {
+    ErrorLog::query()->delete();
+    Setting::setValue('delegation', 'delegationDomain', '');
+
+    $user = $this->createTestUser(['balance' => '500.00']);
+    $token = DeployToken::factory()->create(['user_id' => $user->id]);
+    $product = $this->createTestProduct([
+        'ca' => 'sectigo',
+        'total_max' => 1,
+        'reissue' => 1,
+        'renew' => 1,
+        'validation_methods' => ['txt', 'delegation'],
+    ]);
+    ProductPrice::firstOrCreate(
+        ['product_id' => $product->id, 'level_code' => $user->level_code, 'period' => 12],
+        ['price' => '100.00', 'alternative_standard_price' => '0.00', 'alternative_wildcard_price' => '0.00'],
+    );
+    $order = $this->createTestOrder($user, $product, ['period_till' => now()->addDays(60)]);
+    $this->createTestCert($order, [
+        'status' => 'active',
+        'common_name' => 'sub.example.com',
+        'alternative_names' => 'sub.example.com',
+        'issued_at' => now()->subDays(30),
+        'expires_at' => now()->addDays(60),
+    ]);
+
+    $this->withHeaders(['Authorization' => "Bearer {$token->token}"])
+        ->postJson('/api/deploy', [
+            'order_id' => $order->id,
+            'domains' => 'sub.example.com',
+            'validation_method' => 'delegation',
+        ])
+        ->assertOk()
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', '默认委托代理域未配置或配置无效');
+
+    expect(ErrorLog::count())->toBe(0);
+});

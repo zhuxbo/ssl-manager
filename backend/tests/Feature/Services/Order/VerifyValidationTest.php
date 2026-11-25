@@ -510,3 +510,94 @@ test('多域名缺少其他 SAN 的挑战不能凭根域通过', function (strin
     $result = VerifyUtil::verifyValidation([['domain' => 'example.com', 'method' => 'txt', 'host' => '_token', 'value' => 'Token']], 'sectigo', false, [], $domains);
     expect($result)->toMatchArray(['code' => 0, 'sync_required' => true]);
 })->with(['example.com,www.example.com', 'example.com,*.example.com']);
+
+test('委托验证与委托健康探测均支持多跳 CNAME 链且防循环指向', function () {
+    setDnsToolsUrls([]);
+    $owner = '_pki-validation.example.com';
+    $mid = 'mid.example.com';
+    $target = 'label.proxy.test';
+
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldReceive('queryRecords')->once()->with($owner, 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => $mid.'.'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with($mid, 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => $target.'.'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with($target, 'TXT')->andReturn([
+        ['name' => $target, 'type' => 'TXT', 'value' => 'HopToken'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with('_pki-validation.loop.example.com', 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => 'loop-b.example.com.'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with('loop-b.example.com', 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => '_pki-validation.loop.example.com.'],
+    ]);
+    $resolver->shouldReceive('cnameRecords')->once()->with($owner)->andReturn([$mid.'.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with($mid)->andReturn([$target.'.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with('_pki-validation.loop.example.com')->andReturn(['loop-b.example.com.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with('loop-b.example.com')->andReturn(['_pki-validation.loop.example.com.']);
+    app()->instance(DnsResolver::class, $resolver);
+
+    $validation = [[
+        'domain' => 'example.com',
+        'method' => 'txt',
+        'value' => 'HopToken',
+        'delegation_zone' => 'example.com',
+        'delegation_id' => 1,
+        'delegation_target' => $target,
+    ]];
+    $loopValidation = [[
+        'domain' => 'loop.example.com',
+        'method' => 'txt',
+        'value' => 'HopToken',
+        'delegation_zone' => 'loop.example.com',
+        'delegation_id' => 2,
+        'delegation_target' => $target,
+    ]];
+    expect(VerifyUtil::verifyValidation($validation, 'sectigo', true, ['method' => 'txt', 'is_delegate' => true], 'example.com')['code'])->toBe(1)
+        ->and(VerifyUtil::verifyValidation($loopValidation, 'sectigo', true, ['method' => 'txt', 'is_delegate' => true], 'loop.example.com')['code'])->toBe(0)
+        ->and(VerifyUtil::verifyCnameDelegationDetailed($owner, $target))->toBe(['matched' => true, 'authoritative' => true])
+        ->and(VerifyUtil::verifyCnameDelegationDetailed('_pki-validation.loop.example.com', $target))->toBe(['matched' => false, 'authoritative' => true]);
+});
+
+test('多跳 CNAME 链在中间跳超时或不可达时返回非权威结果且标记 dns_tools_down，不误判为配置错误', function () {
+    setDnsToolsUrls(['https://dnstool1.test']);
+    Http::preventStrayRequests();
+    $owner = '_pki-validation.example.com';
+    $mid = 'mid.cdn.example.net';
+    $target = 'label.proxy.test';
+
+    Http::fake([
+        'https://dnstool1.test/api/dns/query' => function (Request $req) use ($owner, $mid) {
+            if ($req['domain'] === $owner && $req['type'] === 'CNAME') {
+                return Http::response(['code' => 1, 'data' => ['records' => [['name' => $owner, 'type' => 'CNAME', 'value' => $mid]]]]);
+            }
+            throw new ConnectionException('hop 1 timeout');
+        },
+    ]);
+
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldReceive('cnameRecords')->once()->with($owner)->andReturn([$mid.'.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with($mid)->andReturn(null);
+    $resolver->shouldReceive('queryRecords')->once()->with($owner, 'CNAME')->andReturn([['type' => 'CNAME', 'value' => $mid.'.']]);
+    $resolver->shouldReceive('queryRecords')->once()->with($mid, 'CNAME')->andReturn(null);
+    app()->instance(DnsResolver::class, $resolver);
+
+    // Guzzle Client in verifyCnameDelegationDetailed hits dnstool1.test (unresolvable in container -> ConnectException -> null),
+    // then local resolver returns hop 0 = [$mid] and hop 1 = null -> must return authoritative=false (unreachable)!
+    expect(VerifyUtil::verifyCnameDelegationDetailed($owner, $target))
+        ->toBe(['matched' => false, 'authoritative' => false]);
+
+    $validation = [[
+        'domain' => 'example.com',
+        'method' => 'txt',
+        'value' => 'HopToken',
+        'delegation_zone' => 'example.com',
+        'delegation_id' => 1,
+        'delegation_target' => $target,
+    ]];
+    $dcvResult = VerifyUtil::verifyValidation($validation, 'sectigo', true, ['method' => 'txt', 'is_delegate' => true], 'example.com');
+    expect($dcvResult['code'])->toBe(0)
+        ->and($dcvResult['dns_tools_down'] ?? false)->toBeTrue();
+});

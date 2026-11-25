@@ -807,33 +807,52 @@ test("admin/user 订单验证弹窗保留本地错误提示，且绝不覆写 CA
   }
 });
 
-test("委托验证收到外部「未找到 DNS 记录」时判定为委托记录未配置而非未能确认", async () => {
+test("委托验证收到外部无记录响应时判定为未检测到而非未能确认，且兼容多种空记录响应格式", async () => {
   const owner = "_pki-validation.mengpengkeji.com";
   const target = "8401ac42a40619aec91d2bb340f5d161.autohttps.net";
   const token = "zV3Z2P3gT2ZKOYUWCctORw==";
-  const query = cachedDcvDnsQuery([], async (_url, { domain, type }) => {
-    if (domain === target && type === "TXT") {
-      return {
-        code: 1,
-        data: { records: [{ name: target, type: "TXT", value: token }] }
-      };
-    }
-    return {
+  for (const emptyPayload of [
+    {
       code: 0,
       msg: "未找到 DNS 记录",
-      errors: [{ domain, type }]
-    };
-  });
+      errors: [{ domain: owner, type: "CNAME" }]
+    },
+    { code: 0, msg: "No DNS records found" },
+    { code: 0, error_code: "NXDOMAIN", msg: "Domain record missing" },
+    { code: 0, msg: "查询完成", data: { records: [] } }
+  ]) {
+    const query = cachedDcvDnsQuery([], async (_url, { domain, type }) => {
+      if (domain === target && type === "TXT") {
+        return {
+          code: 1,
+          data: { records: [{ name: target, type: "TXT", value: token }] }
+        };
+      }
+      return emptyPayload;
+    });
 
-  const result = await verifyDcvDelegation(query, owner, target, token);
-  assert.equal(result.checked, false);
-  assert.equal(result.delegation_cname_checked, false);
-  assert.equal(result.delegation_cname_detected, "");
-  assert.equal(result.delegation_cname_error, "委托记录未配置");
-  assert.equal(result.delegation_txt_checked, true);
-  assert.equal(result.delegation_txt_detected, token);
-  assert.equal(result.delegation_txt_conflict, "");
-  assert.equal(result.check_error, "委托记录未配置");
+    const result = await verifyDcvDelegation(query, owner, target, token);
+    assert.equal(result.checked, false);
+    assert.equal(result.delegation_cname_checked, false);
+    assert.equal(result.delegation_cname_detected, "");
+    assert.equal(result.delegation_cname_error, "未检测到");
+    assert.equal(result.delegation_txt_checked, true);
+    assert.equal(result.delegation_txt_detected, token);
+    assert.equal(result.delegation_txt_conflict, "");
+    assert.equal(result.check_error, "未检测到");
+    assert.equal(result.check_notice, "");
+  }
+
+  for (const nonEmptyError of [
+    { code: 0, msg: "无权限查询 DNS 记录" },
+    { code: 0, msg: "暂无节点可查询 DNS" }
+  ]) {
+    const query = cachedDcvDnsQuery([], async () => nonEmptyError);
+    const result = await verifyDcvDelegation(query, owner, target, token);
+    assert.equal(result.checked, undefined);
+    assert.equal(result.delegation_cname_checked, undefined);
+    assert.equal(result.check_error, nonEmptyError.msg);
+  }
 });
 
 test("委托验证支持追踪多跳 CNAME 链，识别指向错误与循环指向，并在目标 TXT 查询异常时复用链上结果", async () => {
@@ -885,6 +904,10 @@ test("委托验证支持追踪多跳 CNAME 链，识别指向错误与循环指�
   assert.equal(ok.delegation_cname_detected, `${mid} → ${target}`);
   assert.equal(ok.delegation_txt_checked, true);
   assert.equal(ok.check_error, "");
+  assert.equal(
+    ok.check_notice,
+    `检测到当前通过多跳 CNAME 链（${owner} → ${mid} → ${target}）指向委托目标`
+  );
 
   // 2. CNAME 链已命中但目标直查失败时，复用 owner TXT 链上的目标 TXT
   const fallbackTxtQuery = cachedDcvDnsQuery(
@@ -1194,7 +1217,7 @@ test("委托验证覆盖省略 name 的多跳 CNAME、跳数上限、中途失�
   assert.equal(midFail.delegation_cname_error, "上游 DNS 超时");
   assert.equal(midFail.check_error, "上游 DNS 超时");
 
-  // 4. 目标 TXT 权威无记录报「委托 TXT 记录未配置」，ownerTxt 兜底只认 name === target
+  // 4. 目标 TXT 权威无记录报「系统尚未写入」，ownerTxt 兜底只认 name === target
   const missingTargetTxt = cachedDcvDnsQuery(
     [],
     async (_url, { domain, type }) => {
@@ -1218,8 +1241,8 @@ test("委托验证覆盖省略 name 的多跳 CNAME、跳数上限、中途失�
   );
   assert.equal(missingTxtRes.checked, false);
   assert.equal(missingTxtRes.delegation_txt_checked, false);
-  assert.equal(missingTxtRes.delegation_txt_error, "委托 TXT 记录未配置");
-  assert.equal(missingTxtRes.check_error, "委托 TXT 记录未配置");
+  assert.equal(missingTxtRes.delegation_txt_error, "系统尚未写入");
+  assert.equal(missingTxtRes.check_error, "系统尚未写入");
 
   const nonDirectFallback = cachedDcvDnsQuery(
     [],

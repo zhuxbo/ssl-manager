@@ -195,7 +195,7 @@ class EasyController extends Controller
 
         if ($order->latestCert->status === 'processing') {
             try {
-                $action->revalidate($order->order_id);
+                $action->revalidate($order->order_id, true);
             } catch (ApiResponseException $e) {
                 $result = $e->getApiResponse();
                 if ($result['code'] === 0) {

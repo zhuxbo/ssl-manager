@@ -285,7 +285,23 @@ class AutoDcvTxtService
             $delegation = $this->delegationService->findExact($order->user_id, $requiredZone, $prefix);
             $previousId = $item['delegation_id'] ?? null;
             if (! $delegation && $previousId && ($cert->dcv['is_delegate'] ?? false)) {
-                $delegation = $this->delegationService->createOrGet($order->user_id, $requiredZone, $prefix);
+                try {
+                    $delegation = $this->delegationService->createOrGet(
+                        $order->user_id,
+                        $requiredZone,
+                        $prefix,
+                        inheritRootProxyDomain: in_array($cert->channel ?? '', ['auto', 'deploy'], true),
+                    );
+                } catch (\RuntimeException $e) {
+                    $error = $e->getMessage();
+                    Log::warning("订单 #$order->id validation[$index] 创建委托记录失败", [
+                        'order_id' => $order->id,
+                        'zone' => $requiredZone,
+                        'error' => $error,
+                    ]);
+
+                    continue;
+                }
             }
             if (! $delegation) {
                 $error = '未匹配到委托配置';

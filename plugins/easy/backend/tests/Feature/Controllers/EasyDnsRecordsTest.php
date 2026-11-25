@@ -2,14 +2,19 @@
 
 use App\Models\Cert;
 use App\Models\CnameDelegation;
+use App\Models\DomainValidationRecord;
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\Task;
 use App\Models\User;
+use App\Services\Order\Api\Api;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Queue;
 use Plugins\Easy\Models\Agiso;
 use Tests\TestCase;
+use Tests\Traits\CreatesTestData;
 
-uses(TestCase::class, RefreshDatabase::class);
+uses(TestCase::class, CreatesTestData::class, RefreshDatabase::class);
 
 function easyDnsOrder(string $ca, int $totalMax): array
 {
@@ -125,3 +130,41 @@ test('多域根和通配符虽然主机相同，缺少其中一个 SAN 不能借
         ->and(array_column($records, 'owner'))->toBe(['_certum.example.com', '_certum.example.com'])
         ->and(array_column($records, 'value'))->toBe(['wildcard-token', '']);
 })->with([true, false]);
+
+test('简易申请手动点击重新验证会清除委托 TXT 已写标记并重置验证退避', function () {
+    Queue::fake();
+    $this->configureTestDelegationProxyDomain('current.test');
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('revalidate')->once()->andReturn(['code' => 1]);
+    app()->instance(Api::class, $api);
+
+    [$cert, $params, $user] = easyDnsOrder('sectigo', 1);
+    $cert->update(['api_id' => 'upstream-order-1']);
+    $bound = CnameDelegation::create([
+        'user_id' => $user->id, 'zone' => 'example.com', 'prefix' => '_pki-validation',
+        'label' => md5('example.com'), 'proxy_domain' => 'current.test',
+    ]);
+    $cert->update([
+        'status' => 'processing',
+        'alternative_names' => 'example.com',
+        'dcv' => ['method' => 'TXT', 'ca' => 'sectigo', 'is_delegate' => true],
+        'validation' => [[
+            'domain' => 'example.com', 'method' => 'txt', 'host' => '_pki-validation', 'value' => 'Tok',
+            'delegation_id' => $bound->id, 'delegation_zone' => 'example.com',
+            'delegation_target' => "$bound->label.current.test",
+            'auto_txt_written' => true, 'auto_txt_written_at' => '2026-01-01 00:00:00',
+        ]],
+    ]);
+    DomainValidationRecord::create([
+        'order_id' => $cert->order_id,
+        'last_check_at' => now()->subHour(),
+        'next_check_at' => now()->addHours(6),
+    ]);
+
+    $this->postJson('/api/easy/revalidate', $params)->assertOk()->assertJsonPath('code', 1);
+
+    expect(DomainValidationRecord::where('order_id', $cert->order_id)->exists())->toBeFalse()
+        ->and($cert->fresh()->validation[0])->not->toHaveKey('auto_txt_written')
+        ->and(Task::where('order_id', $cert->order_id)->orderBy('action')->pluck('action')->all())->toBe(['delegation', 'sync']);
+});

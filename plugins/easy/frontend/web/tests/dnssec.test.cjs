@@ -241,10 +241,59 @@ test('简易申请弹窗本地 check_error 与上游 CA validation.error 隔离�
     domain: 'example.com', method: 'txt', owner: '_certum.example.com',
     is_delegate: true, delegation_target: 'id1.proxy.test', value: 'Token'
   });
-  assert.equal(delegated.checked, false);
+  assert.equal(delegated.checked, undefined);
   assert.equal(delegated.delegation_cname_checked, true);
   assert.equal(delegated.delegation_txt_checked, true);
   assert.match(delegated.error, /上游 DNS 超时/);
+});
+
+test('简易申请并发重检隐式丢弃旧结果，且 showToast 使用纯文本防 XSS', async () => {
+  const { window, document, context } = setup([]);
+  const appended = [];
+  document.createElement = tag => ({
+    tag, className: '', textContent: '', children: [],
+    appendChild(child) { this.children.push(child); },
+    addEventListener() {}, remove() {}
+  });
+  document.getElementById('toast-container').appendChild = el => appended.push(el);
+
+  const main = fs.readFileSync(path.join(root, 'js/main.js'), 'utf8');
+  const toastStart = main.indexOf('  // Toast 提示');
+  vm.runInContext(main.slice(toastStart, main.indexOf('  // 设置加载状态', toastStart)), context);
+  context.setTimeout = () => 0;
+  context.showToast('<img src=x onerror=alert(1)>', 'error');
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].children[0].textContent, '<img src=x onerror=alert(1)>');
+  assert.equal('innerHTML' in appended[0], false);
+
+  const start = main.indexOf('  function updateCheckDialog(');
+  vm.runInContext(main.slice(start, main.indexOf('  // 关闭弹窗', start)), context);
+  const row = { domain: 'example.com', method: 'txt', owner: '_pki-validation.example.com', value: 'Token' };
+  window.appState.cert = { dcv: { method: 'txt', is_delegate: false } };
+  window.appState.validation = row;
+  window.appState.dnsRecords = [row];
+
+  const resolvers = [];
+  context.API = {
+    verifyIssuance: async () => ({}),
+    verifyDnsRow: () => new Promise(resolve => resolvers.push(resolve))
+  };
+
+  const firstRun = context.performVerification();
+  const secondRun = context.performVerification();
+  assert.equal(resolvers.length, 2);
+
+  // 新一轮先返回通过，旧一轮晚返回失败，旧结果不得覆盖新结果
+  resolvers[1]({ checked: true, detected_value: 'Token', error: '', notice: '' });
+  await secondRun;
+  assert.equal(row.checked, true);
+  assert.equal(window.appState.verifyingDns, false);
+
+  resolvers[0]({ checked: false, detected_value: 'Old', error: '旧失败', notice: '' });
+  await firstRun;
+  assert.equal(row.checked, true);
+  assert.equal(row.detected_value, 'Token');
+  assert.equal(row.check_error, '');
 });
 
 test('简易申请 DNS 展示与复制对齐主程序：按 (owner, type, value) 去重、按 (type, value) 归组并过滤未就绪记录', () => {

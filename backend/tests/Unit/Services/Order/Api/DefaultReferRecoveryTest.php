@@ -82,6 +82,7 @@ function referRecoveryParams(): array
 }
 
 beforeEach(function () {
+    Cache::store('runtime')->flush();
     Cache::put('setting:group_name:ca', ['url' => 'https://upstream.test/api/v2', 'token' => 'tok'], 60);
     LogBuffer::clear();
 });
@@ -164,7 +165,7 @@ test('超时或网关中断且仍有锁内预算时按需反查恢复', function
         ->and($result['data']['api_id'])->toBe('existing-order')
         ->and($result['recovered'])->toBeTrue()
         ->and($sdk->history)->toHaveCount(3)
-        ->and($sdk->configs[1]['timeout'])->toBe(5)
+        ->and($sdk->configs[1]['timeout'])->toBe(29)
         ->and($sdk->configs[2]['timeout'])->toBe(29);
 })->with([
     'ConnectException' => [new ConnectException('cURL error 28', new Request('POST', 'https://upstream.test/api/v2/reissue'))],
@@ -204,7 +205,7 @@ test('锁内 45s 墙钟预算按已消耗时长严格扣减，耗尽时不再反
         ->and($res1['msg'])->toBe('上游连接超时，请稍后重试')
         ->and($exhausted->history)->toHaveCount(1);
 
-    // 场景 2：POST 耗 38s 返回冲突，lookup 耗 2s，则 lookup=5s、get=5s，总墙钟 <= 45s
+    // 场景 2：独立订单 POST 耗 38s 返回冲突，lookup 耗 2s，则 lookup=6s、get=5s，总墙钟 <= 45s
     $tight = new ReferRecoverySdk(
         [
             ['code' => 0, 'msg' => 'Refer id already exists'],
@@ -213,11 +214,11 @@ test('锁内 45s 墙钟预算按已消耗时长严格扣减，耗尽时不再反
         ],
         [1000.0, 1038.0, 1040.0]
     );
-    $res2 = referRecoveryApi($tight)->new(referRecoveryParams());
+    $res2 = referRecoveryApi($tight)->new(['refer_id' => 'tight-refer'] + referRecoveryParams());
     expect($res2['code'])->toBe(1)
         ->and($res2['recovered'])->toBeTrue()
         ->and($tight->configs[0]['timeout'])->toBe(45)
-        ->and($tight->configs[1]['timeout'])->toBe(5)
+        ->and($tight->configs[1]['timeout'])->toBe(6)
         ->and($tight->configs[2]['timeout'])->toBe(5);
 });
 
@@ -281,4 +282,128 @@ test('空 refer_id 不发请求', function () {
     $params['refer_id'] = '';
     expect(referRecoveryApi($sdk)->reissue($params)['code'])->toBe(0)
         ->and($sdk->history)->toBeEmpty();
+});
+
+test('首次提交耗满 45s 读超时后，下次重试优先按 refer_id 反查认领且不重复 POST', function () {
+    // 第 1 次尝试：慢速 CA（如 Certum）耗满 45s 超时，当轮不越锁反查，但记录待核查标记
+    $first = new ReferRecoverySdk(
+        [new ConnectException('cURL error 28', new Request('POST', 'https://upstream.test/api/v2/new'))],
+        [1000.0, 1045.0]
+    );
+    $res1 = referRecoveryApi($first)->new(referRecoveryParams());
+    expect($res1['code'])->toBe(0)
+        ->and($first->configs[0]['timeout'])->toBe(45)
+        ->and($first->history)->toHaveCount(1);
+
+    // 第 2 次重试（如 ReconcilePendingCommand）：新 45s 预算内反查可享完整 45s 上限（兼容慢速 CA 反查耗时 20s），零重复 POST
+    $retry = new ReferRecoverySdk(
+        [
+            ['code' => 1, 'data' => ['order_id' => 'slow-certum-order']],
+            ['code' => 1, 'data' => ['status' => 'processing', 'csr' => 'original-csr', 'cert_apply_status' => 1]],
+        ],
+        [2000.0, 2020.0]
+    );
+    $res2 = referRecoveryApi($retry)->new(referRecoveryParams());
+    expect($res2['code'])->toBe(1)
+        ->and($res2['recovered'])->toBeTrue()
+        ->and($res2['data']['api_id'])->toBe('slow-certum-order')
+        ->and($retry->configs[0]['timeout'])->toBe(45)
+        ->and($retry->configs[1]['timeout'])->toBe(25)
+        ->and(array_map(fn ($h) => $h['request']->getUri()->getPath(), $retry->history))->toBe([
+            '/api/v2/get-order-id-by-refer-id',
+            '/api/v2/get',
+        ]);
+});
+
+test('慢速 CA 反查与读取两步总耗时超过单轮 45s 时，首轮缓存 order_id、次轮直接用满 45s 读取认领', function () {
+    // 第 1 轮：POST 耗满 45s 超时
+    $round1 = new ReferRecoverySdk(
+        [new ConnectException('cURL error 28', new Request('POST', 'https://upstream.test/api/v2/new'))],
+        [1000.0, 1045.0]
+    );
+    referRecoveryApi($round1)->new(referRecoveryParams());
+
+    // 第 2 轮：慢速反查耗 32s 拿到 order_id，剩余 13s 内 get 超时，已缓存 order_id
+    $round2 = new ReferRecoverySdk(
+        [
+            ['code' => 1, 'data' => ['order_id' => 'very-slow-order']],
+            new ConnectException('cURL error 28', new Request('GET', 'https://upstream.test/api/v2/get')),
+        ],
+        [2000.0, 2032.0]
+    );
+    $res2 = referRecoveryApi($round2)->new(referRecoveryParams());
+    expect($res2['code'])->toBe(0)
+        ->and($round2->configs[0]['timeout'])->toBe(45)
+        ->and($round2->configs[1]['timeout'])->toBe(13);
+
+    // 第 3 轮：跳过反查，直接以完整 45s 预算 get 认领
+    $round3 = new ReferRecoverySdk(
+        [['code' => 1, 'data' => ['status' => 'processing', 'csr' => 'original-csr', 'cert_apply_status' => 1]]],
+        [3000.0]
+    );
+    $res3 = referRecoveryApi($round3)->new(referRecoveryParams());
+    expect($res3['code'])->toBe(1)
+        ->and($res3['recovered'])->toBeTrue()
+        ->and($res3['data']['api_id'])->toBe('very-slow-order')
+        ->and($round3->configs)->toHaveCount(1)
+        ->and($round3->configs[0]['timeout'])->toBe(45)
+        ->and($round3->history[0]['request']->getUri()->getPath())->toBe('/api/v2/get');
+});
+
+test('首次 45s 超时后重试反查明确 Refer id not found：快速返回时同轮用剩余预算 POST，慢反查后交下轮满 45s POST', function () {
+    $first = new ReferRecoverySdk(
+        [new ConnectException('cURL error 28', new Request('POST', 'https://upstream.test/api/v2/new'))],
+        [1000.0, 1045.0]
+    );
+    referRecoveryApi($first)->new(referRecoveryParams());
+
+    $fastNotFound = new ReferRecoverySdk(
+        [
+            ['code' => 0, 'msg' => 'Refer id not found'],
+            ['code' => 1, 'data' => ['order_id' => 'fresh-order', 'dcv' => null, 'validation' => null]],
+        ],
+        [2000.0, 2000.4]
+    );
+    $res = referRecoveryApi($fastNotFound)->new(referRecoveryParams());
+    expect($res['code'])->toBe(1)
+        ->and($res['recovered'])->toBeFalse()
+        ->and($res['data']['api_id'])->toBe('fresh-order')
+        ->and($fastNotFound->configs[0]['timeout'])->toBe(45)
+        ->and($fastNotFound->configs[1]['timeout'])->toBe(44);
+
+    // 慢反查耗 20s 返回 Refer id not found：已清标记，剩余 25s < 35s 不冒险截断慢 CA POST，下轮享满 45s POST
+    $slowFirst = new ReferRecoverySdk(
+        [new ConnectException('cURL error 28', new Request('POST', 'https://upstream.test/api/v2/new'))],
+        [4000.0, 4045.0]
+    );
+    $slowParams = ['refer_id' => 'slow-not-found'] + referRecoveryParams();
+    referRecoveryApi($slowFirst)->new($slowParams);
+
+    $slowPrecheck = new ReferRecoverySdk(
+        [['code' => 0, 'msg' => 'Refer id not found']],
+        [5000.0, 5020.0]
+    );
+    expect(referRecoveryApi($slowPrecheck)->new($slowParams)['code'])->toBe(0)
+        ->and($slowPrecheck->history)->toHaveCount(1);
+
+    $cleanPost = new ReferRecoverySdk(
+        [['code' => 1, 'data' => ['order_id' => 'clean-45s-order', 'dcv' => null, 'validation' => null]]],
+        [6000.0]
+    );
+    $cleanRes = referRecoveryApi($cleanPost)->new($slowParams);
+    expect($cleanRes['code'])->toBe(1)
+        ->and($cleanPost->configs[0]['timeout'])->toBe(45)
+        ->and($cleanPost->history[0]['request']->getUri()->getPath())->toBe('/api/v2/new');
+});
+
+test('上游返回无 msg 的 code=0 或非 UTF-8 响应体时不抛异常', function () {
+    $sdk = new ReferRecoverySdk([
+        ['code' => 0],
+        new Response(502, [], "Bad\xC3\x28Gateway\xB0\xA1"),
+        ['code' => 0, 'msg' => 'Refer id not found'],
+    ], [1000.0, 1001.0, 1002.0]);
+    $api = referRecoveryApi($sdk);
+
+    expect($api->new(referRecoveryParams()))->toMatchArray(['code' => 0, 'msg' => 'Unknown error'])
+        ->and($api->new(referRecoveryParams()))->toMatchArray(['code' => 0, 'msg' => 'Http status code 502']);
 });

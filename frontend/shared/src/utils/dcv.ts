@@ -16,7 +16,12 @@ type DnsQueryRecord = { type: string; value: string; name?: string };
 interface DnsResponse {
   code?: number;
   msg?: string;
-  data?: { records?: DnsQueryRecord[] };
+  error_code?: string;
+  data?: {
+    records?: DnsQueryRecord[];
+    nxdomain?: boolean;
+    nodata?: boolean;
+  };
   errors?: unknown[];
 }
 
@@ -121,6 +126,12 @@ export function normalizeDnsName(name: string): string {
 
 type RootDomain = (domain: string) => string | null;
 
+/**
+ * 单域名回落策略：
+ * - 非 Certum 品牌（TXT/CNAME/委托）与 Certum 直接 TXT 的直属 www 回落根域；
+ * - Certum 单域名委托的 www 不回落根域（需同时配置根域与 www 两条 CNAME）；
+ * - 其余普通子域、通配符（去 *.）及多域名产品均按实际域名精确绑定。
+ */
 function validationZone(
   name: string,
   root: string,
@@ -369,6 +380,38 @@ type ParsedDnsResponse = {
   error: string;
 };
 
+function isEmptyDnsResponse(response: DnsResponse | undefined): boolean {
+  if (!response) return false;
+  if (
+    response.data?.nxdomain === true ||
+    response.data?.nodata === true ||
+    /^(?:NOT_FOUND|NXDOMAIN|NODATA)$/i.test(String(response.error_code || ""))
+  ) {
+    return true;
+  }
+  const msg = typeof response.msg === "string" ? response.msg.trim() : "";
+  const isFailureMsg =
+    /(?:超时|timeout|不可用|unavailable|失败|fail|不合法|invalid|格式错误|频繁|rate\s*limit)/i.test(
+      msg
+    );
+  if (
+    response.code === 0 &&
+    Array.isArray(response.data?.records) &&
+    response.data.records.length === 0 &&
+    !isFailureMsg
+  ) {
+    return true;
+  }
+  return (
+    response.code === 0 &&
+    msg !== "" &&
+    !isFailureMsg &&
+    /(?:(?:未找到|没有找到|未查询到|不存在).*(?:DNS|解析|记录)|(?:查无|暂无|并无|无相关|^无)\s*(?:DNS\s*)?(?:解析)?记录)|no\s+(?:dns\s+)?records?\b|record\s+not\s+found|\b(?:nxdomain|nodata)\b/i.test(
+      msg
+    )
+  );
+}
+
 function parseDnsQueryResponse(
   response: DnsResponse | undefined
 ): ParsedDnsResponse {
@@ -379,11 +422,7 @@ function parseDnsQueryResponse(
       error: ""
     };
   }
-  if (
-    response?.code === 0 &&
-    typeof response.msg === "string" &&
-    /未找到\s*DNS\s*记录/i.test(response.msg)
-  ) {
+  if (isEmptyDnsResponse(response)) {
     return { ok: true, records: [], error: "" };
   }
   return {
@@ -496,7 +535,7 @@ async function resolveCnameChain(
     );
     if (!step.hops.length) {
       if (!chain.length) {
-        return { checked: false, value: "", chain, error: "委托记录未配置" };
+        return { checked: false, value: "", chain, error: "未检测到" };
       }
       return {
         checked: false,
@@ -708,7 +747,7 @@ export async function verifyDcvDelegation(
     }
   }
   const txtError =
-    txt.checked === false && !txt.value ? "委托 TXT 记录未配置" : txt.error;
+    txt.checked === false && !txt.value ? "系统尚未写入" : txt.error;
 
   const checked =
     directTxt || cname.checked === false || txt.checked === false
@@ -734,6 +773,14 @@ export async function verifyDcvDelegation(
     checkError = ownerTxt.error || "未获取到同名 TXT 查询结果";
   }
 
+  const multiHopText =
+    cname.chain.length > 1 ? `${normalizedOwner} → ${cname.value}` : "";
+  const checkNotice = multiHopText
+    ? cname.checked === true
+      ? `检测到当前通过多跳 CNAME 链（${multiHopText}）指向委托目标`
+      : `检测到当前存在多跳 CNAME 链（${multiHopText}）`
+    : "";
+
   return {
     checked,
     delegation_cname_checked: cname.checked,
@@ -747,7 +794,7 @@ export async function verifyDcvDelegation(
       : "",
     // 使用独立字段保存本地检测错误，避免合并时覆写上游 CA 的 item.error。
     check_error: checkError,
-    check_notice: ""
+    check_notice: checkNotice
   };
 }
 

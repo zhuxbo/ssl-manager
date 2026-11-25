@@ -534,15 +534,18 @@ test('check delegation validity returns false when verification fails', function
     expect($result)->toBeFalse();
 });
 
-test('续签按产品类型选择域与前缀', function (string $ca, bool $single, string $expectedZone, string $prefix) {
+test('续签按产品类型选择域与前缀', function (string $domain, string $ca, bool $single, string $expectedZone, string $prefix) {
     $user = $this->createTestUser();
-    $this->service->checkDelegationValidity($user->id, 'sub.example.com', $ca, $single);
+    $this->service->checkDelegationValidity($user->id, $domain, $ca, $single);
     expect(CnameDelegation::where(['user_id' => $user->id, 'zone' => $expectedZone, 'prefix' => $prefix])->exists())->toBeTrue();
 })->with([
-    ['letsencrypt', true, 'example.com', '_dnsauth'],
-    ['digicert', false, 'sub.example.com', '_dnsauth'],
-    ['sectigo', true, 'example.com', '_pki-validation'],
-    ['certum', true, 'sub.example.com', '_certum'],
+    ['www.example.com', 'letsencrypt', true, 'example.com', '_dnsauth'],
+    ['sub.example.com', 'letsencrypt', true, 'sub.example.com', '_dnsauth'],
+    ['sub.example.com', 'digicert', false, 'sub.example.com', '_dnsauth'],
+    ['www.example.com', 'sectigo', true, 'example.com', '_pki-validation'],
+    ['sub.example.com', 'sectigo', true, 'sub.example.com', '_pki-validation'],
+    ['www.example.com', 'certum', true, 'www.example.com', '_certum'],
+    ['sub.example.com', 'certum', true, 'sub.example.com', '_certum'],
 ]);
 
 test('Certum 续签分别检查每个子域的 CNAME，可共用一个委托目标', function (bool $shopConfigured) {
@@ -594,7 +597,7 @@ test('check delegation validity trims entries and continues after empty domains'
     $mockService = Mockery::mock(CnameDelegationService::class);
     $mockService->shouldReceive('createOrGet')
         ->once()
-        ->with($user->id, 'example.com', '_pki-validation')
+        ->with($user->id, 'example.com', '_pki-validation', true)
         ->andReturn($delegation);
     $mockService->shouldReceive('checkAndUpdateValidity')
         ->once()

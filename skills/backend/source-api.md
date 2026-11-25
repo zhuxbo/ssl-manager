@@ -6,8 +6,8 @@ description: Source API 接入 - 新增上游来源的开发指南。修改 Orde
 
 ## 提交结果恢复
 
-- default 来源的新购、续费、重签通过 `submitByReferId` 直接使用稳定 `refer_id` 调用 `new / renew / reissue`（上游 V2 入口具备 `refer_id` 幂等自愈，正常首次提交不前置调用 `get-order-id-by-refer-id`）。
-- 仅在收到 `Refer id` 冲突（如 `Refer id already exists`、HTTP 409 或 `refer_id` 唯一校验失败）或结果不确定的传输/网关错误（超时、连接异常、HTTP 502/503/504）且锁内 45 秒墙钟预算尚有余量时，才按需反查 `get-order-id-by-refer-id` 并调用 `get` 认领已有申请；不因查询失败更换标识或重新生成申请。
+- default 来源的新购、续费、重签通过 `submitByReferId` 直接使用稳定 `refer_id` 调用 `new / renew / reissue`，保留完整 45 秒单次提交超时以兼容慢速 CA（如 Certum），正常首次提交不前置调用 `get-order-id-by-refer-id`。
+- 收到 `Refer id` 冲突（如 `Refer id already exists`、HTTP 409 或 `refer_id` 唯一校验失败）或结果不确定的传输/网关错误（超时、连接异常、HTTP 502/503/504）时：若当次锁内 45 秒预算尚有余量则立即反查 `get-order-id-by-refer-id` 并调用 `get` 认领；若已耗满 45 秒预算导致未决，则在 `runtime` 缓存标记该 `refer_id` 待核查，下次重试在新锁预算内优先调用 `get-order-id-by-refer-id` 反查（已受理直接认领、不再重复 POST；明确 `Refer id not found` 则清除标记并用剩余预算继续提交）。不因查询失败更换标识或重新生成申请。
 - 认领已有申请后保存 api_id 和验证信息，事务提交后立即创建 sync 任务，复用完整证书同步、通知、回调及终态保护。外层事务回滚不派任务。原提交成功路径保持不变。
 - `订单处理中，请稍后重试` 是 Gateway 的未受理占位响应，并不证明 CA 未收到请求；不触发即时反查，保留 pending 交由下次重试继续沿原 `refer_id` 调用原入口复用并推进。
 
@@ -21,14 +21,14 @@ description: Source API 接入 - 新增上游来源的开发指南。修改 Orde
 
 单域名产品取 `product.total_max == 1`。Certum 单域名可能同时返回根域和赠送的 www，SAN 条数不能用来判断产品类型。
 
-| 产品与方式                          | 必查主机                                                                 |
-| ----------------------------------- | ------------------------------------------------------------------------ |
-| 非 Certum 单域名，TXT、CNAME 或委托 | 裸根域和直属 `www` 查注册根域对应前缀，其他子域与子域通配符查自身主机    |
-| Certum 单域名直接 TXT               | 裸根域和直属 `www` 查根域的 `_certum`，其他子域与子域通配符查自身主机    |
-| Certum 单域名包含直属 www，委托     | `_certum` 和 `_certum.www` 各自的 CNAME 及冻结目标的 TXT（不回落根域）   |
-| 多域名产品，所有 CA                 | 每条 SAN 自身的验证主机，www 也逐条检查；通配符查询时去掉 `*.`           |
+| 产品与方式                          | 必查主机                                                               |
+| ----------------------------------- | ---------------------------------------------------------------------- |
+| 非 Certum 单域名，TXT、CNAME 或委托 | 裸根域和直属 `www` 查注册根域对应前缀，其他子域与子域通配符查自身主机  |
+| Certum 单域名直接 TXT               | 裸根域和直属 `www` 查根域的 `_certum`，其他子域与子域通配符查自身主机  |
+| Certum 单域名包含直属 www，委托     | `_certum` 和 `_certum.www` 各自的 CNAME 及冻结目标的 TXT（不回落根域） |
+| 多域名产品，所有 CA                 | 每条 SAN 自身的验证主机，www 也逐条检查；通配符查询时去掉 `*.`         |
 
-Gateway 的逐域 host 可能是历史裸前缀、根域相对记录或 FQDN。主机写法变化而实际查询主机相同时保留原绑定。TXT 值区分大小写，CNAME 目标按域名比较。DNS 检测从 `/api/dns/query` 读取原始记录，逐项验证；订单级验证方式相同，各 SAN 的 token 仍可能不同。
+Gateway 的逐域 host 可能是历史裸前缀、根域相对记录或 FQDN。主机写法变化而实际查询主机相同时保留原绑定。TXT 值区分大小写，CNAME 目标按域名比较；委托 CNAME 支持最多 8 跳链路追踪且不阻塞验证，前端检测弹窗在多跳时展示解析提示。DNS 检测从 `/api/dns/query` 读取原始记录，逐项验证；订单级验证方式相同，各 SAN 的 token 仍可能不同。
 
 已签发 Certum 快照显式清空旧挑战时，保留原验证方式和本地委托选择供自动重签读取，清除旧 token、文件内容及已清空的逐域挑战。待验证响应中的空值继续按增量快照处理。
 
@@ -201,7 +201,7 @@ app()->instance(\App\Services\Acme\Api\Api::class, $mockFactory);
 
 **Order default Sdk**：`call()` 带可选第四参 `?int $timeout`，经 `makeClient()` 注入缝传给 Guzzle client config（`connect_timeout = min(10, $timeout)` + `timeout`；Guzzle `timeout` 含 connect，单次墙钟上限 = `timeout`）。connect_timeout 取 10s（早期 3s）：manager 是多级代理，上游可能是任意深度的另一个 manager，网络路径/DNS/地域全不可控，按"不可控上游"处理，对齐 callback 的 `connectTimeout(10)`；10 < 50 不破坏 1205 防护（总 timeout 45s 封顶不变，connect 不叠加），黑洞上游失败慢一点换多级链路的连接宽容，是有意取舍。
 
-- 锁内：普通订单经 `submitByReferId` 直接携带原 `refer_id` 调用 `new/renew/reissue`（45s 预算）；正常首次提交及上游 V2 `resolveReferId()` 幂等重放仅 1 次请求，不再前置调用 `get-order-id-by-refer-id`。仅在收到 `Refer id` 冲突（`Refer id already exists`、HTTP 409、`errors.refer_id`）或结果不确定的传输/网关错误（超时、连接异常、HTTP 502/503/504）且 45s 墙钟预算尚有余量时，按剩余预算执行 `get-order-id-by-refer-id`（最多 5s）与 `get`（最多 30s），保证总墙钟时长 ≤45s（低于 session 锁等待 50s）。反查命中只认领 processing/approving/active；空订单号、缺状态及终态拒绝认领；有 CSR 的请求必须与上游返回 CSR 一致（归一化换行和首尾空白）。单独 SDK new/renew/reissue/cancel 仍为 45s。
+- 锁内：普通订单经 `submitByReferId` 直接携带原 `refer_id` 调用 `new/renew/reissue`（45s 预算）；正常首次提交及上游 V2 `resolveReferId()` 幂等重放仅 1 次请求，不再前置调用 `get-order-id-by-refer-id`。仅在收到 `Refer id` 冲突（`Refer id already exists`、HTTP 409、`errors.refer_id`）或结果不确定的传输/网关错误（超时、连接异常、HTTP 502/503/504）且 45s 墙钟预算尚有余量时，按剩余锁预算动态分配 `get-order-id-by-refer-id` 与 `get` 超时，保证单次持锁总墙钟时长 ≤45s（低于 session 锁等待 50s）。若单次提交满 45s 读超时或剩余预算不足未完成认领，写入 `runtime` 缓存标记 `refer_recovery_pending:{refer_id}`（TTL 24h，反查已得 `order_id` 时一并缓存）：下一轮重试在新 45s 预算内给 `get-order-id-by-refer-id` 完整 45s 上限（已缓存 `order_id` 则直接跳过反查、给 `get` 完整 45s），兼容慢速 CA 反查与读取；明确 `Refer id not found` 则清标记，剩余预算 ≥35s 时同轮继续 POST，否则交再下一轮用满 45s POST。反查命中只认领 processing/approving/active；空订单号、缺状态及终态拒绝认领；有 CSR 的请求必须与上游返回 CSR 一致（归一化换行和首尾空白）。单独 SDK new/renew/reissue/cancel 仍为 45s。
 - 锁外也设超时上限**防 FPM worker 被上游挂死永久占用**（`max_execution_time` 不计 socket 阻塞、只有 FPM `request_terminate_timeout` 能兜且部署默认未设，不可靠）：
   - `uploadDocument`（唯一调用方 `SubmitDocumentJob`(queue)，被 worker `--timeout 60` 的 SIGALRM 硬杀；单文件 ≤5MB，base64 ~6.7MB 正常网络 <10s）→ **55s**（< worker 60，让 Guzzle 自己先干净断，交给 Job 的 backoff 重试，而非被 SIGALRM 硬杀进程）
   - 其他 `sync` 的 `get`（默认 30s）/`getProducts`/`getOrders`/`revalidate`/`updateDCV` → **30s**（非耗时，仅防 hang）

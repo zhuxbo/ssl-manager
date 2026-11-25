@@ -9,6 +9,7 @@ use App\Exceptions\ApiResponseException;
 use App\Jobs\TaskJob;
 use App\Models\Cert;
 use App\Models\CnameDelegation;
+use App\Models\DomainValidationRecord;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Task;
@@ -423,6 +424,7 @@ trait ActionTrait
                 $params['user_id'] ?? null,
                 ! $automaticDelegation,
                 (int) ($params['product']['total_max'] ?? 0) === 1,
+                $params['product']['ca'] ?? '',
             );
 
             // 如果是委托验证，尝试写入 TXT 记录
@@ -603,6 +605,7 @@ trait ActionTrait
      * @param  int|null  $userId  用户ID（委托验证时需要）
      * @param  bool  $useDefaultTarget  手工操作是否为订单暂存当前默认委托目标
      * @param  bool  $singleDomain  产品是否为单域名
+     * @param  string  $ca  产品 CA 名称
      */
     protected function generateValidation(
         array $dcv,
@@ -610,9 +613,11 @@ trait ActionTrait
         ?int $userId = null,
         bool $useDefaultTarget = false,
         bool $singleDomain = false,
+        string $ca = '',
     ): ?array {
         $method = strtolower($dcv['method']);
         $isDelegate = $dcv['is_delegate'] ?? false;
+        $resolvedCa = $dcv['ca'] ?? $ca;
         $domainList = explode(',', trim($domains, ','));
 
         foreach ($domainList as $k => $domain) {
@@ -623,7 +628,10 @@ trait ActionTrait
             $validation[$k] = ['domain' => $domain, 'method' => $method];
 
             if (($method == 'cname' || $method == 'txt') && isset($dcv['dns']['value'])) {
-                $owner = DnsHost::fromTemplate($dcv['dns']['host'] ?? '', $domain);
+                $templateHost = $dcv['dns']['host'] ?? '';
+                $owner = (! $isDelegate
+                    ? DnsHost::validationOwner($templateHost, $domain, $resolvedCa, $singleDomain, $method)
+                    : '') ?: DnsHost::fromTemplate($templateHost, $domain);
                 if ($owner !== '') {
                     $validation[$k]['host'] = DnsHost::relative($owner, $domain);
                 }
@@ -643,9 +651,19 @@ trait ActionTrait
         }
 
         if ($isDelegate && $userId && ! empty($validation)) {
-            return app(CnameDelegationService::class)->completeValidation(
-                $userId, $domains, $validation, $dcv, $singleDomain, $useDefaultTarget,
-            );
+            try {
+                return app(CnameDelegationService::class)->completeValidation(
+                    $userId,
+                    $domains,
+                    $validation,
+                    $dcv,
+                    $singleDomain,
+                    $useDefaultTarget,
+                    inheritRootProxyDomain: ! $useDefaultTarget,
+                );
+            } catch (\RuntimeException $e) {
+                $this->error($e->getMessage());
+            }
         }
 
         return $validation ?? null;
@@ -817,7 +835,10 @@ trait ActionTrait
                     $item['value'] ??= $dns['value'];
                 }
                 if (! $sameMethod || empty($previous['host']) || (isset($dns['host']) && $dns['host'] !== ($certDcv['dns']['host'] ?? null))) {
-                    $owner = DnsHost::fromTemplate($dns['host'] ?? '', $domain);
+                    $templateHost = $dns['host'] ?? '';
+                    $owner = (empty($certDcv['is_delegate'])
+                        ? DnsHost::validationOwner($templateHost, $domain, $ca, $singleDomain, $method)
+                        : '') ?: DnsHost::fromTemplate($templateHost, $domain);
                     if ($owner !== '') {
                         $item['host'] ??= DnsHost::relative($owner, $domain);
                     }
@@ -1405,5 +1426,41 @@ trait ActionTrait
                 return $query->whereIn('action', $action);
             })
             ->delete();
+    }
+
+    /**
+     * 在归属、状态、冷却与就绪校验全部通过后，重置验证退避记录并清除委托 TXT 已写标记，确保人工触发强制重写。
+     *
+     * @param  iterable<int, Order>  $orders
+     */
+    protected function resetValidationForManualTrigger(iterable $orders): void
+    {
+        $ids = [];
+        foreach ($orders as $order) {
+            $ids[] = (int) $order->id;
+            $cert = $order->latestCert;
+            $validation = $cert?->validation;
+            if (empty($validation)) {
+                continue;
+            }
+
+            $hasChanges = false;
+            foreach ($validation as &$item) {
+                if (array_key_exists('auto_txt_written', $item) || array_key_exists('auto_txt_written_at', $item)) {
+                    unset($item['auto_txt_written'], $item['auto_txt_written_at']);
+                    $hasChanges = true;
+                }
+            }
+            unset($item);
+
+            if ($hasChanges) {
+                $cert->validation = $validation;
+                $cert->save();
+            }
+        }
+
+        if ($ids !== []) {
+            DomainValidationRecord::whereIn('order_id', $ids)->delete();
+        }
     }
 }
