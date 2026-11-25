@@ -460,7 +460,10 @@ test('按产品和验证方式精确查询 DNS 主机', function (string $ca, bo
     expect($result['code'])->toBe(1);
 })->with([
     ['sectigo', true, 'www.example.com', 'txt', '_pki-validation.www', '_pki-validation.example.com'],
-    ['sectigo', true, 'shop.example.com', 'cname', '_hash.shop.example.com.', '_hash.example.com'],
+    ['sectigo', true, 'www.example.com', 'cname', '_hash.www.example.com.', '_hash.example.com'],
+    ['sectigo', true, 'shop.example.com', 'cname', '_hash.shop.example.com.', '_hash.shop.example.com'],
+    ['sectigo', true, 'app.example.com', 'txt', '_pki-validation', '_pki-validation.app.example.com'],
+    ['sectigo', true, '*.www.example.com', 'txt', '_pki-validation', '_pki-validation.www.example.com'],
     ['sectigo', false, 'www.example.com', 'cname', '_hash', '_hash.www.example.com'],
     ['digicert', false, '*.deep.api.example.co.uk', 'txt', '_dnsauth.api', '_dnsauth.deep.api.example.co.uk'],
     ['certum', true, 'www.example.com', 'txt', '_certum.www', '_certum.example.com'],

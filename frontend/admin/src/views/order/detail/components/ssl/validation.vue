@@ -280,7 +280,10 @@
             {{ currentCheckItem.delegation_target }}
           </el-descriptions-item>
           <el-descriptions-item
-            v-if="currentCheckItem.delegation_cname_checked !== undefined"
+            v-if="
+              currentCheckItem.delegation_cname_checked !== undefined ||
+              currentCheckItem.delegation_cname_detected
+            "
             label="实际指向"
             label-align="right"
           >
@@ -436,6 +439,15 @@
                   : "验证失败"
             }}
           </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item
+          v-if="currentCheckItem.check_notice"
+          label="解析提示"
+          label-align="right"
+        >
+          <div style="color: var(--el-color-warning)">
+            {{ currentCheckItem.check_notice }}
+          </div>
         </el-descriptions-item>
         <el-descriptions-item
           v-if="currentCheckItem.check_error"

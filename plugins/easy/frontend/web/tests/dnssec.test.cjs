@@ -278,3 +278,34 @@ test('简易申请 DNS 展示与复制对齐主程序：按 (owner, type, value)
   context.copyAllDNSRecords();
   assert.equal(clipboard, '域名: example.com\n主机记录: _certum\n记录类型: TXT\n记录值: SameToken');
 });
+
+test('简易申请弹窗展示普通 TXT 的 CNAME 链解析提示并在重检时清空', async () => {
+  const { window, document, context } = setup([]);
+  const main = fs.readFileSync(path.join(root, 'js/main.js'), 'utf8');
+  const start = main.indexOf('  function updateCheckDialog(');
+  vm.runInContext(main.slice(start, main.indexOf('  // 关闭弹窗', start)), context);
+
+  const row = { domain: 'example.com', method: 'txt', owner: '_pki-validation.example.com', value: 'Token' };
+  window.appState.cert = { dcv: { method: 'txt', is_delegate: false } };
+  window.appState.validation = row;
+  window.appState.dnsRecords = [row];
+
+  context.API = {
+    verifyIssuance: async () => ({}),
+    verifyDnsRow: async () => ({
+      checked: true,
+      detected_value: 'Token',
+      error: '',
+      notice: '检测到当前通过 CNAME 链（_pki-validation.example.com → target.proxy.test）解析获取 TXT 记录'
+    })
+  };
+  await context.performVerification();
+  assert.equal(document.getElementById('check-notice-row').style.display, 'table-row');
+  assert.match(document.getElementById('check-notice').textContent, /CNAME 链/);
+
+  // 重检改为直接 TXT，旧提示应被清空
+  context.API.verifyDnsRow = async () => ({ checked: true, detected_value: 'Token', error: '', notice: '' });
+  await context.performVerification();
+  assert.equal(document.getElementById('check-notice-row').style.display, 'none');
+  assert.equal(document.getElementById('check-notice').textContent, '');
+});

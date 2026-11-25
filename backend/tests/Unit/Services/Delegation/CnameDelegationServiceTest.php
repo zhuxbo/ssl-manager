@@ -198,17 +198,21 @@ test('find delegation strips wildcard prefix', function () {
     expect($found->id)->toBe($created->id);
 });
 
-test('find delegation dnsauth ca falls back to root for single domain', function () {
+test('find delegation dnsauth ca does not fall back non-www subdomain to root for single domain', function () {
     $user = $this->createTestUser();
-    $created = $this->createTestDelegation($user, [
+    $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_dnsauth',
     ]);
 
-    $found = $this->service->findDelegation($user->id, 'sub.example.com', 'digicert', true);
+    expect($this->service->findDelegation($user->id, 'sub.example.com', 'digicert', true))->toBeNull();
 
-    expect($found)->not->toBeNull();
-    expect($found->id)->toBe($created->id);
+    $sub = $this->createTestDelegation($user, [
+        'zone' => 'sub.example.com',
+        'prefix' => '_dnsauth',
+    ]);
+
+    expect($this->service->findDelegation($user->id, 'sub.example.com', 'digicert', true)?->id)->toBe($sub->id);
 });
 
 test('find delegation dnsauth ca normalizes www to root for single domain', function () {
@@ -224,17 +228,21 @@ test('find delegation dnsauth ca normalizes www to root for single domain', func
     expect($found->id)->toBe($created->id);
 });
 
-test('find delegation other prefix falls back to root domain for single domain', function () {
+test('find delegation sectigo does not fall back non-www subdomain to root for single domain', function () {
     $user = $this->createTestUser();
-    $created = $this->createTestDelegation($user, [
+    $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_pki-validation',
     ]);
 
-    $found = $this->service->findDelegation($user->id, 'sub.example.com', 'sectigo', true);
+    expect($this->service->findDelegation($user->id, 'sub.example.com', 'sectigo', true))->toBeNull();
 
-    expect($found)->not->toBeNull();
-    expect($found->id)->toBe($created->id);
+    $sub = $this->createTestDelegation($user, [
+        'zone' => 'sub.example.com',
+        'prefix' => '_pki-validation',
+    ]);
+
+    expect($this->service->findDelegation($user->id, 'sub.example.com', 'sectigo', true)?->id)->toBe($sub->id);
 });
 
 test('find delegation prefers subdomain over root', function () {
@@ -664,7 +672,10 @@ test('委托按产品、CA 与 SAN 计算独立域', function (string $domains, 
     expect(CnameDelegationService::requiredZones($domains, $ca, $single))->toBe($expected);
 })->with([
     ['www.example.co.uk', 'sectigo', true, ['example.co.uk']],
-    ['shop.example.com', 'digicert', true, ['example.com']],
+    ['app.example.com', 'sectigo', true, ['app.example.com']],
+    ['*.www.example.com', 'sectigo', true, ['www.example.com']],
+    ['shop.example.com', 'digicert', true, ['shop.example.com']],
+    ['www.example.com', 'digicert', true, ['example.com']],
     ['example.com', 'Certum', true, ['example.com']],
     ['www.example.com', 'Certum', true, ['www.example.com', 'example.com']],
     ['example.com,www.example.com', 'Certum', true, ['example.com', 'www.example.com']],

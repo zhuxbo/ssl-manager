@@ -140,62 +140,357 @@ window.API = (function () {
     }
   }
 
-  async function dnsValues(owner, type, direct) {
-    const data = await requestDetection(
-      Config.getDnsToolsHosts().map(baseUrl => `${baseUrl}/api/dns/query`),
-      { domain: owner, type }
-    );
-    if (data?.code !== 1 || !Array.isArray(data.data?.records)) {
-      throw new Error(data?.msg || "未获取到 DNS 查询结果");
+  const MAX_CNAME_HOPS = 8;
+
+  function parseDnsQueryResponse(data) {
+    if (data?.code === 1 && Array.isArray(data.data?.records)) {
+      return {
+        ok: true,
+        records: data.data.records,
+        error: ""
+      };
     }
-    return data.data.records
-      .filter(record => record?.type === type && typeof record.value === "string" &&
-        (!direct || dnsName(record.name) === dnsName(owner)))
-      .map(record => type === "TXT"
-        ? record.value.replace(/^"(.*)"$/, "$1")
-        : record.value);
+    if (
+      data?.code === 0 &&
+      typeof data.msg === "string" &&
+      /未找到\s*DNS\s*记录/i.test(data.msg)
+    ) {
+      return { ok: true, records: [], error: "" };
+    }
+    return {
+      ok: false,
+      records: [],
+      error: data?.msg || "未获取到 DNS 查询结果"
+    };
+  }
+
+  function stripTxtQuotes(value) {
+    return value.replace(/^"(.*)"$/, "$1");
+  }
+
+  async function queryDnsRecords(owner, type) {
+    try {
+      const data = await requestDetection(
+        Config.getDnsToolsHosts().map(baseUrl => `${baseUrl}/api/dns/query`),
+        { domain: owner, type }
+      );
+      return parseDnsQueryResponse(data);
+    } catch (error) {
+      return {
+        ok: false,
+        records: [],
+        error: error.message || "检测服务不可用"
+      };
+    }
+  }
+
+  function followCnameRecords(
+    start,
+    records,
+    visited,
+    expected = "",
+    maxHops = MAX_CNAME_HOPS
+  ) {
+    const hops = [];
+    let current = start;
+    let matched = false;
+    let loop = false;
+
+    while (hops.length < maxHops) {
+      const candidates = records.filter(
+        record =>
+          record?.type === "CNAME" &&
+          typeof record.value === "string" &&
+          dnsName(record.value) !== "" &&
+          (record.name ? dnsName(record.name) === current : current === start)
+      );
+      if (!candidates.length) break;
+      const picked =
+        (expected
+          ? candidates.find(record => dnsName(record.value) === expected)
+          : null) || candidates[0];
+      const next = dnsName(picked.value);
+      if (!next) break;
+      if (visited.has(next)) {
+        hops.push(next);
+        loop = true;
+        break;
+      }
+      visited.add(next);
+      hops.push(next);
+      current = next;
+      if (expected && next === expected) {
+        matched = true;
+        break;
+      }
+    }
+
+    return { hops, current, matched, loop };
+  }
+
+  async function resolveCnameChain(owner, expectedTarget) {
+    if (!owner || !expectedTarget) {
+      return { checked: undefined, detected_value: "", chain: [], error: "验证记录尚未就绪" };
+    }
+    const normalizedOwner = dnsName(owner);
+    const normalizedExpected = dnsName(expectedTarget);
+    const chain = [];
+    const visited = new Set([normalizedOwner]);
+    let current = normalizedOwner;
+
+    while (chain.length < MAX_CNAME_HOPS) {
+      const parsed = await queryDnsRecords(current, "CNAME");
+      if (!parsed.ok) {
+        return {
+          checked: undefined,
+          detected_value: chain.join(" → "),
+          chain,
+          error: parsed.error
+        };
+      }
+      const step = followCnameRecords(
+        current,
+        parsed.records,
+        visited,
+        normalizedExpected,
+        MAX_CNAME_HOPS - chain.length
+      );
+      if (!step.hops.length) {
+        if (!chain.length) {
+          return { checked: false, detected_value: "", chain, error: "委托记录未配置" };
+        }
+        return {
+          checked: false,
+          detected_value: chain.join(" → "),
+          chain,
+          error: "CNAME 委托指向不匹配"
+        };
+      }
+      chain.push(...step.hops);
+      current = step.current;
+      if (step.matched) {
+        return { checked: true, detected_value: chain.join(" → "), chain, error: "" };
+      }
+      if (step.loop) {
+        return {
+          checked: false,
+          detected_value: chain.join(" → "),
+          chain,
+          error: "CNAME 委托存在循环指向"
+        };
+      }
+    }
+
+    return {
+      checked: false,
+      detected_value: chain.join(" → "),
+      chain,
+      error: "CNAME 委托链路过长或指向不匹配"
+    };
   }
 
   async function verifyDnsRecord(owner, type, expected, direct) {
     if (!owner || !expected) {
-      return { checked: false, detected_value: "", error: "验证记录尚未就绪" };
+      return { checked: undefined, detected_value: "", error: "验证记录尚未就绪", notice: "" };
     }
-    try {
-      const values = await dnsValues(owner, type, direct);
-      const checked = type === "CNAME"
+    const normalizedOwner = dnsName(owner);
+    const parsed = await queryDnsRecords(owner, type);
+    if (!parsed.ok) {
+      return { checked: undefined, detected_value: "", error: parsed.error, notice: "" };
+    }
+
+    if (type === "TXT" && !direct) {
+      const visited = new Set([normalizedOwner]);
+      const cnameHops = followCnameRecords(
+        normalizedOwner,
+        parsed.records,
+        visited
+      ).hops;
+      const txtRecords = parsed.records.filter(
+        record => record?.type === "TXT" && typeof record.value === "string"
+      );
+      const chainedOwners = [
+        ...new Set(
+          txtRecords
+            .map(record => dnsName(record.name || ""))
+            .filter(name => name && name !== normalizedOwner)
+        )
+      ];
+      let chain = cnameHops.length ? cnameHops : chainedOwners;
+
+      if (!txtRecords.length && !chain.length) {
+        const cnameCheck = await queryDnsRecords(owner, "CNAME");
+        if (cnameCheck.ok) {
+          chain = followCnameRecords(
+            normalizedOwner,
+            cnameCheck.records,
+            new Set([normalizedOwner])
+          ).hops;
+        }
+      }
+
+      const values = txtRecords.map(record => stripTxtQuotes(record.value));
+      const checked = values.includes(expected);
+      if (chain.length) {
+        const chainText = `${normalizedOwner} → ${chain.join(" → ")}`;
+        return {
+          checked,
+          detected_value: values.join(", "),
+          error: checked
+            ? ""
+            : values.length
+              ? `TXT 记录不匹配（当前经由 CNAME 链 ${chainText} 解析）`
+              : `未找到 TXT 记录（当前存在 CNAME 链 ${chainText}）`,
+          notice: checked
+            ? `检测到当前通过 CNAME 链（${chainText}）解析获取 TXT 记录`
+            : `检测到当前通过 CNAME 链（${chainText}）解析，而非直接配置 TXT 记录`
+        };
+      }
+      return {
+        checked,
+        detected_value: values.join(", "),
+        error: checked
+          ? ""
+          : values.length
+            ? "TXT 记录不匹配"
+            : "未找到 TXT 记录",
+        notice: ""
+      };
+    }
+
+    const values = parsed.records
+      .filter(
+        record =>
+          record?.type === type &&
+          typeof record.value === "string" &&
+          (!direct || dnsName(record.name) === normalizedOwner)
+      )
+      .map(record =>
+        type === "TXT" ? stripTxtQuotes(record.value) : record.value
+      );
+    const checked =
+      type === "CNAME"
         ? values.some(value => dnsName(value) === dnsName(expected))
         : values.includes(expected);
-      return { checked, detected_value: values.join(", "), error: checked ? "" : `${type} 记录不匹配` };
-    } catch (error) {
-      return { checked: false, detected_value: "", error: error.message };
-    }
+    return {
+      checked,
+      detected_value: values.join(", "),
+      error: checked
+        ? ""
+        : values.length
+          ? `${type} 记录不匹配`
+          : `未找到 ${type} 记录`,
+      notice: ""
+    };
   }
 
   async function verifyDnsRow(record) {
     if (!record.is_delegate) {
       const type = record.method.toUpperCase();
-      return verifyDnsRecord(record.owner, type, record.value, type === "CNAME" || record.direct_txt);
+      const result = await verifyDnsRecord(
+        record.owner,
+        type,
+        record.value,
+        type === "CNAME" || record.direct_txt
+      );
+      return { ...result, checked: result.checked === true };
     }
-    const [cname, txt, conflict] = await Promise.all([
-      verifyDnsRecord(record.owner, "CNAME", record.delegation_target, true),
+    if (!record.delegation_target) {
+      return {
+        checked: false,
+        delegation_cname_checked: undefined,
+        delegation_cname_detected: "",
+        delegation_cname_error: "",
+        delegation_txt_checked: undefined,
+        delegation_txt_detected: "",
+        delegation_txt_error: "",
+        delegation_txt_conflict: "",
+        error: "该域名的委托记录尚未就绪",
+        notice: ""
+      };
+    }
+    const [cname, targetTxt, ownerTxt] = await Promise.all([
+      resolveCnameChain(record.owner, record.delegation_target),
       verifyDnsRecord(record.delegation_target, "TXT", record.value, true),
       record.owner
-        ? dnsValues(record.owner, "TXT", true)
-            .then(records => ({ ok: true, records, error: "" }))
-            .catch(error => ({ ok: false, records: [], error: error.message }))
+        ? queryDnsRecords(record.owner, "TXT")
         : Promise.resolve({ ok: true, records: [], error: "" })
     ]);
+    const normalizedOwner = dnsName(record.owner);
+    const normalizedTarget = dnsName(record.delegation_target);
+    const directTxt =
+      ownerTxt.ok &&
+      ownerTxt.records.some(
+        item =>
+          item?.type === "TXT" &&
+          typeof item.value === "string" &&
+          item.value &&
+          dnsName(item.name) === normalizedOwner
+      );
+
+    let txt = targetTxt;
+    if (
+      cname.checked === true &&
+      record.value &&
+      targetTxt.checked === undefined &&
+      ownerTxt.ok
+    ) {
+      const chainedValues = ownerTxt.records
+        .filter(
+          item =>
+            item?.type === "TXT" &&
+            typeof item.value === "string" &&
+            dnsName(item.name) === normalizedTarget
+        )
+        .map(item => stripTxtQuotes(item.value));
+      if (chainedValues.includes(record.value)) {
+        txt = {
+          checked: true,
+          detected_value: chainedValues.join(", "),
+          error: "",
+          notice: ""
+        };
+      }
+    }
+    const txtError =
+      txt.checked === false && !txt.detected_value
+        ? "委托 TXT 记录未配置"
+        : txt.error;
+
+    let error = "";
+    if (directTxt) {
+      error = "存在同名 TXT 记录冲突，请删除后再配置 CNAME";
+    } else if (cname.checked === false) {
+      error = cname.error;
+    } else if (!record.value) {
+      error = "TXT 验证值尚未就绪";
+    } else if (txt.checked === false) {
+      error = txtError;
+    } else if (cname.checked === undefined) {
+      error = cname.error || "未获取到 CNAME 委托查询结果";
+    } else if (txt.checked === undefined) {
+      error = txtError || "未获取到 TXT 查询结果";
+    } else if (!ownerTxt.ok) {
+      error = ownerTxt.error || "未获取到同名 TXT 查询结果";
+    }
+
     return {
-      checked: cname.checked && txt.checked && conflict.ok && !conflict.records.length,
+      checked:
+        cname.checked === true &&
+        txt.checked === true &&
+        ownerTxt.ok &&
+        !directTxt,
       delegation_cname_checked: cname.checked,
       delegation_cname_detected: cname.detected_value,
       delegation_cname_error: cname.error,
       delegation_txt_checked: txt.checked,
       delegation_txt_detected: txt.detected_value,
-      delegation_txt_error: txt.error,
-      delegation_txt_conflict: conflict.records.length
-        ? `检测到 ${record.owner} 存在同名 TXT 记录，请删除后再配置 CNAME` : "",
-      error: !conflict.ok ? conflict.error || "未获取到同名 TXT 查询结果" : ""
+      delegation_txt_error: txtError,
+      delegation_txt_conflict: directTxt
+        ? `检测到 ${record.owner} 存在同名 TXT 记录，请删除后再配置 CNAME`
+        : "",
+      error,
+      notice: ""
     };
   }
 

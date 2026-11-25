@@ -64,7 +64,7 @@ Seeder 首次创建“域名委托”设置组时，按数据库中“证书接�
 
 `backend/config/delegation.php` 按 CA 映射委托前缀。Sectigo 使用 `_pki-validation`，Certum 使用 `_certum`，其余已配置 CA 和默认项使用 `_dnsauth`。订单按创建时冻结的 `dcv.ca` 解析前缀，历史记录缺失时使用产品 CA。
 
-- `total_max == 1` 为单域名产品。非 Certum 单域名按注册根域绑定；Certum 按实际 SAN 绑定，通配符去除 `*.`。SAN 包含注册根域的直属 `www` 时，配置 `_certum` 和 `_certum.www` 两条 CNAME。只有裸根域时配置 `_certum`。
+- `total_max == 1` 为单域名产品。单域名回落注册根域仅限直属 `www`：非 Certum 的 `www.<root>` 绑定到注册根域，其他子域与通配符（去除 `*.`）按实际 SAN 精确绑定；Certum 委托不回落根域，按实际 SAN 绑定（通配符去除 `*.`），SAN 包含直属 `www` 时配置 `_certum` 和 `_certum.www` 两条 CNAME，只有裸根域时配置 `_certum`。
 - 多域名产品对每个 SAN 精确绑定，www 与根域独立。手工管理委托也保留输入的精确域名。
 - Deploy 和自动续签按最终送签的 SAN 预检，包括产品赠送的域名及产品要求保留的旧 SAN。
 - `CnameDelegationService::requiredZones()` 统一给出所需 zone，每个 `(user_id, zone, prefix)` 有自己的 ID、检查时间、有效状态及命中的代理域。新记录的 label 取用户 ID、CA 前缀和注册根域的 SHA256 前 32 位，因此同一用户、前缀、根域下的各主机可以指向同一目标。已有精确记录继续使用原 label 和订单冻结目标；根域已有委托记录时，新建子域委托沿用其 `label`，并在根域 `proxy_domain` 仍处于有效配置中时一并沿用该代理域（否则回落默认 `delegationDomain`）。

@@ -1039,6 +1039,19 @@
       statusBadge.className = "status-badge error";
     }
 
+    // 解析提示（如普通 TXT 经由 CNAME 链解析）
+    const noticeRow = document.getElementById("check-notice-row");
+    const noticeText = document.getElementById("check-notice");
+    if (noticeRow && noticeText) {
+      if (validation.check_notice) {
+        noticeRow.style.display = "table-row";
+        noticeText.textContent = validation.check_notice;
+      } else {
+        noticeRow.style.display = "none";
+        noticeText.textContent = "";
+      }
+    }
+
     // 错误信息（仅展示本地检测错误，避免与上游 CA 的 validation.error 混用或显示 [object Object]）
     const errorRow = document.getElementById("check-error-row");
     const errorText = document.getElementById("check-error");
@@ -1094,6 +1107,7 @@
     for (const record of records) {
       delete record.checked;
       delete record.check_error;
+      delete record.check_notice;
       delete record.detected_value;
       delete record.delegation_cname_checked;
       delete record.delegation_cname_detected;
@@ -1119,9 +1133,10 @@
           verification.catch(error => ({ checked: false, error: error.message })),
           issuanceByDomain.get(record.domain)
         ]);
-        const { error: checkError, ...localResult } = result || {};
+        const { error: checkError, notice: checkNotice, ...localResult } = result || {};
         Object.assign(record, localResult, {
           check_error: checkError || "",
+          check_notice: checkNotice || "",
           issuance_check: issuance
         });
       }));

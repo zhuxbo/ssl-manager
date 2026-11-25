@@ -65,7 +65,7 @@ final class DnsHost
 
         $root = self::normalize(DomainUtil::getRootDomain($domain));
 
-        return strtolower($ca) !== 'certum' || (strtolower($method) === 'txt' && $name === 'www.'.$root)
+        return $name === 'www.'.$root && (strtolower($ca) !== 'certum' || strtolower($method) === 'txt')
             ? $root : $domain;
     }
 

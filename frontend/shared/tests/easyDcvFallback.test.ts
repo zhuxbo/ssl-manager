@@ -126,3 +126,114 @@ test("简易申请页文件 DCV 缺少结果直接报错，不回落", async () 
   );
   assert.equal(calls.length, 1);
 });
+
+test("简易申请页委托未配置时返回委托记录未配置，并支持多跳 CNAME 链与普通 TXT CNAME 链提示", async () => {
+  const owner = "_pki-validation.example.com";
+  const target = "label.autohttps.net";
+  const delegated = {
+    domain: "oss.example.com",
+    method: "txt",
+    owner,
+    value: "Token",
+    is_delegate: true,
+    delegation_target: target
+  };
+
+  // 1. 外部节点返回「未找到 DNS 记录」-> 明确报「委托记录未配置」
+  const missingApi = loadApi((_url, body) =>
+    body.domain === target && body.type === "TXT"
+      ? response([{ name: target, type: "TXT", value: "Token" }])
+      : { code: 0, msg: "未找到 DNS 记录", errors: [body] }
+  ).api;
+  const missing = await missingApi.verifyDnsRow(delegated);
+  assert.equal(missing.checked, false);
+  assert.equal(missing.delegation_cname_checked, false);
+  assert.equal(missing.delegation_cname_error, "委托记录未配置");
+  assert.equal(missing.delegation_txt_checked, true);
+  assert.equal(missing.error, "委托记录未配置");
+
+  // 2. 委托多跳 CNAME 链通过
+  const chainApi = loadApi((_url, body) => {
+    if (body.type === "CNAME" && body.domain === owner) {
+      return response([
+        { name: owner, type: "CNAME", value: "mid.example.com" }
+      ]);
+    }
+    if (body.type === "CNAME" && body.domain === "mid.example.com") {
+      return response([
+        { name: "mid.example.com", type: "CNAME", value: target }
+      ]);
+    }
+    if (body.type === "TXT" && body.domain === target) {
+      return response([{ name: target, type: "TXT", value: "Token" }]);
+    }
+    return { code: 0, msg: "未找到 DNS 记录" };
+  }).api;
+  const chainedDelegation = await chainApi.verifyDnsRow(delegated);
+  assert.equal(chainedDelegation.checked, true);
+  assert.equal(chainedDelegation.delegation_cname_checked, true);
+  assert.equal(
+    chainedDelegation.delegation_cname_detected,
+    `mid.example.com → ${target}`
+  );
+
+  // 3. 普通 TXT 经 CNAME 链匹配时通过并给出提示
+  const txtApi = loadApi(() =>
+    response([
+      { name: owner, type: "CNAME", value: target },
+      { name: target, type: "TXT", value: "Token" }
+    ])
+  ).api;
+  const txtResult = await txtApi.verifyDnsRow({
+    domain: "oss.example.com",
+    method: "txt",
+    owner,
+    value: "Token",
+    is_delegate: false,
+    direct_txt: false
+  });
+  assert.equal(txtResult.checked, true);
+  assert.equal(txtResult.error, "");
+  assert.match(txtResult.notice, /CNAME 链/);
+
+  // 4. 委托目标 TXT 查询失败或全部节点不可用时透传真实错误，不误报「委托 TXT 记录未配置」且不泄漏内部字段
+  const timeoutApi = loadApi((_url, body) => {
+    if (body.type === "CNAME" && body.domain === owner) {
+      return response([{ type: "CNAME", value: target }]);
+    }
+    if (body.type === "TXT" && body.domain === target) {
+      return { code: 0, msg: "上游 DNS 超时" };
+    }
+    return { code: 0, msg: "未找到 DNS 记录" };
+  }).api;
+  const timeoutRes = await timeoutApi.verifyDnsRow(delegated);
+  assert.equal(timeoutRes.checked, false);
+  assert.equal(timeoutRes.delegation_cname_checked, true);
+  assert.equal(timeoutRes.delegation_txt_checked, undefined);
+  assert.equal(timeoutRes.delegation_txt_error, "上游 DNS 超时");
+  assert.equal(timeoutRes.error, "上游 DNS 超时");
+  assert.equal("ok" in timeoutRes, false);
+
+  const downApi = loadApi(() => {
+    throw new Error("network down");
+  }).api;
+  const downRes = await downApi.verifyDnsRow(delegated);
+  assert.equal(downRes.checked, false);
+  assert.equal(downRes.delegation_cname_checked, undefined);
+  assert.equal(downRes.delegation_txt_checked, undefined);
+  assert.equal(downRes.error, "检测服务不可用");
+
+  // 5. 委托目标尚未就绪时直接短路，不发 DNS 请求且子项状态为 undefined
+  const unready = loadApi(() => {
+    throw new Error("should not query");
+  });
+  const unreadyRes = await unready.api.verifyDnsRow({
+    ...delegated,
+    delegation_target: ""
+  });
+  assert.equal(unreadyRes.checked, false);
+  assert.equal(unreadyRes.delegation_cname_checked, undefined);
+  assert.equal(unreadyRes.delegation_txt_checked, undefined);
+  assert.equal(unreadyRes.error, "该域名的委托记录尚未就绪");
+  assert.equal(unready.calls.length, 0);
+});

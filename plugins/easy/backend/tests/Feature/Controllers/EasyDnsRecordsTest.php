@@ -91,6 +91,28 @@ test('简易申请按产品容量计算普通 DNS 主机并保留逐域验证值
     ['certum', 5, 'txt', ['_certum.example.com', '_certum.www.example.com']],
 ]);
 
+test('简易申请非 Certum 单域名普通子域保留子域主机，不回落根域', function (bool $delegate) {
+    [$cert, $params, $user] = easyDnsOrder('sectigo', 1);
+    $bound = CnameDelegation::create([
+        'user_id' => $user->id, 'zone' => 'app.example.com', 'prefix' => '_pki-validation',
+        'label' => md5('app.example.com'), 'proxy_domain' => 'current.test',
+    ]);
+    $cert->update([
+        'status' => 'processing', 'alternative_names' => 'app.example.com',
+        'dcv' => ['method' => 'txt', 'ca' => 'sectigo', 'is_delegate' => $delegate, 'dns' => ['host' => '_pki-validation']],
+        'validation' => [[
+            'domain' => 'app.example.com', 'method' => 'txt', 'host' => '_pki-validation', 'value' => 'Tok',
+            'delegation_id' => $bound->id, 'delegation_zone' => 'app.example.com',
+            'delegation_target' => "$bound->label.frozen.test",
+        ]],
+    ]);
+    $records = $this->postJson('/api/easy/check', $params)->assertOk()->json('data.dns_records');
+    expect($records)->toHaveCount(1)
+        ->and($records[0]['owner'])->toBe('_pki-validation.app.example.com')
+        ->and($records[0]['host'])->toBe('_pki-validation.app')
+        ->and($records[0]['delegation_target'])->toBe($delegate ? "$bound->label.frozen.test" : '');
+})->with([true, false]);
+
 test('多域根和通配符虽然主机相同，缺少其中一个 SAN 不能借用另一条挑战', function (bool $delegate) {
     [$cert, $params] = easyDnsOrder('certum', 5);
     $cert->update([

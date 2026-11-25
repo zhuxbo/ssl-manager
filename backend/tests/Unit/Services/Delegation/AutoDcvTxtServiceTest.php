@@ -658,19 +658,58 @@ test('collect txt records skips when no delegation found', function () {
     expect($updatedValidation[0])->not->toHaveKey('auto_txt_written');
 });
 
-test('非 Certum 单域名旧 SAN 主机按根域委托写入', function () {
+test('非 Certum 单域名 www 旧 SAN 主机按根域委托写入', function () {
     $user = $this->createTestUser();
     $product = $this->createTestProduct(['ca' => 'sectigo', 'total_max' => 1]);
     $order = $this->createTestOrder($user, $product);
 
-    // 委托记录建在根域（单域名产品）
+    // 委托记录建在根域（单域名 www 回落根域）
     $delegation = $this->createTestDelegation($user, [
         'zone' => 'example.com',
         'prefix' => '_pki-validation',
         'valid' => true,
     ]);
 
-    // 证书域名是子域，DCV host 为子域 host
+    // 证书域名是直属 www，DCV host 为 www host
+    $this->createTestCert($order, [
+        'common_name' => 'www.example.com',
+        'alternative_names' => 'www.example.com',
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'dns' => ['host' => '_pki-validation']],
+        'validation' => [
+            [
+                'host' => '_pki-validation.www.example.com',
+                'domain' => 'www.example.com',
+                'value' => 'token-www',
+            ],
+        ],
+    ]);
+
+    $reflection = new ReflectionClass($this->service);
+    $method = $reflection->getMethod('collectTxtRecords');
+
+    $order->refresh();
+    [$txtRecords, $updatedValidation, $hasChanges] = $method->invoke($this->service, $order);
+
+    // 直属 www 回落命中根域委托
+    expect($txtRecords)->toHaveCount(1);
+    expect(array_values($txtRecords)[0]['delegation']->id)->toBe($delegation->id);
+    expect($updatedValidation[0]['delegation_id'])->toBe($delegation->id);
+    expect($updatedValidation[0]['host'])->toBe('_pki-validation');
+    expect($updatedValidation[0]['auto_txt_written'])->toBeTrue();
+    expect($hasChanges)->toBeTrue();
+});
+
+test('非 Certum 单域名普通子域不回落根域委托，只命中精确子域委托', function () {
+    $user = $this->createTestUser();
+    $product = $this->createTestProduct(['ca' => 'sectigo', 'total_max' => 1]);
+    $order = $this->createTestOrder($user, $product);
+
+    $this->createTestDelegation($user, [
+        'zone' => 'example.com',
+        'prefix' => '_pki-validation',
+        'valid' => true,
+    ]);
+
     $this->createTestCert($order, [
         'common_name' => 'sub.example.com',
         'alternative_names' => 'sub.example.com',
@@ -690,12 +729,25 @@ test('非 Certum 单域名旧 SAN 主机按根域委托写入', function () {
     $order->refresh();
     [$txtRecords, $updatedValidation, $hasChanges] = $method->invoke($this->service, $order);
 
-    // 回落命中根域委托
-    expect($txtRecords)->toHaveCount(1);
-    expect(array_values($txtRecords)[0]['delegation']->id)->toBe($delegation->id);
-    expect($updatedValidation[0]['delegation_id'])->toBe($delegation->id);
-    expect($updatedValidation[0]['auto_txt_written'])->toBeTrue();
-    expect($hasChanges)->toBeTrue();
+    expect($txtRecords)->toBeEmpty()
+        ->and($hasChanges)->toBeFalse()
+        ->and($updatedValidation[0])->not->toHaveKey('delegation_id');
+
+    $subDelegation = $this->createTestDelegation($user, [
+        'zone' => 'sub.example.com',
+        'prefix' => '_pki-validation',
+        'valid' => true,
+    ]);
+
+    [$txtRecords, $updatedValidation, $hasChanges] = $method->invoke($this->service, $order->fresh());
+
+    expect($txtRecords)->toHaveCount(1)
+        ->and(array_values($txtRecords)[0]['delegation']->id)->toBe($subDelegation->id)
+        ->and($updatedValidation[0]['delegation_id'])->toBe($subDelegation->id)
+        ->and($updatedValidation[0]['delegation_zone'])->toBe('sub.example.com')
+        ->and($updatedValidation[0]['host'])->toBe('_pki-validation.sub')
+        ->and($updatedValidation[0]['auto_txt_written'])->toBeTrue()
+        ->and($hasChanges)->toBeTrue();
 });
 
 test('Certum 子域不能使用根域委托记录', function () {
