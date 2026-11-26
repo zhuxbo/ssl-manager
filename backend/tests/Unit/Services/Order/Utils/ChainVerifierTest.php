@@ -113,3 +113,32 @@ test('过期链 + -no_check_time → ok（不验有效期）', function () {
 
     expect($verdict)->toBe('ok');
 });
+
+// 9. normalizeChain + inspectChain：复现 RapidSSL G5 乱序 4 证书包规整与顺序校验
+test('normalizeChain 将乱序 4 证书包规整为有序 2 证书链并剔除自签根，inspectChain 精准判别顺序', function () {
+    $g5 = $this->makeCrossSignedG5RsaChain();
+
+    $disordered = implode("\n", [
+        $g5['cross_signed_root_g5'],
+        $g5['self_signed_root_g5'],
+        $g5['ica'],
+        $g5['global_root'],
+    ]);
+
+    expect(ChainVerifier::inspectChain($g5['leaf'], $disordered, 'RSA'))->toBe('bad');
+
+    $normalized = ChainVerifier::normalizeChain($g5['leaf'], $disordered, 'RSA');
+    $expected = $g5['ica']."\n".$g5['cross_signed_root_g5'];
+
+    expect($normalized)->toBe($expected)
+        ->and(ChainVerifier::inspectChain($g5['leaf'], $normalized, 'RSA'))->toBe('ok');
+
+    // 有序存量链末尾带自签根 → inspectChain 允许保留，不误伤
+    $orderedWithRoot = implode("\n", [$g5['ica'], $g5['cross_signed_root_g5'], $g5['global_root']]);
+    expect(ChainVerifier::inspectChain($g5['leaf'], $orderedWithRoot, 'RSA'))->toBe('ok');
+
+    // 自签根夹在中间或重复证书 → bad
+    $rootInMiddle = implode("\n", [$g5['ica'], $g5['self_signed_root_g5'], $g5['cross_signed_root_g5']]);
+    expect(ChainVerifier::inspectChain($g5['leaf'], $rootInMiddle, 'RSA'))->toBe('bad')
+        ->and(ChainVerifier::inspectChain($g5['leaf'], $g5['ica']."\n".$g5['ica'], 'RSA'))->toBe('bad');
+});
