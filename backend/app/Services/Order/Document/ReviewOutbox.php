@@ -8,6 +8,7 @@ use App\Jobs\DeliverCertumReviewEvent;
 use App\Models\Callback;
 use App\Models\Order;
 use App\Models\Scopes\UserScope;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use stdClass;
 
@@ -20,13 +21,15 @@ final class ReviewOutbox
         }
         $correction = $event['type'] === 'retracted';
         $callback = Callback::withoutGlobalScope(UserScope::class)->where('user_id', $order->user_id)->where('status', 1)->first();
-        foreach (['callback'] as $channel) {
+        $user = User::find($order->user_id);
+
+        foreach (['callback', 'mail'] as $channel) {
             $previous = $correction ? $this->original($order, $event, $channel) : null;
             if ($correction && $previous === null) {
                 continue;
             }
-            $destination = $callback?->id;
-            $address = $callback?->url;
+            $destination = $channel === 'callback' ? $callback?->id : $user?->id;
+            $address = $channel === 'callback' ? $callback?->url : $user?->email;
             $key = $destination === null ? null : ReviewEvent::hash([$instance, $destination, $row->origin_id, $row->event_id, $channel]);
             $this->insert($order, $row, $channel, $destination, $address, $key, $previous);
         }
@@ -47,7 +50,7 @@ final class ReviewOutbox
         $fingerprint = $address ? hash('sha256', $address) : null;
         $status = match (true) {
             $previous !== null && $previous->destination_sha256 !== $fingerprint => 'skipped_destination_changed',
-            ! $address => 'skipped_unconfigured',
+            ! $address => $channel === 'mail' ? 'skipped_no_email' : 'skipped_unconfigured',
             default => 'pending',
         };
         $identity = ['origin_id' => $row->origin_id, 'event_id' => $row->event_id, 'user_id' => $order->user_id, 'channel' => $channel];

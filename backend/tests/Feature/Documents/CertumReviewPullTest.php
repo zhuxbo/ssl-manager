@@ -4,15 +4,20 @@ namespace Tests\Feature\Documents;
 
 use App\Models\ApiToken;
 use App\Models\Callback;
+use App\Models\NotificationTemplate;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewPull;
 use App\Services\Order\Document\ReviewState;
+use App\Utils\Email;
+use Database\Seeders\CertumReviewNotificationTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Mockery;
+use RuntimeException;
 use Tests\TestCase;
 use Tests\Traits\CreatesTestData;
 
@@ -140,6 +145,44 @@ class CertumReviewPullTest extends TestCase
         $this->assertStringContainsString('delivery_key='.$record->delivery_key, $calls[1][0]->url());
         $this->assertStringNotContainsString('destination-example', $calls[1][0]->url());
         $this->assertTrue($calls[1][0]->hasHeader('TOKEN', 'destination-example'));
+    }
+
+    public function test_mail_is_claimed_once_when_smtp_delivery_could_have_succeeded(): void
+    {
+        config(['certum-review.enabled' => true]);
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+        NotificationTemplate::where('code', 'certum_application_rejected')->update(['name' => '自定义标题']);
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+        $this->assertDatabaseHas('notification_templates', ['code' => 'certum_application_rejected', 'name' => '自定义标题']);
+        Queue::fake();
+        $event = self::event($cert->refer_id);
+        Http::fake([
+            '*/get?*' => Http::response(['code' => 1, 'data' => ['review_events_v1' => ReviewState::CAPABILITY]]),
+            '*/review-events?*' => Http::response(['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]]),
+        ]);
+        app(ReviewPull::class)->page($order->id, 82);
+
+        $mail = Mockery::mock(Email::class);
+        $mail->configured = true;
+        $mail->shouldReceive('isSMTP')->once();
+        $mail->shouldReceive('isHTML')->once();
+        $mail->shouldReceive('addAddress')->once()->with($user->email)->andReturnTrue();
+        $mail->shouldReceive('setSubject')->once()->with('自定义标题');
+        $mail->shouldReceive('send')->once()->andThrow(new RuntimeException('SMTP response lost'));
+        $this->instance(Email::class, $mail);
+
+        $id = DB::table('certum_review_notifications')->where('channel', 'mail')->value('id');
+        $delivery = app(ReviewDelivery::class);
+        $delivery->run($id);
+        $this->travel(5)->minutes();
+        $delivery->run($id);
+        $this->assertDatabaseHas('certum_review_notifications', ['id' => $id, 'status' => 'unknown']);
+        $this->assertSame(1, $user->notifications()->count());
+        $this->assertStringContainsString($event['application_ref'], $mail->Body);
     }
 
     protected function setReviewUpstream(): void

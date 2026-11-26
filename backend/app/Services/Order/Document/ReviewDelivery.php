@@ -15,6 +15,8 @@ use stdClass;
 
 final class ReviewDelivery
 {
+    public function __construct(private ReviewMail $mail) {}
+
     public function run(int $id): void
     {
         if (! ReviewState::enabled()) {
@@ -25,7 +27,20 @@ final class ReviewDelivery
         if ($claim === null) {
             return;
         }
-        [$delivery, $row, $event, $destination, $lookup] = $claim;
+        [$delivery, $row, $destination, $lookup, $notification, $user] = $claim;
+        if ($delivery->channel === 'mail') {
+            $status = $this->mail->send($notification, $user, $delivery->delivery_key);
+            DB::transaction(function () use ($id, $notification, $status) {
+                if ($status === 'acknowledged') {
+                    $notification->markAsSent();
+                } elseif ($status !== 'unknown') {
+                    $notification->markAsFailed();
+                }
+                $this->recordResult($id, $status);
+            });
+
+            return;
+        }
 
         try {
             $status = app(Action::class)->certumReviewCallback($destination, [
@@ -40,6 +55,11 @@ final class ReviewDelivery
             $status = 'unknown';
         }
 
+        $this->recordResult($id, $status);
+    }
+
+    private function recordResult(int $id, string $status): void
+    {
         DB::table('certum_review_notifications')->where('id', $id)->whereIn('status', ['sending', 'unknown'])
             ->update(['status' => $status, 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
     }
@@ -63,6 +83,27 @@ final class ReviewDelivery
                 return null;
             }
 
+            if ($delivery->channel === 'mail') {
+                if ($lookup) {
+                    $deliveryQuery->update(['status' => 'unknown', 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
+
+                    return null;
+                }
+
+                if (! $order || (int) $order->user_id !== (int) $delivery->user_id || ! $this->shouldSend($order, $row, $event, $state)) {
+                    $deliveryQuery->update(['status' => 'skipped_inactive', 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
+
+                    return null;
+                }
+                [$status, $notification, $user] = $this->mail->prepare($order, $delivery, $event);
+                $deliveryQuery->update([
+                    'status' => $status, 'notification_id' => $notification?->id,
+                    'checked_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+                ]);
+
+                return $status === 'sending' ? [$delivery, $row, null, false, $notification, $user] : null;
+            }
+
             $destination = Callback::withoutGlobalScope(UserScope::class)
                 ->where('user_id', $delivery->user_id)->where('status', 1)->find($delivery->destination_id);
             $status = match (true) {
@@ -78,7 +119,7 @@ final class ReviewDelivery
                 return null;
             }
 
-            return [$delivery, $row, $event, $destination, $lookup];
+            return [$delivery, $row, $destination, $lookup, null, null];
         }, 3);
     }
 

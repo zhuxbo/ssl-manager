@@ -1,0 +1,33 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Database\Seeders;
+
+use App\Models\NotificationTemplate;
+use Illuminate\Database\Seeder;
+
+final class CertumReviewNotificationTemplateSeeder extends Seeder
+{
+    public function run(): void
+    {
+        $templates = [
+            'certum_materials_required' => '证书申请需要补件',
+            'certum_application_rejected' => '证书申请已被拒绝',
+            'certum_review_retracted' => '证书审核通知已撤回',
+        ];
+
+        foreach ($templates as $code => $name) {
+            NotificationTemplate::firstOrCreate(['code' => $code], [
+                'name' => $name,
+                'content' => <<<'BLADE'
+                    <p>订单 {{ $order_id }}（申请 {{ $application_ref }}）</p>
+                    <p>{{ $review_action }}</p>
+                    <p><a href="{{ $detail_url }}">登录查看订单详情</a></p>
+                    BLADE,
+                'variables' => ['order_id', 'application_ref', 'review_action', 'detail_url'],
+                'status' => 1,
+            ]);
+        }
+    }
+}
