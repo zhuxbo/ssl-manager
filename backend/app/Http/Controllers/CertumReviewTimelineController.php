@@ -35,13 +35,28 @@ final class CertumReviewTimelineController
         $delivery = $admin ? DB::table('certum_review_notifications')->whereIn('inbox_id', $page->pluck('id'))
             ->get(['inbox_id', 'channel', 'status', 'created_at', 'checked_at'])->groupBy('inbox_id') : collect();
 
-        $items = $page->map(function ($row) use ($order, $admin, $delivery) {
+        $changes = DB::table('certum_review_inbox')->where('local_order_id', $order->id)->where('status', 'projected')
+            ->whereIn('payload->target_event_id', $page->pluck('event_id'))
+            ->get(['origin_id', 'application_ref', 'payload'])
+            ->groupBy(fn ($change) => json_decode($change->payload, true, flags: JSON_THROW_ON_ERROR)['target_event_id']);
+
+        $items = $page->map(function ($row) use ($order, $admin, $delivery, $changes) {
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
+            $types = $changes->get($row->event_id, collect())
+                ->filter(fn ($change) => $change->origin_id === $row->origin_id && $change->application_ref === $row->application_ref)
+                ->map(fn ($change) => json_decode($change->payload, true, flags: JSON_THROW_ON_ERROR)['type']);
+            $state = match (true) {
+                $types->contains('supplement_required') => 'superseded',
+                $types->contains('supplement_resolved') => 'resolved',
+                $types->contains('retracted') => 'retracted',
+                default => null,
+            };
             $view = [
                 'event_id' => $row->event_id,
                 'application_ref' => $row->application_ref,
                 'current' => (int) $row->local_cert_id === $order->latest_cert_id,
                 'type' => $event['type'],
+                'state' => $state,
                 'target_event_id' => $event['target_event_id'],
                 'time' => $event['occurred_at'] ?? $event['observed_at'],
                 'historical' => $event['historical'],
@@ -54,8 +69,14 @@ final class CertumReviewTimelineController
             return $view;
         });
 
+        $health = $admin ? [
+            'isolated' => DB::table('certum_review_quarantine')->where('local_order_id', $order->id)->whereNull('resolved_at')->count(),
+            'waiting' => DB::table('certum_review_inbox')->where('local_order_id', $order->id)->whereIn('status', ['waiting', 'unbound'])->count(),
+        ] : null;
+
         return response()->json(['code' => 1, 'data' => [
             'items' => $items,
+            ...($admin ? ['health' => $health] : []),
             'next_after' => $rows->count() > 50 ? (int) $page->last()->order_seq : null,
         ]]);
     }

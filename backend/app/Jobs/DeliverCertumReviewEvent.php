@@ -22,6 +22,9 @@ class DeliverCertumReviewEvent implements ShouldQueue
 
     public function handle(ReviewDelivery $delivery): void
     {
-        $delivery->run($this->deliveryId);
+        $delay = $delivery->run($this->deliveryId);
+        if ($delay !== null && config('queue.default') !== 'sync') {
+            self::dispatch($this->deliveryId)->onQueue(config('queue.names.notifications'))->delay($delay);
+        }
     }
 }

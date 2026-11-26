@@ -23,6 +23,20 @@ final class ReviewState
         return $instance;
     }
 
+    public static function sourceRevision(bool $lock = false): int
+    {
+        self::instanceId();
+        $query = DB::table('certum_review_state')->useWritePdo()->where('id', 1);
+
+        return (int) ($lock ? $query->lockForUpdate() : $query)->value('source_revision');
+    }
+
+    public static function sourceCurrent(string $source, int $revision): bool
+    {
+        return self::sourceRevision(lock: true) === $revision && ReviewSource::identity() === $source
+            && ! DB::table('certum_review_source_aliases')->where('old_source', $source)->exists();
+    }
+
     public static function connectedAt(string $source, string $observedAt): string
     {
         DB::table('certum_review_sources')->insertOrIgnore(['source' => $source, 'connected_at' => $observedAt]);

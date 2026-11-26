@@ -6,6 +6,7 @@ namespace App\Services\Order\Api\default;
 
 use App\Services\Order\Api\OrderSourceApiInterface;
 use App\Utils\SnowFlake;
+use Illuminate\Http\Client\Response;
 
 class Api implements OrderSourceApiInterface
 {
@@ -233,9 +234,9 @@ class Api implements OrderSourceApiInterface
         return $this->sdk->get($apiId);
     }
 
-    public function reviewRead(string $path, array $query): ?array
+    public function reviewRead(array $query, string $source): ?Response
     {
-        return $this->sdk->reviewRead($path, $query);
+        return $this->sdk->reviewRead($query, $source);
     }
 
     /**

@@ -17,7 +17,7 @@ test('订单同步仅在匹配的 Certum v1 能力上派发审核拉取，覆盖
     Queue::fake();
 
     $user = $this->createTestUser();
-    $product = $this->createTestProduct(['ca' => $case['ca'] ?? 'Certum', 'source' => 'default']);
+    $product = $this->createTestProduct(['ca' => $case['ca'] ?? 'Certum', 'source' => 'default', 'validation_type' => $case['validation_type'] ?? 'ov']);
     $order = $this->createTestOrder($user, $product);
     $apiId = $case['api_id'] ?? '82';
     $cert = $this->createTestCert($order, ['api_id' => $apiId, 'status' => 'processing']);
@@ -54,6 +54,7 @@ test('订单同步仅在匹配的 Certum v1 能力上派发审核拉取，覆盖
     '退款提前出口' => [['status' => 'cancelled'], true],
     '退款出口无上游审核能力' => [['status' => 'cancelled', 'old' => true], false],
     '旧上游' => [['old' => true], false],
+    'Certum DV 不查询' => [['validation_type' => 'dv'], false],
     '其它 CA' => [['ca' => 'Other'], false],
     '版本号不匹配' => [['version' => 2], false],
     '路径不匹配' => [['path' => '/different'], false],

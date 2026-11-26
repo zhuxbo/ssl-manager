@@ -36,8 +36,16 @@ Certum（及 OV/EV 等非 DV 产品）的验证文档上传：用户/Admin 上�
 
 ## 文档审核事件
 
-- Manager 只在上游 V2 get 声明 `review_events_v1` 时分页消费。旧 Manager 缺少能力声明时视为暂无事件，保留水位并继续探测。审核事件与 `review_note` 分开，历史申请按上游订单号和申请 `refer_id` 绑定到原证书。
+- Manager 按来源、上游订单号和申请 `refer_id` 将审核事件绑定到原证书。审核事件与 `review_note` 分开。
 - 审核分页通过 `GET /api/v2/review-events` 提供，沿用 V2 Bearer 与订单归属。下游按本级订单流水读页，保留根事件 ID、申请引用和历史标记。
 - 审核回调采用既有端点和鉴权，POST 仅提示拉取。GET 查原投递键，凭据只放 `TOKEN` 请求头。回执未命中时保持未知。旧端的普通成功回调只记录为 `legacy_ack`。
-- 通过 `php artisan db:seed --class=CertumReviewNotificationTemplateSeeder` 安装补件、拒绝及撤回模板，已有模板定制保留。邮件和回调独立认领。SMTP 返回不确定时保留关联记录，以邮件 Message-ID 核对。
-- 每五分钟补拉审核流和回查未决投递，并轮询较早的历史申请。同一上游账户首次成功提交事件页时记录 UTC 对接切点，早于切点的事件逐级静默。历史补拉运行 `php artisan certum:review-events-catch-up --from=START --until=T --historical`，单独保存游标，只拉取和展示。
+- 邮件与回调各自认领。SMTP 开始前发现模板缺失时保留待恢复意图，同一账户、端点和本级订单的审核回调至少相隔 10 秒。
+- 周期扫描优先回收提示和未完页，按检查点轮转较早订单。新来源以首次成功验证的分页确定 UTC 对接切点，已迁移的来源沿用旧切点。切点之前的事件及上游标记为静默的事件逐跳保持静默。
+
+### 审核事件升级与恢复
+
+- 按 Gateway、工作站、Manager 的顺序升级。Manager 站点先停审核队列消费者和调度再运行 `php artisan migrate --force`。迁移幂等安装补件、拒绝和撤回模板，保留已有内容和禁用状态。迁移完成后重启监听 `tasks` 和 `notifications` 的消费者，恢复每五分钟的 `certum:review-events-catch-up`。应用回滚时保留审核表和模板，暂停旧审核消费者，待恢复新版再继续处理。
+- 审核流用独立 Bearer 请求 `GET /api/v2/review-events`。冷启动下游先收到 503，后台从直属上游读取一次。仅该来源和该订单的 404/405 进入不支持退避，旧上游升级后重新探测。普通订单同步可消费其原有能力声明，探测和历史扫描均只访问审核分页。
+- 历史补拉执行 `php artisan certum:review-events-catch-up --historical --from=START --until=T`，使用 UTC 的左闭右开区间，最长 30 天。普通流水水位独立。已修正的单条可通过同一命令加 `--repair-order=本级订单号` 静默重放。缺少可信流水位置或证据冲突仍保留隔离记录，管理员时间线显示未解除数量。
+- 升级时使用当前 `ca` 配置复算旧摘要，命中后保留切点、申请映射、投递键和可辨认游标。同账户换令牌沿用稳定来源。地址变化默认建立新来源。确认同一账户迁址或补认领旧摘要时，先运行 `php artisan certum:review-source-rebind --from=OLD_DIGEST --to-url=URL`，核对稳定申请绑定和演练输出。执行时追加 `--apply --actor=ADMIN --confirm=FINGERPRINT`。目标已有其他历史或证据不足时保留原记录。旧窗口只剩不可逆摘要时，按原时间窗静默重扫。
+- 同地址改用实际不同的上游账户时，先暂停审核消费者和调度，在旧账户配置下通过上述命令加 `--detach` 演练并执行，再换凭据及恢复队列。旧收据随旧账户归档。未知回调只查原键，旧端的确定业务拒绝单独记账，SMTP 状态未知保留 Message-ID 供核对。

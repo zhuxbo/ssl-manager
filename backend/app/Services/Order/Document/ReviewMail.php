@@ -40,7 +40,7 @@ final class ReviewMail
 
         $template = NotificationTemplate::where('code', $code)->first();
         if ($template === null || $template->status !== 1) {
-            return [$template === null ? 'skipped_template_missing' : 'skipped_template_disabled', null, null];
+            return [$template === null ? 'waiting_template' : 'skipped_template_disabled', null, null];
         }
         $notification = $this->notifications->createNotification(
             $user,

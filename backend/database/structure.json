@@ -1,7 +1,7 @@
 {
     "version": "1.0",
     "mysql_version": "8.4.13",
-    "generated_at": "2026-11-26 23:03:53",
+    "generated_at": "2026-11-27 01:39:20",
     "database": {
         "name": "manager",
         "charset": "utf8mb4",
@@ -2270,6 +2270,114 @@
             },
             "foreign_keys": []
         },
+        "certum_review_callback_slots": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "slot": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "next_at": {
+                    "position": 2,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "slot"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_capabilities": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "source": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 2,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "status": {
+                    "position": 3,
+                    "type": "varchar(24)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "failures": {
+                    "position": 4,
+                    "type": "smallint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "retry_at": {
+                    "position": 5,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "verified_at": {
+                    "position": 6,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "source",
+                        "upstream_order_id"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
         "certum_review_cursors": {
             "engine": "InnoDB",
             "collation": "utf8mb4_0900_ai_ci",
@@ -2844,6 +2952,30 @@
                     "default": null,
                     "extra": "",
                     "comment": ""
+                },
+                "next_check_at": {
+                    "position": 14,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "lookup_attempts": {
+                    "position": 15,
+                    "type": "smallint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "failure_reason": {
+                    "position": 16,
+                    "type": "varchar(32)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
                 }
             },
             "indexes": {
@@ -2955,6 +3087,265 @@
             },
             "foreign_keys": []
         },
+        "certum_review_quarantine": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "fingerprint": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_order_id": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 4,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "page_after": {
+                    "position": 5,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "through": {
+                    "position": 6,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "item_index": {
+                    "position": 7,
+                    "type": "smallint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_seq": {
+                    "position": 8,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "item_sha256": {
+                    "position": 9,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "reason": {
+                    "position": 10,
+                    "type": "varchar(32)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "recorded_at": {
+                    "position": 11,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "resolved_at": {
+                    "position": 12,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_quarantine_local_order_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_order_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "fingerprint"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_source_aliases": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "old_source": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_source_aliases_source_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "source"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "old_source"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_source_changes": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "id": {
+                    "position": 1,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "auto_increment",
+                    "comment": ""
+                },
+                "old_source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "new_source": {
+                    "position": 3,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "actor": {
+                    "position": 4,
+                    "type": "varchar(255)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "fingerprint": {
+                    "position": 5,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "result": {
+                    "position": 6,
+                    "type": "varchar(32)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "counts": {
+                    "position": 7,
+                    "type": "json",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "recorded_at": {
+                    "position": 8,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
         "certum_review_sources": {
             "engine": "InnoDB",
             "collation": "utf8mb4_0900_ai_ci",
@@ -3011,6 +3402,14 @@
                     "type": "char(36)",
                     "nullable": false,
                     "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source_revision": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": "0",
                     "extra": "",
                     "comment": ""
                 }
@@ -4184,7 +4583,7 @@
             "engine": "InnoDB",
             "collation": "utf8mb4_0900_ai_ci",
             "comment": "",
-            "auto_increment": 1,
+            "auto_increment": 4,
             "columns": {
                 "id": {
                     "position": 1,

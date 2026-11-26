@@ -1,6 +1,9 @@
 <template>
-  <section v-if="groups.length" class="review-timeline" aria-label="审核事件">
+  <section v-if="groups.length || health?.isolated || health?.waiting" class="review-timeline" aria-label="审核事件">
     <h3>审核事件</h3>
+    <p v-if="admin && (health?.isolated || health?.waiting)">
+      已隔离 {{ health.isolated }} 条，待关联 {{ health.waiting }} 条。
+    </p>
     <details v-for="[reference, application] in groups" :key="reference" open>
       <summary>
         {{ application[0].current ? "当前申请" : "历史申请" }}
@@ -9,6 +12,7 @@
       <ul>
         <li v-for="event in application" :key="event.event_id">
           <strong>{{ labels[event.type] }}</strong>
+          <span v-if="event.state">（{{ states[event.state] }}）</span>
           <time :datetime="event.time">
             {{ new Date(event.time).toLocaleString() }}
           </time>
@@ -54,11 +58,23 @@ const labels = {
   retracted: "审核通知已撤回"
 };
 
+const states = {
+  superseded: "已替代",
+  resolved: "已解决",
+  retracted: "已撤回"
+};
+
+interface ReviewHealth {
+  isolated: number;
+  waiting: number;
+}
+
 interface ReviewEvent {
   event_id: string;
   application_ref: string;
   current: boolean;
   type: keyof typeof labels;
+  state?: keyof typeof states | null;
   time: string;
   customer_text: string;
   historical: boolean;
@@ -67,11 +83,12 @@ interface ReviewEvent {
 
 interface ReviewPage {
   code: number;
-  data: { items: ReviewEvent[]; next_after: number | null };
+  data: { items: ReviewEvent[]; next_after: number | null; health?: ReviewHealth };
 }
 
 const events = ref<ReviewEvent[]>([]);
 const nextAfter = ref<number | null>(null);
+const health = ref<ReviewHealth>();
 const loading = ref(false);
 const error = ref(false);
 let generation = 0;
@@ -88,6 +105,7 @@ async function load(after: number | null) {
       { params: { after: after ?? 0 } }
     );
     if (generation === request && result?.code === 1) {
+      health.value = result.data.health;
       events.value.push(...result.data.items);
       nextAfter.value = result.data.next_after;
     }
@@ -102,6 +120,7 @@ watch(
   () => [props.orderId, props.certId],
   () => {
     events.value = [];
+    health.value = undefined;
     nextAfter.value = null;
     void load(null);
   },

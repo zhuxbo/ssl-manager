@@ -24,13 +24,16 @@ final class ReviewInbox
             && count($via) === count(array_unique($via))
             && ! in_array($instance, $via, true);
         $digest = ReviewEvent::hash(Arr::except($event, ['order_seq', 'order_id', 'refer_id', 'via', 'notify']));
-        $binding = $this->binding($order, $source, $upstream, $event, $validRoute);
         $row = DB::table('certum_review_inbox')->where($identity);
         $existing = (clone $row)->lockForUpdate()->first();
+        if ($existing !== null && ($existing->source !== $source || (int) $existing->upstream_order_id !== $upstream)) {
+            ReviewQuarantine::record($source, $order->id, $upstream, null, null, null, $event, 'root_scope_conflict');
+
+            return;
+        }
+        $binding = $this->binding($order, $source, $upstream, $event, $validRoute
+            && ($existing === null || $existing->payload_sha256 === $digest));
         if ($existing !== null) {
-            if ($existing->source !== $source || (int) $existing->upstream_order_id !== $upstream) {
-                return;
-            }
             $sameOrder = (int) $existing->local_order_id === $order->id;
             $canBind = $existing->status === 'unbound' && $binding !== null && $validRoute && $existing->payload_sha256 === $digest;
             if (! $sameOrder && ! $canBind) {
@@ -38,6 +41,7 @@ final class ReviewInbox
             }
             if (! $validRoute || $existing->payload_sha256 !== $digest
                 || ($existing->local_cert_id !== null && (int) $existing->local_cert_id !== (int) ($binding->local_cert_id ?? 0))) {
+                ReviewQuarantine::record($source, $order->id, $upstream, null, null, null, $event, 'root_body_conflict');
                 $row->update(['status' => 'quarantined', 'notify' => false]);
             } elseif ($canBind) {
                 $row->update([
@@ -51,12 +55,18 @@ final class ReviewInbox
             return;
         }
 
-        $notify = $validRoute && $event['notify'] && ! $event['historical'] && ! $historical
+        if (! $validRoute) {
+            ReviewQuarantine::record($source, $order->id, $upstream, null, null, null, $event, 'invalid_route');
+
+            return;
+        }
+
+        $notify = $event['notify'] && ! $event['historical'] && ! $historical
             && ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']) >= $connectedAt
             && ReviewEvent::time($event['recorded_at']) >= $connectedAt;
         $payload = $event;
         $payload['customer_text'] = ReviewEvent::safeText($event);
-        DB::table('certum_review_inbox')->insertOrIgnore([
+        $inserted = DB::table('certum_review_inbox')->insertOrIgnore([
             ...$identity,
             'application_ref' => $event['application_ref'],
             'seq' => $event['seq'],
@@ -66,18 +76,16 @@ final class ReviewInbox
             'local_cert_id' => $binding->local_cert_id ?? null,
             'payload_sha256' => $digest,
             'payload' => json_encode($payload, JSON_THROW_ON_ERROR),
-            'status' => ! $validRoute ? 'quarantined' : ($binding === null ? 'unbound' : 'waiting'),
+            'status' => $binding === null ? 'unbound' : 'waiting',
             'notify' => $notify,
             'received_at' => now('UTC')->format('Y-m-d H:i:s.u'),
         ]);
-        // Two root event IDs claiming the same application sequence conflict.
-        DB::table('certum_review_inbox')
-            ->where('source', $source)->where('upstream_order_id', $upstream)->where('local_order_id', $order->id)
-            ->where('origin_id', $event['origin_id'])->where('application_ref', $event['application_ref'])->where('seq', $event['seq'])
-            ->where('event_id', '!=', $event['event_id'])->update(['status' => 'quarantined', 'notify' => false]);
+        if ($inserted === 0) {
+            ReviewQuarantine::record($source, $order->id, $upstream, null, null, null, $event, 'sequence_conflict');
+        }
     }
 
-    public function recover(Order $order, string $source, int $upstream, string $instance): void
+    public function recover(Order $order, string $source, int $upstream, string $instance, ?array $window = null): void
     {
         $sourceScope = DB::table('certum_review_inbox')->where('source', $source)->where('upstream_order_id', $upstream);
 
@@ -93,14 +101,31 @@ final class ReviewInbox
         $scope = $sourceScope->where('local_order_id', $order->id);
         foreach ((clone $scope)->where('status', 'waiting')->orderBy('seq')->cursor() as $row) {
             $application = (clone $scope)->where('origin_id', $row->origin_id)->where('application_ref', $row->application_ref);
-            $previous = (clone $application)->where('seq', $row->seq - 1)->where('status', 'projected');
-            if ($row->seq > 1 && ! $previous->exists()) {
+            $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
+            $eventTime = $window === null ? null : ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']);
+            if ($window !== null && ($eventTime < $window[0] || $eventTime >= $window[1])) {
                 continue;
             }
-            $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
-            $lifecycle = in_array($event['type'], ['supplement_resolved', 'retracted'], true);
-            if ($lifecycle && ($event['target_event_id'] === null || ! (clone $application)
-                ->where('event_id', $event['target_event_id'])->where('status', 'projected')->exists())) {
+            if ($event['target_event_id'] !== null) {
+                $target = DB::table('certum_review_inbox')->where('origin_id', $row->origin_id)
+                    ->where('event_id', $event['target_event_id'])->first();
+                if ($target === null) {
+                    continue;
+                }
+                $targetEvent = json_decode($target->payload, true, flags: JSON_THROW_ON_ERROR);
+                if ($target->source !== $source || (int) $target->upstream_order_id !== $upstream
+                    || $target->application_ref !== $row->application_ref || $target->seq >= $row->seq
+                    || ($event['type'] !== 'retracted' && $targetEvent['type'] !== 'supplement_required')) {
+                    ReviewQuarantine::record($source, $order->id, $upstream, null, null, null, $event, 'invalid_target');
+                    DB::table('certum_review_inbox')->where('id', $row->id)->update(['status' => 'quarantined', 'notify' => false]);
+
+                    continue;
+                }
+                if ($target->status !== 'projected' || (int) $target->local_cert_id !== (int) $row->local_cert_id) {
+                    continue;
+                }
+            }
+            if ($row->seq > 1 && ! $application->where('seq', $row->seq - 1)->where('status', 'projected')->exists()) {
                 continue;
             }
 
@@ -108,8 +133,12 @@ final class ReviewInbox
             DB::table('certum_review_order_streams')->insertOrIgnore(['order_id' => $order->id]);
             $next = (int) (clone $stream)->lockForUpdate()->value('through') + 1;
             $stream->update(['through' => $next]);
-            DB::table('certum_review_inbox')->where('id', $row->id)->update(['order_seq' => $next, 'status' => 'projected']);
-            $this->outbox->record($order, $row, $event, $instance);
+            DB::table('certum_review_inbox')->where('id', $row->id)->update([
+                'order_seq' => $next, 'status' => 'projected', 'notify' => $window === null && $row->notify,
+            ]);
+            if ($window === null) {
+                $this->outbox->record($order, $row, $event, $instance);
+            }
         }
     }
 

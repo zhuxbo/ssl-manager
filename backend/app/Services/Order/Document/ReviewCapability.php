@@ -1,0 +1,55 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Order\Document;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use stdClass;
+
+final class ReviewCapability
+{
+    public static function status(string $source, int $upstream): ?stdClass
+    {
+        return DB::table('certum_review_capabilities')->useWritePdo()
+            ->where(self::key($source, $upstream))->first();
+    }
+
+    public static function deferred(?stdClass $status): bool
+    {
+        return ($status->retry_at ?? null) > now('UTC')->format('Y-m-d H:i:s.u');
+    }
+
+    public static function confirm(string $source, int $upstream): void
+    {
+        DB::table('certum_review_capabilities')->updateOrInsert(self::key($source, $upstream), [
+            'status' => 'supported', 'failures' => 0, 'retry_at' => null,
+            'verified_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+        ]);
+    }
+
+    public static function fail(string $source, int $upstream, string $status, ?string $retryAfter): void
+    {
+        $previous = self::status($source, $upstream);
+        $failures = $previous?->status === $status ? min(16, $previous->failures + 1) : 1;
+        $seconds = match ($status) {
+            'unsupported' => min(86400, 300 * 2 ** ($failures - 1)),
+            'rate_limited' => $retryAfter !== null && ctype_digit($retryAfter) ? max(1, (int) $retryAfter) : 60,
+            'unauthorized', 'forbidden' => min(3600, 300 * 2 ** ($failures - 1)),
+            default => min(3600, 30 * 2 ** ($failures - 1)),
+        };
+        DB::table('certum_review_capabilities')->updateOrInsert(self::key($source, $upstream), [
+            'status' => $status, 'failures' => $failures,
+            'retry_at' => now('UTC')->addSeconds(min($seconds, 31536000))->format('Y-m-d H:i:s.u'),
+        ]);
+        if ($status === 'unauthorized' || $status === 'forbidden') {
+            Log::warning('Certum 审核上游鉴权失败', ['source' => $source, 'upstream_order_id' => $upstream, 'reason' => $status]);
+        }
+    }
+
+    private static function key(string $source, int $upstream): array
+    {
+        return ['source' => $source, 'upstream_order_id' => $upstream];
+    }
+}

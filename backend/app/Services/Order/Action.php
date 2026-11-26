@@ -607,10 +607,10 @@ class Action
         }
 
         $data = $result['data'] ?? [];
-        $reviewSource = ReviewSource::supports($order)
-            && ($data['review_events_v1']['version'] ?? null) === 1
+        $reviewSource = ($data['review_events_v1']['version'] ?? null) === 1
             && ($data['review_events_v1']['path'] ?? null) === ReviewState::CAPABILITY['path']
-            && filter_var($cert->api_id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false
+            && ReviewSource::upstreamOrderId($cert->api_id) !== null
+            && ReviewSource::supports($order)
             ? ReviewSource::identity() : null;
         unset($data['review_events_v1']);
 
@@ -705,8 +705,7 @@ class Action
             // helper 内自锁 order 行完成 cert.update / order.save / callback / deleteTask 所有副作用，提前结束 sync
             $this->refundForSyncedCancel($order, $data, $suppressCallback);
             if ($reviewSource !== null) {
-                PullCertumReviewEvents::dispatch($orderId, (int) $cert->api_id, $reviewSource)
-                    ->onQueue(config('queue.names.tasks'))->afterCommit();
+                $this->queueReviewPull($orderId, (int) $cert->api_id, $reviewSource);
             }
             // force 模式（V1/V2 ApiController::get 无 try-catch 直调 sync）必须沿用"不抛 success"契约，
             // 否则 success() 抛 ApiResponseException 会打断 get 使其返回空 {code:1}，而非订单数据；
@@ -848,12 +847,20 @@ class Action
         // 经 TaskJob 调用时为嵌套事务，Laravel 直接抛 DeadlockException 到外层，由 TaskJob job 级重试兜底
 
         if ($reviewSource !== null) {
-            PullCertumReviewEvents::dispatch($orderId, (int) $cert->api_id, $reviewSource)
-                ->onQueue(config('queue.names.tasks'))->afterCommit();
+            $this->queueReviewPull($orderId, (int) $cert->api_id, $reviewSource);
         }
 
         // 强制更新不返回提示（success 抛 ApiResponseException 须在事务闭包外）
         $force || $this->success();
+    }
+
+    private function queueReviewPull(int $orderId, int $upstream, string $source): void
+    {
+        try {
+            PullCertumReviewEvents::probe($orderId, $upstream, $source);
+        } catch (Throwable) {
+            Log::warning('Certum 审核拉取未入队', ['order_id' => $orderId]);
+        }
     }
 
     /**

@@ -23,7 +23,7 @@ final class ReviewHints
         $validator = Validator::make($request->isMethod('GET') ? $request->query() : $request->post(), [
             'delivery_key' => 'required|string|size:64|regex:/^[a-f0-9]+$/D',
             ...($request->isMethod('GET') ? [] : [
-                'id' => 'required|integer|min:1',
+                'id' => 'required|integer|min:1|max:9007199254740991',
                 'origin_id' => 'required|uuid',
                 'event_id' => 'required|uuid',
                 'application_ref' => 'required|uuid',
@@ -47,14 +47,23 @@ final class ReviewHints
             return response()->json(['code' => 0, 'errors' => ['delivery_key' => ['投递键与请求头不一致']]], 422);
         }
 
+        $revision = ReviewState::sourceRevision();
         $upstream = (int) $input['id'];
         $orders = ReviewSource::orders($upstream)->limit(2)->pluck('id');
         $digest = ReviewEvent::hash([$upstream, $input['origin_id'], $input['event_id'], $input['application_ref']]);
         $receipt = ['code' => 1, 'data' => ['delivery_key' => $key, 'status' => 'stored']];
 
-        return DB::transaction(function () use ($identity, $orders, $upstream, $digest, $receipt, $input) {
+        return DB::transaction(function () use ($identity, $orders, $upstream, $digest, $receipt, $input, $source, $revision) {
+            if (! ReviewState::sourceCurrent($source, $revision)) {
+                return response()->json(['code' => 0], 503);
+            }
             $orderId = $orders->count() === 1 ? (int) $orders[0] : null;
-            DB::table('certum_review_hints')->insertOrIgnore([
+            $isProjected = $orderId !== null && DB::table('certum_review_inbox')->where([
+                'source' => $source, 'upstream_order_id' => $upstream, 'local_order_id' => $orderId,
+                'origin_id' => $input['origin_id'], 'event_id' => $input['event_id'], 'application_ref' => $input['application_ref'],
+                'status' => 'projected',
+            ])->exists();
+            $inserted = DB::table('certum_review_hints')->insertOrIgnore([
                 ...$identity,
                 'payload_sha256' => $digest,
                 'upstream_order_id' => $upstream,
@@ -64,13 +73,14 @@ final class ReviewHints
                 'application_ref' => $input['application_ref'],
                 'response' => json_encode($receipt, JSON_THROW_ON_ERROR),
                 'received_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+                'consumed_at' => $isProjected ? now('UTC')->format('Y-m-d H:i:s.u') : null,
             ]);
             $stored = DB::table('certum_review_hints')->where($identity)->lockForUpdate()->first();
             if ($stored->payload_sha256 !== $digest) {
                 return response()->json(['code' => 0, 'data' => ['reason_code' => 'key_conflict']], 409);
             }
-            if ($orderId !== null && ($stored->local_order_id === null || (int) $stored->local_order_id === $orderId)) {
-                PullCertumReviewEvents::dispatch($orderId, $upstream)->onQueue(config('queue.names.tasks'))->afterCommit();
+            if ($inserted === 1 && $orderId !== null && ! $isProjected) {
+                PullCertumReviewEvents::probe($orderId, $upstream, $source);
             }
 
             return response()->json(json_decode($stored->response, true, flags: JSON_THROW_ON_ERROR));

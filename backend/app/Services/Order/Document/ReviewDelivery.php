@@ -9,17 +9,21 @@ use App\Models\Order;
 use App\Models\Scopes\UserScope;
 use App\Services\Order\Action;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 final class ReviewDelivery
 {
+    public const int MAX_LOOKUPS = 6;
+
     public function __construct(private ReviewMail $mail) {}
 
-    public function run(int $id): void
+    public function run(int $id): ?int
     {
         $claim = $this->claim($id);
-        if ($claim === null) {
-            return;
+        if ($claim === null || is_int($claim)) {
+            return $claim;
         }
         [$delivery, $row, $destination, $lookup, $notification, $user] = $claim;
         if ($delivery->channel === 'mail') {
@@ -33,9 +37,10 @@ final class ReviewDelivery
                 $this->recordResult($id, $status);
             });
 
-            return;
+            return null;
         }
 
+        $reason = null;
         try {
             $status = app(Action::class)->certumReviewCallback($destination, [
                 'id' => (int) $row->local_order_id,
@@ -44,25 +49,34 @@ final class ReviewDelivery
                 'event_id' => $row->event_id,
                 'application_ref' => $row->application_ref,
                 'delivery_key' => $delivery->delivery_key,
-            ], $lookup);
+            ], $lookup, $reason);
         } catch (ConnectionException) {
             $status = 'unknown';
+            $reason = 'connection_failed';
         }
 
-        $this->recordResult($id, $status);
+        $this->recordResult($id, $status, $reason);
+        if ($status === 'unknown' && $delivery->lookup_attempts >= self::MAX_LOOKUPS) {
+            Log::warning('Certum 审核回调仍未确认', ['delivery_id' => $id]);
+        }
+
+        return null;
     }
 
-    private function recordResult(int $id, string $status): void
+    private function recordResult(int $id, string $status, ?string $reason = null): void
     {
         DB::table('certum_review_notifications')->where('id', $id)->whereIn('status', ['sending', 'unknown'])
-            ->update(['status' => $status, 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
+            ->update([
+                'status' => $status, 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+                'failure_reason' => $reason,
+            ]);
     }
 
-    private function claim(int $id): ?array
+    private function claim(int $id): array|int|null
     {
         $deliveryQuery = DB::table('certum_review_notifications')->where('id', $id);
         $candidate = (clone $deliveryQuery)->first();
-        if ($candidate === null || ! in_array($candidate->status, ['pending', 'sending', 'unknown'], true)) {
+        if ($candidate === null) {
             return null;
         }
         $orderId = DB::table('certum_review_inbox')->where('id', $candidate->inbox_id)->value('local_order_id');
@@ -73,11 +87,26 @@ final class ReviewDelivery
             $row = DB::table('certum_review_inbox')->where('id', $delivery->inbox_id)->first();
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
             $lookup = in_array($delivery->status, ['sending', 'unknown'], true);
-            if ($delivery->status !== 'pending' && (! $lookup || $delivery->checked_at > now('UTC')->subMinutes(2)->format('Y-m-d H:i:s.u'))) {
+            $resumableMail = $delivery->channel === 'mail' && $delivery->notification_id === null
+                && in_array($delivery->status, ['waiting_template', 'skipped_template_missing'], true);
+            $now = now('UTC');
+            $checkedAt = $now->format('Y-m-d H:i:s.u');
+            if ($delivery->next_check_at !== null && $delivery->next_check_at > $checkedAt) {
+                return null;
+            }
+            if ($lookup) {
+                if ($delivery->checked_at > $now->copy()->subMinutes(2)->format('Y-m-d H:i:s.u')
+                    || $delivery->lookup_attempts >= self::MAX_LOOKUPS) {
+                    return null;
+                }
+            } elseif ($delivery->status !== 'pending' && ! $resumableMail) {
                 return null;
             }
 
             if ($delivery->channel === 'mail') {
+                if ($delivery->status === 'unknown') {
+                    return null;
+                }
                 if ($lookup) {
                     $deliveryQuery->update(['status' => 'unknown', 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
 
@@ -92,8 +121,13 @@ final class ReviewDelivery
                 [$status, $notification, $user] = $this->mail->prepare($order, $delivery, $event);
                 $deliveryQuery->update([
                     'status' => $status, 'notification_id' => $notification?->id,
-                    'checked_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+                    'checked_at' => $checkedAt,
+                    'next_check_at' => $status === 'waiting_template' ? $now->copy()->addMinutes(15)->format('Y-m-d H:i:s.u') : null,
+                    'failure_reason' => $status === 'waiting_template' ? 'template_missing' : null,
                 ]);
+                if ($status === 'waiting_template' && $delivery->status !== 'waiting_template') {
+                    Log::warning('Certum 审核邮件缺少专用模板', ['delivery_id' => $delivery->id, 'type' => $event['type']]);
+                }
 
                 return $status === 'sending' ? [$delivery, $row, null, false, $notification, $user] : null;
             }
@@ -106,7 +140,19 @@ final class ReviewDelivery
                 ! $lookup && ! ReviewEvent::shouldNotify($order, $row, $event) => 'skipped_inactive',
                 default => $lookup ? 'unknown' : 'sending',
             };
-            $deliveryQuery->update(['status' => $status, 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
+            if (($status === 'sending') && ($delay = $this->reserveCallback($delivery, $order->id, $checkedAt)) !== null) {
+                $deliveryQuery->update(['next_check_at' => $now->copy()->addSeconds($delay)->format('Y-m-d H:i:s.u')]);
+
+                return $delay;
+            }
+            if ($lookup) {
+                $delivery->lookup_attempts++;
+            }
+            $deliveryQuery->update([
+                'status' => $status, 'checked_at' => $checkedAt,
+                'lookup_attempts' => $delivery->lookup_attempts,
+                'next_check_at' => $lookup ? $now->copy()->addSeconds(min(3600, 120 * 2 ** $delivery->lookup_attempts))->format('Y-m-d H:i:s.u') : null,
+            ]);
             if (! in_array($status, ['sending', 'unknown'], true) || ! $order || ! $destination
                 || (int) $order->user_id !== (int) $delivery->user_id
                 || hash('sha256', $destination->url) !== $delivery->destination_sha256) {
@@ -115,5 +161,20 @@ final class ReviewDelivery
 
             return [$delivery, $row, $destination, $lookup, null, null];
         }, 3);
+    }
+
+    private function reserveCallback(\stdClass $delivery, int $orderId, string $now): ?int
+    {
+        $slot = ReviewEvent::hash([$delivery->user_id, $delivery->destination_sha256, $orderId]);
+        $query = DB::table('certum_review_callback_slots')->where('slot', $slot);
+        DB::table('certum_review_callback_slots')->insertOrIgnore(['slot' => $slot, 'next_at' => $now]);
+        $next = $query->lockForUpdate()->value('next_at');
+        $time = Carbon::parse($now, 'UTC');
+        if ($next > $now) {
+            return max(1, (int) ceil($time->diffInSeconds(Carbon::parse($next, 'UTC'))));
+        }
+        $query->update(['next_at' => $time->addSeconds(10)->format('Y-m-d H:i:s.u')]);
+
+        return null;
     }
 }
