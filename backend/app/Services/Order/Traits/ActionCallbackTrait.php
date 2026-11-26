@@ -150,8 +150,8 @@ trait ActionCallbackTrait
         }
         $key = $hint['delivery_key'];
         $response = $lookup
-            ? $http->withHeaders(['TOKEN' => $callback->token])->get($url, ['kind' => $hint['kind'], 'delivery_key' => $key])
-            : $http->asForm()->withHeaders(['Idempotency-Key' => $key])->post($url, $hint + ['token' => $callback->token]);
+            ? $http->withHeaders(['TOKEN' => (string) $callback->token])->get($url, ['kind' => $hint['kind'], 'delivery_key' => $key])
+            : $http->asForm()->withHeaders(['Idempotency-Key' => $key])->post($url, $hint + ['token' => (string) $callback->token]);
         if ($response->status() !== 200) {
             return 'unknown';
         }

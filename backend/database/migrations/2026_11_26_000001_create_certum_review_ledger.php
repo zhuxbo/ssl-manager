@@ -73,6 +73,8 @@ return new class extends Migration
             $table->char('application_ref', 36)->charset('ascii');
             $table->json('response');
             $table->dateTime('received_at', 6);
+            $table->dateTime('consumed_at', 6)->nullable();
+            $table->index(['source', 'upstream_order_id', 'consumed_at'], 'certum_review_open_hints');
             $table->unique(['endpoint', 'source', 'delivery_key_hash'], 'certum_review_hint_identity');
         });
 

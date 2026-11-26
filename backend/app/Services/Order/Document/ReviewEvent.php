@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace App\Services\Order\Document;
 
+use App\Models\Cert;
+use App\Models\Order;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use stdClass;
 
 final class ReviewEvent
 {
@@ -63,5 +67,39 @@ final class ReviewEvent
     public static function hash(array $value): string
     {
         return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
+    public static function shouldNotify(Order $order, stdClass $row, array $event, stdClass $state): bool
+    {
+        if ($row->status !== 'projected' || ! $row->notify || $event['historical']
+            || self::time($event['occurred_at'] ?? $event['observed_at']) < $state->enabled_at
+            || self::time($event['recorded_at']) < $state->enabled_at) {
+            return false;
+        }
+        if (! in_array($event['type'], ['supplement_required', 'rejected', 'retracted'], true)) {
+            return false;
+        }
+        if ($event['type'] === 'retracted') {
+            return true;
+        }
+        $cert = Cert::find($row->local_cert_id);
+        if (! $cert || $cert->order_id !== $order->id) {
+            return false;
+        }
+        if ($event['type'] === 'supplement_required' && ($order->latest_cert_id !== $cert->id
+            || ! in_array($cert->getRawOriginal('status'), ['processing', 'approving'], true))) {
+            return false;
+        }
+        if ($event['type'] === 'rejected' && ! in_array($order->latest_cert_id, [$cert->id, $cert->last_cert_id], true)) {
+            return false;
+        }
+
+        return ! DB::table('certum_review_inbox')->where('local_cert_id', $cert->id)->where('status', 'projected')
+            ->where('seq', '>', $row->seq)->where(function ($query) use ($row, $event) {
+                $query->where('payload->target_event_id', $row->event_id);
+                if ($event['type'] === 'supplement_required') {
+                    $query->orWhere('payload->type', 'rejected');
+                }
+            })->exists();
     }
 }

@@ -53,9 +53,7 @@ final class ReviewFeed
             $event['order_seq'] = (int) $row->order_seq;
             $event['refer_id'] = $row->downstream_refer_id;
             $event['via'][] = $state->instance_id;
-            $event['notify'] = (bool) $row->notify && ! $event['historical']
-                && ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']) >= $state->enabled_at
-                && ReviewEvent::time($event['recorded_at']) >= $state->enabled_at;
+            $event['notify'] = ReviewEvent::shouldNotify($order, $row, $event, $state);
 
             return $event;
         });

@@ -607,13 +607,12 @@ class Action
         }
 
         $data = $result['data'] ?? [];
-        if (ReviewState::enabled() && ReviewSource::supports($order)
+        $reviewSource = ReviewState::enabled() && ReviewSource::supports($order)
             && ($data['review_events_v1']['version'] ?? null) === 1
             && ($data['review_events_v1']['path'] ?? null) === ReviewState::CAPABILITY['path']
-            && filter_var($cert->api_id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false) {
-            PullCertumReviewEvents::dispatch($orderId, (int) $cert->api_id, ReviewSource::identity())
-                ->onQueue(config('queue.names.tasks'))->afterCommit();
-        }
+            && filter_var($cert->api_id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false
+            ? ReviewSource::identity() : null;
+        unset($data['review_events_v1']);
 
         // 兼容旧上游返回的证书终态；本地不再存储 failed。
         if (($data['status'] ?? null) === 'failed') {
@@ -705,6 +704,10 @@ class Action
         ) {
             // helper 内自锁 order 行完成 cert.update / order.save / callback / deleteTask 所有副作用，提前结束 sync
             $this->refundForSyncedCancel($order, $data, $suppressCallback);
+            if ($reviewSource !== null) {
+                PullCertumReviewEvents::dispatch($orderId, (int) $cert->api_id, $reviewSource)
+                    ->onQueue(config('queue.names.tasks'))->afterCommit();
+            }
             // force 模式（V1/V2 ApiController::get 无 try-catch 直调 sync）必须沿用"不抛 success"契约，
             // 否则 success() 抛 ApiResponseException 会打断 get 使其返回空 {code:1}，而非订单数据；
             // 且无论是否 force 都要 return，避免 fall through 到下方第二个事务重复加锁处理已 cancelled 订单。
@@ -843,6 +846,11 @@ class Action
             $cert->update($data);
         }); // attempts=3：controller 直调时本事务为最外层，死锁/锁超时自动重试（上游 get 在事务外，重试只重跑锁+写回，安全）；
         // 经 TaskJob 调用时为嵌套事务，Laravel 直接抛 DeadlockException 到外层，由 TaskJob job 级重试兜底
+
+        if ($reviewSource !== null) {
+            PullCertumReviewEvents::dispatch($orderId, (int) $cert->api_id, $reviewSource)
+                ->onQueue(config('queue.names.tasks'))->afterCommit();
+        }
 
         // 强制更新不返回提示（success 抛 ApiResponseException 须在事务闭包外）
         $force || $this->success();

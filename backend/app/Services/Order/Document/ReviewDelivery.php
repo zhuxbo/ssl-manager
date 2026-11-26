@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Services\Order\Document;
 
 use App\Models\Callback;
-use App\Models\Cert;
 use App\Models\Order;
 use App\Models\Scopes\UserScope;
 use App\Services\Order\Action;
@@ -90,7 +89,7 @@ final class ReviewDelivery
                     return null;
                 }
 
-                if (! $order || (int) $order->user_id !== (int) $delivery->user_id || ! $this->shouldSend($order, $row, $event, $state)) {
+                if (! $order || (int) $order->user_id !== (int) $delivery->user_id || ! ReviewEvent::shouldNotify($order, $row, $event, $state)) {
                     $deliveryQuery->update(['status' => 'skipped_inactive', 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
 
                     return null;
@@ -109,7 +108,7 @@ final class ReviewDelivery
             $status = match (true) {
                 ! $order || (int) $order->user_id !== (int) $delivery->user_id => $lookup ? 'unknown' : 'skipped_owner_changed',
                 ! $destination || hash('sha256', $destination->url) !== $delivery->destination_sha256 => $lookup ? 'unknown' : 'skipped_destination_changed',
-                ! $lookup && ! $this->shouldSend($order, $row, $event, $state) => 'skipped_inactive',
+                ! $lookup && ! ReviewEvent::shouldNotify($order, $row, $event, $state) => 'skipped_inactive',
                 default => $lookup ? 'unknown' : 'sending',
             };
             $deliveryQuery->update(['status' => $status, 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
@@ -121,36 +120,5 @@ final class ReviewDelivery
 
             return [$delivery, $row, $destination, $lookup, null, null];
         }, 3);
-    }
-
-    private function shouldSend(Order $order, stdClass $row, array $event, stdClass $state): bool
-    {
-        if ($row->status !== 'projected' || ! $row->notify || $event['historical']
-            || ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']) < $state->enabled_at
-            || ReviewEvent::time($event['recorded_at']) < $state->enabled_at) {
-            return false;
-        }
-        if ($event['type'] === 'retracted') {
-            return true;
-        }
-        $cert = Cert::find($row->local_cert_id);
-        if (! $cert || $cert->order_id !== $order->id) {
-            return false;
-        }
-        if ($event['type'] === 'supplement_required' && ($order->latest_cert_id !== $cert->id
-            || ! in_array($cert->getRawOriginal('status'), ['processing', 'approving'], true))) {
-            return false;
-        }
-        if ($event['type'] === 'rejected' && ! in_array($order->latest_cert_id, [$cert->id, $cert->last_cert_id], true)) {
-            return false;
-        }
-
-        return ! DB::table('certum_review_inbox')->where('local_cert_id', $cert->id)->where('status', 'projected')
-            ->where('seq', '>', $row->seq)->where(function ($query) use ($row, $event) {
-                $query->where('payload->target_event_id', $row->event_id);
-                if ($event['type'] === 'supplement_required') {
-                    $query->orWhereIn('payload->type', ['accepted', 'rejected']);
-                }
-            })->exists();
     }
 }

@@ -26,16 +26,23 @@ final class ReviewInbox
         $digest = ReviewEvent::hash(Arr::except($event, ['order_seq', 'order_id', 'refer_id', 'via', 'notify']));
         $binding = $this->binding($order, $source, $upstream, $event, $validRoute);
         $row = DB::table('certum_review_inbox')->where($identity);
-        $existing = (clone $row)->first();
+        $existing = (clone $row)->lockForUpdate()->first();
         if ($existing !== null) {
-            if ($existing->source !== $source || (int) $existing->upstream_order_id !== $upstream || (int) $existing->local_order_id !== $order->id) {
+            if ($existing->source !== $source || (int) $existing->upstream_order_id !== $upstream) {
+                return;
+            }
+            $sameOrder = (int) $existing->local_order_id === $order->id;
+            $canBind = $existing->status === 'unbound' && $binding !== null && $validRoute && $existing->payload_sha256 === $digest;
+            if (! $sameOrder && ! $canBind) {
                 return;
             }
             if (! $validRoute || $existing->payload_sha256 !== $digest
                 || ($existing->local_cert_id !== null && (int) $existing->local_cert_id !== (int) ($binding->local_cert_id ?? 0))) {
                 $row->update(['status' => 'quarantined', 'notify' => false]);
-            } elseif ($existing->status === 'unbound' && $binding !== null) {
-                $row->update(['local_cert_id' => $binding->local_cert_id, 'status' => 'waiting']);
+            } elseif ($canBind) {
+                $row->update([
+                    'local_order_id' => $order->id, 'local_cert_id' => $binding->local_cert_id, 'status' => 'waiting',
+                ]);
             }
             if (! $event['notify']) {
                 $row->update(['notify' => false]);
@@ -72,18 +79,18 @@ final class ReviewInbox
 
     public function recover(Order $order, string $source, int $upstream, string $instance): void
     {
-        $scope = DB::table('certum_review_inbox')->where('local_order_id', $order->id)
-            ->where('source', $source)->where('upstream_order_id', $upstream);
+        $sourceScope = DB::table('certum_review_inbox')->where('source', $source)->where('upstream_order_id', $upstream);
 
-        foreach ((clone $scope)->where('status', 'unbound')->cursor() as $row) {
+        foreach ((clone $sourceScope)->where('status', 'unbound')->cursor() as $row) {
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
             $binding = $this->binding($order, $source, $upstream, $event, true);
             if ($binding !== null) {
-                DB::table('certum_review_inbox')->where('id', $row->id)
-                    ->update(['status' => 'waiting', 'local_cert_id' => $binding->local_cert_id]);
+                DB::table('certum_review_inbox')->where('id', $row->id)->where('status', 'unbound')
+                    ->update(['status' => 'waiting', 'local_order_id' => $order->id, 'local_cert_id' => $binding->local_cert_id]);
             }
         }
 
+        $scope = $sourceScope->where('local_order_id', $order->id);
         foreach ((clone $scope)->where('status', 'waiting')->orderBy('seq')->cursor() as $row) {
             $application = (clone $scope)->where('origin_id', $row->origin_id)->where('application_ref', $row->application_ref);
             $previous = (clone $application)->where('seq', $row->seq - 1)->where('status', 'projected');
@@ -134,7 +141,8 @@ final class ReviewInbox
             'local_order_id' => $order->id,
             'local_cert_id' => $cert->id,
             'upstream_refer_id' => $cert->refer_id,
-            'downstream_refer_id' => $cert->channel === 'api' ? $cert->refer_id : null,
+            'downstream_refer_id' => $cert->channel === 'api' && ($cert->params['refer_id'] ?? null) === $cert->refer_id
+                ? $cert->refer_id : null,
         ]);
 
         return DB::table('certum_review_bindings')->where($identity)->where('local_cert_id', $cert->id)

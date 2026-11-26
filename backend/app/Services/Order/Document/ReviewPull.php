@@ -69,6 +69,13 @@ final class ReviewPull
                 }
             }
             $this->inbox->recover($order, $source, $upstream, $state->instance_id);
+            DB::table('certum_review_hints')->where('source', $source)->where('upstream_order_id', $upstream)
+                ->whereNull('consumed_at')->whereExists(fn ($query) => $query->selectRaw('1')->from('certum_review_inbox as inbox')
+                ->where('inbox.source', $source)->where('inbox.local_order_id', $orderId)->where('inbox.status', 'projected')
+                ->whereColumn('inbox.origin_id', 'certum_review_hints.origin_id')
+                ->whereColumn('inbox.event_id', 'certum_review_hints.event_id')
+                ->whereColumn('inbox.application_ref', 'certum_review_hints.application_ref'))
+                ->update(['consumed_at' => now('UTC')->format('Y-m-d H:i:s.u'), 'local_order_id' => $orderId]);
             DB::table('certum_review_cursors')->updateOrInsert(['stream' => $stream], [
                 'source' => $source,
                 'upstream_order_id' => $upstream,

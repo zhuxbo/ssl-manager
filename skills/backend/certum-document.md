@@ -33,3 +33,11 @@ Certum（及 OV/EV 等非 DV 产品）的验证文档上传：用户/Admin 上�
 - 上游 V2 `get.review_note` 为纯文本或 `null`，同步到 `orders.review_note`（可空长文本，容纳完整文档问题与依据），不写入证书、文档 JSON 或申请参数。
 - 有字段则覆盖（包括 `null` 清空）；缺字段保留，兼容旧上游。Gateway 已提交 CA 后返回 `null`。重签创建新申请时清空，旧申请的迟到同步不得覆盖当前申请意见。
 - 管理端、用户端 SSL、代码签名、文档签名及 S/MIME 详情的 Certum 文档区域显示“审核意见”，纯文本保留换行，空值隐藏。复用现有订单同步；V2 `get` 同步透传该字段给下游。
+
+## 文档审核事件
+
+- `CERTUM_MANAGER_REVIEW_EVENTS_V1` 默认关闭。启用后，Manager 只在上游 V2 get 声明 `review_events_v1` 时分页消费。审核事件与 `review_note` 分开，历史申请按上游订单号和申请 `refer_id` 绑定到原证书。
+- 审核分页通过 `GET /api/v2/review-events` 提供，沿用 V2 Bearer 与订单归属。下游按本级订单流水读页，保留根事件 ID、申请引用和历史标记。
+- 审核回调采用既有端点和鉴权，POST 仅提示拉取。GET 查原投递键，凭据只放 `TOKEN` 请求头。回执未命中时保持未知。旧端的普通成功回调只记录为 `legacy_ack`。
+- 通过 `php artisan db:seed --class=CertumReviewNotificationTemplateSeeder` 安装补件、拒绝及撤回模板，已有模板定制保留。邮件和回调独立认领。SMTP 返回不确定时保留关联记录，以邮件 Message-ID 核对。
+- 每五分钟补拉审核流和回查未决投递。启用时持久化 UTC 切点；关停后运行 `php artisan certum:review-events-catch-up --pause` 记录关停，再次启用生成新切点。历史补拉运行 `php artisan certum:review-events-catch-up --from=START --until=T --historical`，显式使用启用切点 T，单独保存游标，只拉取和展示。

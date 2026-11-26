@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\CertumReviewTimelineController;
 use App\Http\Controllers\User\AcmeController;
 use App\Http\Controllers\User\AuthController;
 use App\Http\Controllers\User\AutoDeployReportController;
@@ -107,6 +108,7 @@ Route::middleware('api.user')->group(function () {
             ->name('user.order.document-preview');
         // 取预览/下载短时签名 URL（走 JWT header 鉴权 + UserScope 归属校验）
         Route::get('document-preview-url/{id}', [OrderController::class, 'previewDocumentUrl'])->where('id', '[0-9]+');
+        Route::get('certum-review-timeline/{id}', [CertumReviewTimelineController::class, 'user'])->whereNumber('id');
         Route::get('documents/{id}', [OrderController::class, 'getDocuments'])->where('id', '[0-9]+');
         Route::patch('document/{id}', [OrderController::class, 'updateDocument'])->where('id', '[0-9]+');
         Route::delete('document/{id}', [OrderController::class, 'deleteDocument'])->where('id', '[0-9]+');

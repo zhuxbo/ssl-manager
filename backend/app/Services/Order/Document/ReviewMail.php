@@ -32,7 +32,9 @@ final class ReviewMail
             return ['skipped_destination_changed', null, null];
         }
         $code = CertumReviewNotificationBuilder::template($event['type']);
-        if (! $user->allowsNotification($code)) {
+        $stored = json_decode($user->getRawOriginal('notification_settings') ?? '[]', true);
+        $preferences = $stored['mail'] ?? $stored;
+        if (! $user->allowsNotification($code) || ! ($preferences[$code] ?? true)) {
             return ['skipped_preference', null, null];
         }
 

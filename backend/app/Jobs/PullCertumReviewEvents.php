@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Jobs\Concerns\HasUpgradeFreezeMiddleware;
 use App\Services\Order\Document\ReviewPull;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 
-final class PullCertumReviewEvents implements ShouldQueue
+class PullCertumReviewEvents implements ShouldQueue
 {
-    use Queueable;
+    use HasUpgradeFreezeMiddleware, Queueable;
 
     public function __construct(public int $orderId, public int $upstreamOrderId, public ?string $confirmedSource = null) {}
 
