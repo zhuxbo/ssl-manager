@@ -357,19 +357,19 @@ class Sdk
         return $this->call('get', ['order_id' => $apiId], 'get', $timeout);
     }
 
-    public function reviewRead(string $path, array $query): array
+    public function reviewRead(string $path, array $query): ?array
     {
         $url = rtrim((string) get_system_setting('ca', 'url'), '/');
         $token = (string) get_system_setting('ca', 'token');
         if ($url === '' || $token === '') {
-            return [];
+            return null;
         }
 
         $response = Http::acceptJson()->withToken($token)->withoutRedirecting()
             ->connectTimeout(5)->timeout(20)->get($url.'/'.$path, $query);
 
         return $response->status() === 200 && $response->json('code') === 1
-            ? (array) $response->json('data') : [];
+            ? (array) $response->json('data') : null;
     }
 
     /**

@@ -1,7 +1,7 @@
 {
     "version": "1.0",
     "mysql_version": "8.4.13",
-    "generated_at": "2026-11-26 22:15:25",
+    "generated_at": "2026-11-26 23:03:53",
     "database": {
         "name": "manager",
         "charset": "utf8mb4",
@@ -2955,6 +2955,43 @@
             },
             "foreign_keys": []
         },
+        "certum_review_sources": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "source": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "connected_at": {
+                    "position": 2,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "source"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
         "certum_review_state": {
             "engine": "InnoDB",
             "collation": "utf8mb4_0900_ai_ci",
@@ -2973,14 +3010,6 @@
                     "position": 2,
                     "type": "char(36)",
                     "nullable": false,
-                    "default": null,
-                    "extra": "",
-                    "comment": ""
-                },
-                "enabled_at": {
-                    "position": 3,
-                    "type": "datetime(6)",
-                    "nullable": true,
                     "default": null,
                     "extra": "",
                     "comment": ""

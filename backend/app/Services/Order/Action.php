@@ -607,7 +607,7 @@ class Action
         }
 
         $data = $result['data'] ?? [];
-        $reviewSource = ReviewState::enabled() && ReviewSource::supports($order)
+        $reviewSource = ReviewSource::supports($order)
             && ($data['review_events_v1']['version'] ?? null) === 1
             && ($data['review_events_v1']['path'] ?? null) === ReviewState::CAPABILITY['path']
             && filter_var($cert->api_id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false

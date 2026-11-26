@@ -7,6 +7,7 @@ namespace App\Services\Order\Document;
 use App\Models\Order;
 use App\Services\Order\Api\default\Api;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -17,15 +18,14 @@ final class ReviewPull
     /**
      * A page is the checkpoint. Network requests take place before the order lock.
      *
-     * @return 'done'|'more'|'unavailable'
+     * @return 'done'|'more'|'unsupported'|'unavailable'
      */
     public function page(int $orderId, int $upstream, ?array $window = null, ?string $confirmedSource = null): string
     {
-        if (! ReviewState::enabled() || ($source = ReviewSource::identity()) === null
+        if (($source = ReviewSource::identity()) === null
             || ! ReviewSource::orders($upstream)->whereKey($orderId)->exists()) {
             return 'unavailable';
         }
-        $state = ReviewState::activate();
         $stream = ReviewEvent::hash([$source, $orderId, $upstream, $window]);
         $query = DB::table('certum_review_cursors')->where('stream', $stream);
         $cursor = (clone $query)->first();
@@ -34,17 +34,26 @@ final class ReviewPull
 
         try {
             if ($confirmedSource !== $source) {
+                $probeKey = 'certum_review_unsupported_'.$source;
+                if (Cache::get($probeKey)) {
+                    return 'unsupported';
+                }
                 $capabilities = $this->api->reviewRead('get', ['order_id' => $upstream]);
+                if ($capabilities === null) {
+                    return 'unavailable';
+                }
                 if (($capabilities['review_events_v1']['version'] ?? null) !== 1
                     || ($capabilities['review_events_v1']['path'] ?? null) !== ReviewState::CAPABILITY['path']) {
-                    return 'unavailable';
+                    Cache::put($probeKey, true, 60);
+
+                    return 'unsupported';
                 }
             }
             $data = $this->api->reviewRead('review-events', array_filter([
                 'order_id' => $upstream, 'after' => $after, 'through' => $through, 'limit' => 50,
             ], static fn ($value) => $value !== null));
 
-            $events = $this->validatePage($data, $after, $through, $upstream);
+            $events = $data === null ? null : $this->validatePage($data, $after, $through, $upstream);
         } catch (ConnectionException|ValidationException) {
             return 'unavailable';
         }
@@ -53,7 +62,10 @@ final class ReviewPull
             return 'unavailable';
         }
 
-        return DB::transaction(function () use ($orderId, $source, $state, $upstream, $stream, $query, $after, $through, $data, $events, $window) {
+        $instance = ReviewState::instanceId();
+        $observedAt = now('UTC')->format('Y-m-d H:i:s.u');
+
+        return DB::transaction(function () use ($orderId, $source, $instance, $observedAt, $upstream, $stream, $query, $after, $through, $data, $events, $window) {
             $order = ReviewSource::orders($upstream)->whereKey($orderId)->lockForUpdate()->first();
             if (! $order instanceof Order) {
                 return 'unavailable';
@@ -62,13 +74,14 @@ final class ReviewPull
             if ((int) ($current->after ?? 0) !== $after || (isset($current->through) ? (int) $current->through : null) !== $through) {
                 return 'more';
             }
+            $connectedAt = ReviewState::connectedAt($source, $observedAt);
             foreach ($events as $event) {
                 $eventTime = ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']);
                 if ($window === null || ($eventTime >= $window[0] && $eventTime < $window[1])) {
-                    $this->inbox->store($order, $source, $upstream, $event, $state, $window !== null);
+                    $this->inbox->store($order, $source, $upstream, $event, $instance, $connectedAt, $window !== null);
                 }
             }
-            $this->inbox->recover($order, $source, $upstream, $state->instance_id);
+            $this->inbox->recover($order, $source, $upstream, $instance);
             DB::table('certum_review_hints')->where('source', $source)->where('upstream_order_id', $upstream)
                 ->whereNull('consumed_at')->whereExists(fn ($query) => $query->selectRaw('1')->from('certum_review_inbox as inbox')
                 ->where('inbox.source', $source)->where('inbox.local_order_id', $orderId)->where('inbox.status', 'projected')

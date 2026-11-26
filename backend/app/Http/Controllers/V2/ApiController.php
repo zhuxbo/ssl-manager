@@ -494,7 +494,7 @@ class ApiController extends Controller
         $cleaned = $this->cleanDcvAndValidation($result['dcv'] ?? null, $result['validation'] ?? null);
         $result = array_merge($result, $cleaned);
 
-        if (ReviewState::enabled() && ($reviewOrder = $this->model->with('product')->where('user_id', $this->user_id)->find($order_id))
+        if (($reviewOrder = $this->model->with('product')->where('user_id', $this->user_id)->find($order_id))
             && ReviewSource::supports($reviewOrder)) {
             $result['review_events_v1'] = ReviewState::CAPABILITY;
         }

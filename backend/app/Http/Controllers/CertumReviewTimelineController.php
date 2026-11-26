@@ -6,7 +6,6 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Services\Order\Document\ReviewSource;
-use App\Services\Order\Document\ReviewState;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -25,10 +24,6 @@ final class CertumReviewTimelineController
 
     private function show(Request $request, int $id, bool $admin): JsonResponse
     {
-        if (! ReviewState::enabled()) {
-            return response()->json(['code' => 1, 'data' => ['items' => [], 'next_after' => null]]);
-        }
-
         $order = Order::with('product')->findOrFail($id);
         if (! ReviewSource::supports($order)) {
             return response()->json(['code' => 1, 'data' => ['items' => [], 'next_after' => null]]);

@@ -11,7 +11,11 @@ return new class extends Migration
         Schema::create('certum_review_state', function (Blueprint $table) {
             $table->unsignedTinyInteger('id')->primary();
             $table->char('instance_id', 36)->charset('ascii');
-            $table->dateTime('enabled_at', 6)->nullable();
+        });
+
+        Schema::create('certum_review_sources', function (Blueprint $table) {
+            $table->char('source', 64)->charset('ascii')->primary();
+            $table->dateTime('connected_at', 6);
         });
 
         Schema::create('certum_review_bindings', function (Blueprint $table) {
@@ -110,6 +114,7 @@ return new class extends Migration
         Schema::dropIfExists('certum_review_cursors');
         Schema::dropIfExists('certum_review_inbox');
         Schema::dropIfExists('certum_review_bindings');
+        Schema::dropIfExists('certum_review_sources');
         Schema::dropIfExists('certum_review_state');
     }
 };

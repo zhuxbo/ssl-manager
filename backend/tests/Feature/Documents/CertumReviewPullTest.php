@@ -5,8 +5,10 @@ namespace Tests\Feature\Documents;
 use App\Models\ApiToken;
 use App\Models\Callback;
 use App\Models\NotificationTemplate;
+use App\Models\Task;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewPull;
+use App\Services\Order\Document\ReviewSource;
 use App\Services\Order\Document\ReviewState;
 use App\Utils\Email;
 use Database\Seeders\CertumReviewNotificationTemplateSeeder;
@@ -30,7 +32,6 @@ class CertumReviewPullTest extends TestCase
 
     public function test_late_rejection_keeps_its_original_application_after_rollback(): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
         $previous = $this->createTestCert($order, ['api_id' => '82', 'status' => 'active']);
@@ -49,7 +50,6 @@ class CertumReviewPullTest extends TestCase
 
     public function test_hint_receipt_requires_authenticated_endpoint_and_rejects_changed_body(): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         Cache::put('setting:group_name:callback', ['default' => ['token' => 'example-callback']], 60);
         Queue::fake();
@@ -68,7 +68,6 @@ class CertumReviewPullTest extends TestCase
 
     public function test_historical_event_keeps_root_ids_and_is_silent_after_second_hop(): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $product = $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']);
         $user = $this->createTestUser();
@@ -115,13 +114,10 @@ class CertumReviewPullTest extends TestCase
         $this->assertDatabaseCount('certum_review_notifications', 0);
         Queue::assertNothingPushed();
 
-        config(['certum-review.enabled' => false]);
-        $this->getJson($url, ['Authorization' => 'Bearer '.$token])->assertNotFound();
     }
 
     public function test_unknown_callback_only_queries_original_key_even_after_404(): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $user = $this->createTestUser();
         $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
@@ -155,7 +151,6 @@ class CertumReviewPullTest extends TestCase
 
     public function test_mail_is_claimed_once_when_smtp_delivery_could_have_succeeded(): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $user = $this->createTestUser();
         $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
@@ -191,42 +186,129 @@ class CertumReviewPullTest extends TestCase
         $this->assertStringContainsString($event['application_ref'], $mail->Body);
     }
 
-    public function test_disabled_get_preserves_the_legacy_payload_and_never_probes_the_feed(): void
+    public function test_v2_get_exposes_only_additive_capability_for_legacy_consumers(): void
     {
         $user = $this->createTestUser();
         $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
+        $order->update(['review_note' => '现有审核意见']);
         $this->createTestCert($order, ['api_id' => '82', 'status' => 'cancelled']);
         Queue::fake();
         Http::fake();
-        $url = '/api/v2/get?order_id='.$order->id;
-        $headers = ['Authorization' => 'Bearer '.ApiToken::createToken($user->id)];
-        $off = $this->getJson($url, $headers)->assertOk()->assertJsonMissingPath('data.review_events_v1')->json();
-        $this->assertSame('cancelled', $off['data']['status']);
-
-        config(['certum-review.enabled' => true]);
-        $on = $this->getJson($url, $headers)->assertOk()->assertJsonPath('data.review_events_v1.version', 1)->json();
-        unset($on['data']['review_events_v1']);
-        $this->assertSame($off, $on);
+        $this->getJson('/api/v2/get?order_id='.$order->id, ['Authorization' => 'Bearer '.ApiToken::createToken($user->id)])
+            ->assertOk()->assertJsonPath('data.review_events_v1.version', 1)
+            ->assertJsonPath('data.status', 'cancelled')->assertJsonPath('data.review_note', '现有审核意见');
         Http::assertNothingSent();
         Queue::assertNothingPushed();
     }
 
     public function test_old_upstream_get_does_not_open_a_review_cursor(): void
     {
-        config(['certum-review.enabled' => true]);
-        $this->setReviewUpstream();
+        $this->setReviewUpstream(false);
         $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
         $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
         Http::preventStrayRequests();
         Http::fake(['*/get?*' => Http::response(['code' => 1, 'data' => ['review_note' => '既有审核意见']])]);
-        $this->assertSame('unavailable', app(ReviewPull::class)->page($order->id, 82));
+        $this->assertSame('unsupported', app(ReviewPull::class)->page($order->id, 82));
         $this->assertDatabaseCount('certum_review_cursors', 0);
         Http::assertSentCount(1);
     }
 
+    public function test_old_upstream_upgrade_keeps_catch_up_silent_and_new_events_live(): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream(false);
+        $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Queue::fake();
+        Http::preventStrayRequests();
+        $upgraded = false;
+        $older = self::event($cert->refer_id, ['type' => 'supplement_required']);
+        $event = $older;
+        Http::fake([
+            '*/get?*' => function () use (&$upgraded) {
+                $data = $upgraded ? ['review_events_v1' => ReviewState::CAPABILITY] : ['review_note' => '旧审核意见'];
+
+                return Http::response(['code' => 1, 'data' => $data]);
+            },
+            '*/review-events?*' => function () use (&$event) {
+                return Http::response(['code' => 1, 'data' => [
+                    'through' => $event['order_seq'], 'next_after' => $event['order_seq'], 'has_more' => false, 'items' => [$event],
+                ]]);
+            },
+        ]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('unsupported', $pull->page($order->id, 82));
+        $this->assertSame('unsupported', $pull->page($order->id, 82));
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount('certum_review_sources', 0);
+        $this->assertDatabaseCount('certum_review_cursors', 0);
+
+        $this->travel(5)->minutes();
+        $upgraded = true;
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $older['event_id'], 'notify' => false, 'status' => 'projected']);
+        $this->assertDatabaseHas('certum_review_cursors', ['after' => 1]);
+        $this->assertDatabaseCount('certum_review_notifications', 0);
+        Queue::assertNothingPushed();
+
+        $this->travel(5)->minutes();
+        $event = self::event($cert->refer_id, [
+            'event_id' => '10000000-0000-4000-8000-000000000002',
+            'seq' => 2, 'order_seq' => 2, 'type' => 'supplement_required',
+        ]);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => true]);
+        $this->assertDatabaseCount('certum_review_notifications', 2);
+        $this->assertDatabaseCount('certum_review_sources', 1);
+    }
+
+    public function test_legacy_downstream_acknowledges_two_hints_with_one_existing_sync_task(): void
+    {
+        $this->setReviewUpstream();
+        $product = $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']);
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $product);
+        $downstream = $this->createTestOrder($this->createTestUser(), $product);
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $this->createTestCert($downstream, ['api_id' => (string) $order->id, 'status' => 'processing']);
+        Callback::create(['user_id' => $user->id, 'url' => 'https://8.8.8.8/callback', 'token' => 'legacy-token', 'status' => 1]);
+        Cache::put('setting:group_name:callback', ['default' => ['token' => 'legacy-token', 'id_field' => 'id']], 60);
+        Queue::fake();
+        Http::preventStrayRequests();
+        $first = self::event($cert->refer_id, ['type' => 'supplement_required']);
+        $second = array_replace($first, ['seq' => 2, 'order_seq' => 2, 'event_id' => '10000000-0000-4000-8000-000000000002']);
+        $calls = 0;
+        Http::fake([
+            '*/get?*' => Http::response(['code' => 1, 'data' => ['review_events_v1' => ReviewState::CAPABILITY]]),
+            '*/review-events?*' => Http::response(['code' => 1, 'data' => [
+                'through' => 2, 'next_after' => 2, 'has_more' => false, 'items' => [$first, $second],
+            ]]),
+            'https://8.8.8.8/callback' => function ($request) use (&$calls) {
+                $calls++;
+                $body = $request->data();
+                $this->assertSame('certum_review_v1', $body['kind']);
+                // The old endpoint ignores kind and the other review fields.
+                unset($body['kind']);
+                $reply = $this->post('/callback', $body)->assertOk()->assertJsonPath('code', 1);
+
+                return Http::response($reply->json());
+            },
+        ]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+        $ids = DB::table('certum_review_notifications')->where('channel', 'callback')->pluck('id');
+        $this->assertCount(2, $ids);
+        foreach ($ids as $id) {
+            app(ReviewDelivery::class)->run($id);
+            app(ReviewDelivery::class)->run($id);
+            $this->assertDatabaseHas('certum_review_notifications', ['id' => $id, 'status' => 'legacy_ack']);
+        }
+        $this->assertSame(2, $calls);
+        $this->assertSame(1, Task::where('order_id', $downstream->id)->where('action', 'sync')->count());
+        $this->assertDatabaseCount('certum_review_hints', 0);
+    }
+
     public function test_page_interruption_keeps_frozen_window_and_reorders_application_sequence(): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
         $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
@@ -253,7 +335,6 @@ class CertumReviewPullTest extends TestCase
 
     public function test_unbound_event_seen_via_another_order_cannot_block_the_exact_application(): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $product = $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']);
         $wrong = $this->createTestOrder($this->createTestUser(), $product);
@@ -278,7 +359,6 @@ class CertumReviewPullTest extends TestCase
     #[DataProvider('timelineRoles')]
     public function test_order_timeline_shares_history_but_only_admin_gets_delivery_status(bool $admin): void
     {
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $user = $this->createTestUser();
         $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
@@ -310,7 +390,6 @@ class CertumReviewPullTest extends TestCase
     public function test_each_manager_notifies_its_direct_account_once(string $type): void
     {
         $this->freezeTime();
-        config(['certum-review.enabled' => true]);
         $this->setReviewUpstream();
         $this->seed(CertumReviewNotificationTemplateSeeder::class);
         $product = $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']);
@@ -374,6 +453,7 @@ class CertumReviewPullTest extends TestCase
             DB::table('certum_review_'.$table)->delete();
         }
         Cache::put('setting:group_name:ca', ['url' => 'https://first-manager.example/api/v2', 'token' => $token], 60);
+        ReviewState::connectedAt(ReviewSource::identity(), now('UTC')->format('Y-m-d H:i:s.u'));
         $firstCert->update(['refer_id' => 'original-instance-refer']);
         $this->createTestCert($second, ['api_id' => (string) $first->id, 'refer_id' => $refer, 'status' => 'processing']);
         $this->assertSame('done', $pull->page($second->id, $first->id));
@@ -404,10 +484,12 @@ class CertumReviewPullTest extends TestCase
         }
     }
 
-    protected function setReviewUpstream(): void
+    protected function setReviewUpstream(bool $connected = true): void
     {
-        Cache::put('setting:group_name:ca', ['url' => 'https://upstream.example/api/v2', 'token' => 'example-test-token'], 60);
-        ReviewState::activate();
+        Cache::forever('setting:group_name:ca', ['url' => 'https://upstream.example/api/v2', 'token' => 'example-test-token']);
+        if ($connected) {
+            ReviewState::connectedAt(ReviewSource::identity(), now('UTC')->format('Y-m-d H:i:s.u'));
+        }
     }
 
     public static function event(string $referId, array $overrides = []): array

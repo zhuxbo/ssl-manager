@@ -233,7 +233,7 @@ class Api implements OrderSourceApiInterface
         return $this->sdk->get($apiId);
     }
 
-    public function reviewRead(string $path, array $query): array
+    public function reviewRead(string $path, array $query): ?array
     {
         return $this->sdk->reviewRead($path, $query);
     }

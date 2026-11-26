@@ -10,7 +10,6 @@ use App\Models\Cert;
 use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewPull;
 use App\Services\Order\Document\ReviewSource;
-use App\Services\Order\Document\ReviewState;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -18,38 +17,31 @@ use Throwable;
 
 final class CertumReviewCatchUp extends Command
 {
-    protected $signature = 'certum:review-events-catch-up {--from=} {--until=} {--historical} {--pause}';
+    protected $signature = 'certum:review-events-catch-up {--from=} {--until=} {--historical}';
 
     protected $description = '补拉 Certum 审核事件及核对未决投递';
 
     public function handle(ReviewPull $pull): int
     {
-        if (! ReviewState::enabled()) {
-            if ($this->option('pause')) {
-                ReviewState::pause();
-            }
-
-            return self::SUCCESS;
-        }
-        if ($this->option('pause')) {
-            $this->error('请先关闭审核事件开关');
-
-            return self::FAILURE;
-        }
-
-        $state = ReviewState::activate();
         $source = ReviewSource::identity();
         if ($source === null) {
-            return self::FAILURE;
+            if ($this->option('historical') || $this->option('from') !== null || $this->option('until') !== null) {
+                $this->error('历史补拉需要配置上游账户');
+
+                return self::FAILURE;
+            }
+            $this->queueDeliveries();
+
+            return self::SUCCESS;
         }
         $certs = Cert::query()->select(['id', 'order_id', 'api_id'])
             ->whereNotNull('api_id')->where('api_id', '<>', '')
             ->whereHas('order.product', fn ($query) => $query->where('ca', 'certum')->where('source', 'default'));
 
         if ($this->option('historical')) {
-            $window = $this->window($state->enabled_at);
+            $window = $this->window();
             if ($window === null) {
-                $this->error('请指定截至启用切点的有效历史时间窗');
+                $this->error('请指定已结束的有效历史时间窗');
 
                 return self::FAILURE;
             }
@@ -62,9 +54,10 @@ final class CertumReviewCatchUp extends Command
             return self::FAILURE;
         }
 
-        $certs->where(function ($query) use ($source) {
+        $recent = now()->subDays(30);
+        (clone $certs)->where(function ($query) use ($source, $recent) {
             $query->whereIn('status', ['processing', 'approving', 'cancelling'])
-                ->orWhere('updated_at', '>=', now()->subDays(30))
+                ->orWhere('updated_at', '>=', $recent)
                 ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_hints')
                     ->where('source', $source)->whereNull('consumed_at')->whereColumn('upstream_order_id', 'certs.api_id'))
                 ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_cursors')
@@ -82,6 +75,15 @@ final class CertumReviewCatchUp extends Command
             }
         });
 
+        $this->scheduleOlder($certs, $source, $recent);
+
+        $this->queueDeliveries();
+
+        return self::SUCCESS;
+    }
+
+    private function queueDeliveries(): void
+    {
         DB::table('certum_review_notifications')
             ->where(function ($query) {
                 $query->where('status', 'pending')->orWhere(function ($query) {
@@ -93,11 +95,27 @@ final class CertumReviewCatchUp extends Command
                     DeliverCertumReviewEvent::dispatch((int) $delivery->id)->onQueue(config('queue.names.notifications'))->afterCommit();
                 }
             });
-
-        return self::SUCCESS;
     }
 
-    private function window(string $cutover): ?array
+    /** @param Builder<Cert> $certs */
+    private function scheduleOlder(Builder $certs, string $source, \DateTimeInterface $recent): void
+    {
+        $checkpoint = ['stream' => ReviewEvent::hash(['periodic-older', $source])];
+        $after = (int) DB::table('certum_review_cursors')->where($checkpoint)->value('after');
+        $older = $certs->where('updated_at', '<', $recent)->whereNotIn('status', ['processing', 'approving', 'cancelling'])
+            ->where('id', '>', $after)->orderBy('id')->limit(100)->get();
+        foreach ($older->unique(fn (Cert $cert) => $cert->order_id.':'.$cert->api_id) as $cert) {
+            if (filter_var($cert->api_id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false) {
+                PullCertumReviewEvents::dispatch($cert->order_id, (int) $cert->api_id)->onQueue(config('queue.names.tasks'))->afterCommit();
+            }
+        }
+
+        DB::table('certum_review_cursors')->updateOrInsert($checkpoint, [
+            'source' => $source, 'upstream_order_id' => 0, 'local_order_id' => 0, 'after' => $older->count() < 100 ? 0 : $older->last()->id,
+        ]);
+    }
+
+    private function window(): ?array
     {
         $from = $this->option('from');
         $until = $this->option('until');
@@ -111,7 +129,7 @@ final class CertumReviewCatchUp extends Command
             return null;
         }
 
-        return $from < $until && $until <= $cutover ? [$from, $until] : null;
+        return $from < $until && $until <= now('UTC')->format('Y-m-d H:i:s.u') ? [$from, $until] : null;
     }
 
     /** @param Builder<Cert> $certs */
@@ -126,7 +144,7 @@ final class CertumReviewCatchUp extends Command
                 do {
                     $result = $pull->page($cert->order_id, (int) $cert->api_id, $window);
                 } while ($result === 'more');
-                if ($result !== 'done') {
+                if ($result === 'unavailable') {
                     $this->error('补拉未完成，已保留进度。订单 '.$cert->order_id);
 
                     return self::FAILURE;

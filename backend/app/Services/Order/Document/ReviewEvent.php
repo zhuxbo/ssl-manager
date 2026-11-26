@@ -69,11 +69,9 @@ final class ReviewEvent
         return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
-    public static function shouldNotify(Order $order, stdClass $row, array $event, stdClass $state): bool
+    public static function shouldNotify(Order $order, stdClass $row, array $event): bool
     {
-        if ($row->status !== 'projected' || ! $row->notify || $event['historical']
-            || self::time($event['occurred_at'] ?? $event['observed_at']) < $state->enabled_at
-            || self::time($event['recorded_at']) < $state->enabled_at) {
+        if ($row->status !== 'projected' || ! $row->notify || $event['historical']) {
             return false;
         }
         if (! in_array($event['type'], ['supplement_required', 'rejected', 'retracted'], true)) {

@@ -10,7 +10,6 @@ use App\Models\Scopes\UserScope;
 use App\Services\Order\Action;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
-use stdClass;
 
 final class ReviewDelivery
 {
@@ -18,11 +17,7 @@ final class ReviewDelivery
 
     public function run(int $id): void
     {
-        if (! ReviewState::enabled()) {
-            return;
-        }
-        $state = ReviewState::activate();
-        $claim = $this->claim($id, $state);
+        $claim = $this->claim($id);
         if ($claim === null) {
             return;
         }
@@ -63,7 +58,7 @@ final class ReviewDelivery
             ->update(['status' => $status, 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
     }
 
-    private function claim(int $id, stdClass $state): ?array
+    private function claim(int $id): ?array
     {
         $deliveryQuery = DB::table('certum_review_notifications')->where('id', $id);
         $candidate = (clone $deliveryQuery)->first();
@@ -72,7 +67,7 @@ final class ReviewDelivery
         }
         $orderId = DB::table('certum_review_inbox')->where('id', $candidate->inbox_id)->value('local_order_id');
 
-        return DB::transaction(function () use ($deliveryQuery, $orderId, $state) {
+        return DB::transaction(function () use ($deliveryQuery, $orderId) {
             $order = Order::withoutGlobalScope(UserScope::class)->lockForUpdate()->find($orderId);
             $delivery = (clone $deliveryQuery)->lockForUpdate()->first();
             $row = DB::table('certum_review_inbox')->where('id', $delivery->inbox_id)->first();
@@ -89,7 +84,7 @@ final class ReviewDelivery
                     return null;
                 }
 
-                if (! $order || (int) $order->user_id !== (int) $delivery->user_id || ! ReviewEvent::shouldNotify($order, $row, $event, $state)) {
+                if (! $order || (int) $order->user_id !== (int) $delivery->user_id || ! ReviewEvent::shouldNotify($order, $row, $event)) {
                     $deliveryQuery->update(['status' => 'skipped_inactive', 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);
 
                     return null;
@@ -108,7 +103,7 @@ final class ReviewDelivery
             $status = match (true) {
                 ! $order || (int) $order->user_id !== (int) $delivery->user_id => $lookup ? 'unknown' : 'skipped_owner_changed',
                 ! $destination || hash('sha256', $destination->url) !== $delivery->destination_sha256 => $lookup ? 'unknown' : 'skipped_destination_changed',
-                ! $lookup && ! ReviewEvent::shouldNotify($order, $row, $event, $state) => 'skipped_inactive',
+                ! $lookup && ! ReviewEvent::shouldNotify($order, $row, $event) => 'skipped_inactive',
                 default => $lookup ? 'unknown' : 'sending',
             };
             $deliveryQuery->update(['status' => $status, 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u')]);

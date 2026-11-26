@@ -14,8 +14,6 @@ final class ReviewFeed
 {
     public function response(Request $request, int $userId): JsonResponse
     {
-        abort_unless(ReviewState::enabled(), 404);
-
         $validator = Validator::make($request->query(), [
             'order_id' => 'required|integer|min:1',
             'after' => 'sometimes|required|integer|min:0',
@@ -30,7 +28,7 @@ final class ReviewFeed
         $order = Order::with('product')->where('user_id', $userId)->find($query['order_id']);
         abort_unless($order instanceof Order && ReviewSource::supports($order), 404);
 
-        $state = ReviewState::activate();
+        $instance = ReviewState::instanceId();
         $after = (int) ($query['after'] ?? 0);
         $limit = (int) ($query['limit'] ?? 50);
         $top = (int) DB::table('certum_review_order_streams')->useWritePdo()->where('order_id', $order->id)->value('through');
@@ -47,13 +45,13 @@ final class ReviewFeed
             ->orderBy('inbox.order_seq')->limit($limit + 1)
             ->get(['inbox.*', 'binding.downstream_refer_id']);
         $hasMore = $rows->count() > $limit;
-        $items = $rows->take($limit)->map(function ($row) use ($order, $state) {
+        $items = $rows->take($limit)->map(function ($row) use ($order, $instance) {
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
             $event['order_id'] = $order->id;
             $event['order_seq'] = (int) $row->order_seq;
             $event['refer_id'] = $row->downstream_refer_id;
-            $event['via'][] = $state->instance_id;
-            $event['notify'] = ReviewEvent::shouldNotify($order, $row, $event, $state);
+            $event['via'][] = $instance;
+            $event['notify'] = ReviewEvent::shouldNotify($order, $row, $event);
 
             return $event;
         });

@@ -12,7 +12,6 @@ use Tests\Traits\CreatesTestData;
 uses(CreatesTestData::class);
 
 test('订单同步仅在匹配的 Certum v1 能力上派发审核拉取，覆盖退款提前出口', function (array $case, bool $expected) {
-    config(['certum-review.enabled' => $case['enabled'] ?? true]);
     Cache::put('setting:group_name:ca', ['url' => 'https://upstream.example/api/v2', 'token' => 'fixture-test-token'], 60);
     Cache::put('setting:group_name:site', ['autoRefundOnSync' => true], 60);
     Queue::fake();
@@ -53,8 +52,7 @@ test('订单同步仅在匹配的 Certum v1 能力上派发审核拉取，覆盖
 })->with([
     '普通同步' => [[], true],
     '退款提前出口' => [['status' => 'cancelled'], true],
-    '退款出口关闭' => [['status' => 'cancelled', 'enabled' => false], false],
-    '功能关闭' => [['enabled' => false], false],
+    '退款出口无上游审核能力' => [['status' => 'cancelled', 'old' => true], false],
     '旧上游' => [['old' => true], false],
     '其它 CA' => [['ca' => 'Other'], false],
     '版本号不匹配' => [['version' => 2], false],

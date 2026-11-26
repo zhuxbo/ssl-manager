@@ -255,10 +255,8 @@ Schedule::command('schedule:heartbeat')
     ->name('scheduler-heartbeat')
     ->description('调度器心跳（写 Cache，供 /api/health 判活）');
 
-if (config('certum-review.enabled')) {
-    Schedule::command('certum:review-events-catch-up')
-        ->everyFiveMinutes()
-        ->withoutOverlapping()
-        ->runInBackground()
-        ->skip($skipWhenFrozen);
-}
+Schedule::command('certum:review-events-catch-up')
+    ->everyFiveMinutes()
+    ->withoutOverlapping()
+    ->runInBackground()
+    ->skip($skipWhenFrozen);

@@ -8,7 +8,6 @@ use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Services\Order\Action;
 use App\Services\Order\Document\ReviewHints;
-use App\Services\Order\Document\ReviewState;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use PDOException;
@@ -21,14 +20,14 @@ class CallbackController extends Controller
 
     public function index(Request $request, string $endpoint = 'default'): JsonResponse
     {
-        $review = ReviewState::enabled() && ($request->isMethod('GET') ? $request->query('kind') : $request->post('kind')) === 'certum_review_v1';
+        $review = ($request->isMethod('GET') ? $request->query('kind') : $request->post('kind')) === 'certum_review_v1';
         if ($request->isMethod('GET') && ! $review) {
             abort(404);
         }
 
         $config = get_system_setting('callback', $endpoint);
 
-        if (! $review && ! $config && $endpoint !== 'default') {
+        if (! $config && $endpoint !== 'default') {
             $config = get_system_setting('callback', 'default');
         }
 

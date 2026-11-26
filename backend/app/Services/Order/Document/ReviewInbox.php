@@ -15,14 +15,14 @@ final class ReviewInbox
     public function __construct(private ReviewOutbox $outbox) {}
 
     // Called with the order row locked. Replays preserve the existing mapping and projection.
-    public function store(Order $order, string $source, int $upstream, array $event, stdClass $state, bool $historical): void
+    public function store(Order $order, string $source, int $upstream, array $event, string $instance, string $connectedAt, bool $historical): void
     {
         $identity = Arr::only($event, ['origin_id', 'event_id']);
         $via = $event['via'];
         $validRoute = $via[0] === $event['origin_id']
             && count($via) < 32
             && count($via) === count(array_unique($via))
-            && ! in_array($state->instance_id, $via, true);
+            && ! in_array($instance, $via, true);
         $digest = ReviewEvent::hash(Arr::except($event, ['order_seq', 'order_id', 'refer_id', 'via', 'notify']));
         $binding = $this->binding($order, $source, $upstream, $event, $validRoute);
         $row = DB::table('certum_review_inbox')->where($identity);
@@ -52,8 +52,8 @@ final class ReviewInbox
         }
 
         $notify = $validRoute && $event['notify'] && ! $event['historical'] && ! $historical
-            && ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']) >= $state->enabled_at
-            && ReviewEvent::time($event['recorded_at']) >= $state->enabled_at;
+            && ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']) >= $connectedAt
+            && ReviewEvent::time($event['recorded_at']) >= $connectedAt;
         $payload = $event;
         $payload['customer_text'] = ReviewEvent::safeText($event);
         DB::table('certum_review_inbox')->insertOrIgnore([
