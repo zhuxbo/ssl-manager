@@ -14,6 +14,7 @@ use App\Services\Order\Document\ReviewPull;
 use App\Services\Order\Document\ReviewSource;
 use App\Services\Order\Document\ReviewSourceRebind;
 use App\Services\Order\Document\ReviewState;
+use App\Support\ApiErrorCode;
 use App\Utils\Email;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
@@ -414,6 +415,112 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->assertSame('done', $pull->page($order->id, 82));
         $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => false]);
         $this->assertDatabaseCount('certum_review_notifications', 0);
+    }
+
+    #[DataProvider('legacyRejections')]
+    public function test_legacy_rejection_waits_and_resumes_without_replaying_notifications(array $body, string $status): void
+    {
+        $this->configureUpstream();
+        $order = $this->createTestOrder($this->createTestUser(), $this->product());
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $first = CertumReviewPullTest::event($cert->refer_id, ['type' => 'supplement_required']);
+        $next = array_replace($first, ['order_seq' => 2, 'seq' => 2, 'event_id' => '10000000-0000-4000-8000-000000000009']);
+        Http::fake(['*/review-events?*' => Http::sequence()
+            ->push($this->page([$first], 1))
+            ->push($body)
+            ->push($this->page([$next], 2))
+            ->push($this->page([], 2))]);
+
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertSame('unavailable', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_capabilities', ['upstream_order_id' => 82, 'status' => $status]);
+        if (isset($body['errors']['retry_after'])) {
+            $this->assertDatabaseHas('certum_review_capabilities', ['upstream_order_id' => 82, 'retry_at' => '2026-11-27 00:01:15.000000']);
+        }
+        $this->assertDatabaseHas('certum_review_cursors', ['local_order_id' => $order->id, 'after' => 1, 'through' => null]);
+        $this->assertDatabaseCount('certum_review_quarantine', 0);
+        $this->assertSame('unavailable', $pull->page($order->id, 82));
+        Http::assertSentCount(2);
+        $this->assertDatabaseCount('certum_review_notifications', 2);
+
+        $this->travel(6)->minutes();
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertSame('done', $pull->page($order->id, 82));
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'after=1'));
+        $this->assertDatabaseHas('certum_review_capabilities', ['upstream_order_id' => 82, 'status' => 'supported', 'retry_at' => null]);
+        $this->assertDatabaseHas('certum_review_cursors', ['local_order_id' => $order->id, 'after' => 2]);
+        $this->assertDatabaseCount('certum_review_quarantine', 0);
+        foreach ([$first, $next] as $event) {
+            $this->assertSame(2, DB::table('certum_review_notifications')->where('event_id', $event['event_id'])->count());
+        }
+    }
+
+    public static function legacyRejections(): array
+    {
+        return [
+            'Gateway 账户停用' => [['code' => 0, 'msg' => 'User is disabled'], 'forbidden'],
+            'Manager 账户停用' => [['code' => false, 'msg' => 'Account is disabled'], 'forbidden'],
+            '令牌停用' => [['code' => '0', 'msg' => 'Api token is disabled'], 'forbidden'],
+            '无效令牌' => [['code' => 0, 'msg' => 'Unauthorized'], 'unauthorized'],
+            'IP 不允许' => [['code' => false, 'msg' => 'IP is not allowed'], 'forbidden'],
+            '结构化限流' => [['code' => 0, 'msg' => '自定义限流文案', 'errors' => ['error_code' => ApiErrorCode::RATE_LIMITED, 'retry_after' => 75]], 'rate_limited'],
+            '早期令牌限流' => [['code' => '0', 'msg' => 'Token rate limit exceeded'], 'rate_limited'],
+            '早期 IP 限流' => [['code' => 0.0, 'msg' => 'IP rate limit exceeded'], 'rate_limited'],
+            '未知拒绝' => [['code' => '0', 'msg' => 'Upstream access rejected'], 'upstream_rejected'],
+        ];
+    }
+
+    public function test_repeated_detach_uses_distinct_archives_and_rejects_stale_fingerprints(): void
+    {
+        $url = 'https://upstream.invalid/api/v2';
+        $this->configureUpstream($url);
+        $source = ReviewSource::identity();
+        $service = app(ReviewSourceRebind::class);
+        $order = $this->createTestOrder($this->createTestUser(), $this->product());
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $first = CertumReviewPullTest::event($cert->refer_id);
+        $nextOrder = $this->createTestOrder($this->createTestUser(), $this->product());
+        $nextCert = $this->createTestCert($nextOrder, ['api_id' => '82', 'status' => 'processing']);
+        $next = CertumReviewPullTest::event($nextCert->refer_id, [
+            'event_id' => '10000000-0000-4000-8000-000000000010',
+            'application_ref' => '30000000-0000-4000-8000-000000000010',
+        ]);
+        Http::fake(['*/review-events?*' => Http::sequence()->push($this->page([$first], 1))->push($this->page([$next], 1))]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+
+        $windowStream = ReviewEvent::hash([$source, $order->id, 82, ['2026-11-20', '2026-11-21']]);
+        DB::table('certum_review_cursors')->insert([
+            'stream' => $windowStream, 'source' => $source, 'local_order_id' => $order->id,
+            'upstream_order_id' => 82, 'after' => 17,
+        ]);
+
+        $firstReport = $service->run($source, $source, 'fixture-admin', null, detach: true);
+        $options = ['--from' => $source, '--to-url' => $url, '--apply' => true, '--detach' => true, '--actor' => 'fixture-admin'];
+        $this->assertSame('dry_run', $firstReport['result']);
+        $this->artisan('certum:review-source-rebind', $options + ['--confirm' => $firstReport['fingerprint']])->assertSuccessful();
+        $archiveA = DB::table('certum_review_source_changes')->where('result', 'applied')->value('new_source');
+        $this->assertDatabaseHas('certum_review_bindings', ['source' => $archiveA, 'local_cert_id' => $cert->id]);
+        $this->assertDatabaseMissing('certum_review_bindings', ['source' => $source]);
+        $this->assertDatabaseMissing('certum_review_cursors', ['stream' => $windowStream]);
+        $this->assertDatabaseHas('certum_review_cursors', ['source' => $archiveA, 'after' => 17]);
+
+        $this->configureUpstream($url, 'other-account');
+        $this->assertSame('done', $pull->page($nextOrder->id, 82));
+        $this->assertDatabaseHas('certum_review_bindings', ['source' => $source, 'local_cert_id' => $nextCert->id]);
+        $reportB = $service->run($source, $source, 'fixture-admin', null, detach: true);
+        $this->assertNotSame($firstReport['fingerprint'], $reportB['fingerprint']);
+        $this->artisan('certum:review-source-rebind', $options + ['--confirm' => $firstReport['fingerprint']])->assertFailed();
+        $this->assertDatabaseHas('certum_review_cursors', ['source' => $source, 'local_order_id' => $nextOrder->id, 'after' => 1]);
+        $this->artisan('certum:review-source-rebind', $options + ['--confirm' => $reportB['fingerprint']])->assertSuccessful();
+        $archiveB = DB::table('certum_review_source_changes')->where('result', 'applied')->orderByDesc('id')->value('new_source');
+        $this->assertNotSame($archiveA, $archiveB);
+        $this->assertDatabaseHas('certum_review_cursors', ['source' => $archiveA, 'after' => 1]);
+        $this->assertDatabaseHas('certum_review_cursors', ['source' => $archiveB, 'local_order_id' => $nextOrder->id, 'after' => 1]);
+        $this->assertDatabaseHas('certum_review_bindings', ['source' => $archiveA, 'local_cert_id' => $cert->id]);
+        $this->assertDatabaseHas('certum_review_bindings', ['source' => $archiveB, 'local_cert_id' => $nextCert->id]);
+        $this->assertDatabaseCount('certum_review_notifications', 4);
     }
 
     private function page(array $items, int $through, ?int $next = null): array

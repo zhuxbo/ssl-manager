@@ -144,22 +144,21 @@ final class ReviewPull
 
     private function failed(string $source, int $orderId, int $upstream, int $revision, int $after, ?int $through, ?Response $response, mixed $data): string
     {
-        $legacy = $response?->status() === 200 && $response->json('code') === 0;
-        $status = match (true) {
-            $legacy && $response->json('errors.error_code') === ApiErrorCode::RATE_LIMITED => 'rate_limited',
-            $legacy && $response->json('msg') === 'Unauthorized' => 'unauthorized',
-            $legacy && in_array($response->json('msg'), ['Api token is disabled', 'Account is disabled', 'IP is not allowed'], true) => 'forbidden',
-            default => match ($response?->status()) {
-                404, 405 => 'unsupported',
-                401 => 'unauthorized',
-                403 => 'forbidden',
-                429 => 'rate_limited',
-                200 => 'invalid_page',
-                default => 'unavailable',
-            },
+        $code = $response?->json('code');
+        $legacy = $response?->status() === 200 && in_array($code, [false, 0, 0.0, '0'], true);
+        $status = $legacy ? $this->legacyRejection($response) : match ($response?->status()) {
+            404, 405 => 'unsupported',
+            401 => 'unauthorized',
+            403 => 'forbidden',
+            429 => 'rate_limited',
+            200 => $code === 1 ? 'invalid_page' : 'unavailable',
+            default => 'unavailable',
         };
-        $retryAfter = $response?->header('Retry-After') ?? ($legacy && $status === 'rate_limited'
-            ? (string) $response->json('errors.retry_after') : null);
+        $retryAfter = $response?->header('Retry-After');
+        if ($legacy && $status === 'rate_limited' && $retryAfter === '') {
+            $seconds = $response->json('errors.retry_after');
+            $retryAfter = is_int($seconds) || is_string($seconds) ? (string) $seconds : null;
+        }
 
         return DB::transaction(function () use ($source, $orderId, $upstream, $revision, $after, $through, $retryAfter, $data, $status) {
             if (! ReviewState::sourceCurrent($source, $revision)) {
@@ -172,5 +171,19 @@ final class ReviewPull
 
             return $status === 'unsupported' ? 'unsupported' : 'unavailable';
         }, 3);
+    }
+
+    private function legacyRejection(Response $response): string
+    {
+        if ($response->json('errors.error_code') === ApiErrorCode::RATE_LIMITED) {
+            return 'rate_limited';
+        }
+
+        return match ($response->json('msg')) {
+            'Unauthorized' => 'unauthorized',
+            'User is disabled', 'Account is disabled', 'Api token is disabled', 'IP is not allowed' => 'forbidden',
+            'IP rate limit exceeded', 'Token rate limit exceeded' => 'rate_limited',
+            default => 'upstream_rejected',
+        };
     }
 }

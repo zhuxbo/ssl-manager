@@ -43,8 +43,8 @@ final class ReviewCapability
             'status' => $status, 'failures' => $failures,
             'retry_at' => now('UTC')->addSeconds(min($seconds, 31536000))->format('Y-m-d H:i:s.u'),
         ]);
-        if ($status === 'unauthorized' || $status === 'forbidden') {
-            Log::warning('Certum 审核上游鉴权失败', ['source' => $source, 'upstream_order_id' => $upstream, 'reason' => $status]);
+        if (in_array($status, ['unauthorized', 'forbidden', 'upstream_rejected'], true)) {
+            Log::warning('Certum 审核上游拒绝读取', ['source' => $source, 'upstream_order_id' => $upstream, 'reason' => $status]);
         }
     }
 

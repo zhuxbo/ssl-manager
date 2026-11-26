@@ -13,7 +13,11 @@ final class ReviewSourceRebind
     public function run(string $from, string $to, string $actor, ?string $confirmation, bool $automatic = false, bool $detach = false): array
     {
         return DB::transaction(function () use ($from, $to, $actor, $confirmation, $automatic, $detach) {
-            ReviewState::sourceRevision(lock: true);
+            $revision = ReviewState::sourceRevision(lock: true);
+            $current = ! $detach || ($from === $to && ReviewSource::identity() === $from);
+            if ($detach) {
+                $to = ReviewEvent::hash(['detached', $from, $revision]);
+            }
             $old = $this->counts($from);
             $new = $this->counts($to);
             $alias = DB::table('certum_review_source_aliases')->where('old_source', $from)->value('source');
@@ -21,6 +25,7 @@ final class ReviewSourceRebind
             $hasTargetHistory = array_sum($new) > $new['sources'];
             $fingerprint = ReviewEvent::hash([$from, $to, $old, $new, $this->bindingFingerprint($from), $alias, $reverseAlias]);
             $result = match (true) {
+                ! $current => 'source_changed',
                 $from === $to || ($alias === $to && array_sum($old) === 0) => 'unchanged',
                 $alias !== null || $hasTargetHistory || ($reverseAlias !== null && $reverseAlias !== $from) => 'target_conflict',
                 array_sum($old) === 0 => 'unknown_source',
@@ -34,7 +39,7 @@ final class ReviewSourceRebind
                 if ($old['sources'] > 0) {
                     DB::table('certum_review_sources')->where('source', $to)->delete();
                 }
-                $this->move($from, $to);
+                $this->move($from, $to, $detach);
                 if ($detach) {
                     DB::table('certum_review_source_aliases')->where('source', $from)->delete();
                 } else {
@@ -96,7 +101,7 @@ final class ReviewSourceRebind
         return hash_final($context);
     }
 
-    private function move(string $from, string $to): void
+    private function move(string $from, string $to, bool $detach): void
     {
         foreach (['sources', 'bindings', 'inbox', 'hints', 'quarantine'] as $table) {
             DB::table('certum_review_'.$table)->where('source', $from)->update(['source' => $to]);
@@ -114,7 +119,8 @@ final class ReviewSourceRebind
                 ReviewEvent::hash(['periodic-older', $from]) => ReviewEvent::hash(['periodic-older', $to]),
                 ReviewEvent::hash(['periodic', $from]) => ReviewEvent::hash(['periodic', $to]),
                 ReviewEvent::hash(['periodic-priority', $from]) => ReviewEvent::hash(['periodic-priority', $to]),
-                default => $cursor->stream, // An irreversible legacy window is retained. Re-run that window silently.
+                // Keep unknown windows available without occupying a stream the next account will use.
+                default => $detach ? ReviewEvent::hash(['detached-cursor', $to, $cursor->stream]) : $cursor->stream,
             };
             (clone $cursors)->where('stream', $cursor->stream)->update(['stream' => $next, 'source' => $to]);
         }

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewSource;
 use App\Services\Order\Document\ReviewSourceRebind;
 use Illuminate\Console\Command;
@@ -24,9 +23,6 @@ final class CertumReviewSourceRebind extends Command
             $this->error('请提供正确的来源摘要及不带凭据、查询参数或片段的地址。');
 
             return self::INVALID;
-        }
-        if ($detach) {
-            $to = ReviewEvent::hash(['detached', $from]);
         }
         $actor = (string) $this->option('actor');
         $confirmation = (string) $this->option('confirm');
