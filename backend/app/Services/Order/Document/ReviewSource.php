@@ -20,7 +20,7 @@ final class ReviewSource
 
     public static function supports(Order $order): bool
     {
-        return strtolower($order->product?->ca ?? '') === 'certum'
+        return strtolower($order->product->ca) === 'certum'
             && $order->product->source === 'default';
     }
 

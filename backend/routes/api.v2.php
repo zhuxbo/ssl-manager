@@ -17,6 +17,7 @@ Route::prefix('v2')->middleware('api.v2')->group(function () {
     Route::post('renew', [ApiController::class, 'renew']);
     Route::post('reissue', [ApiController::class, 'reissue']);
     Route::get('get', [ApiController::class, 'get']);
+    Route::get('review-events', [ApiController::class, 'reviewEvents']);
     Route::get('get-order-id-by-refer-id', [ApiController::class, 'getOrderIdByReferId']);
     Route::post('cancel', [ApiController::class, 'cancel']);
     Route::post('revalidate', [ApiController::class, 'revalidate']);

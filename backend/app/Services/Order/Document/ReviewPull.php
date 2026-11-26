@@ -49,7 +49,7 @@ final class ReviewPull
             return 'unavailable';
         }
 
-        if ($events === null || ReviewSource::identity() !== $source || ! ReviewState::enabled()) {
+        if ($events === null || ReviewSource::identity() !== $source) {
             return 'unavailable';
         }
 
@@ -68,7 +68,7 @@ final class ReviewPull
                     $this->inbox->store($order, $source, $upstream, $event, $state, $window !== null);
                 }
             }
-            $this->inbox->recover($order, $source, $upstream);
+            $this->inbox->recover($order, $source, $upstream, $state->instance_id);
             DB::table('certum_review_cursors')->updateOrInsert(['stream' => $stream], [
                 'source' => $source,
                 'upstream_order_id' => $upstream,

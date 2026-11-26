@@ -126,6 +126,47 @@ trait ActionCallbackTrait
         $this->success($this->callbackResponseMetadata);
     }
 
+    public function certumReviewCallback(Callback $callback, array $hint, bool $lookup): string
+    {
+        $url = $callback->url;
+        $address = parse_url($url);
+        $host = trim($address['host'] ?? '', '[]');
+        parse_str($address['query'] ?? '', $query);
+        if (($address['scheme'] ?? null) !== 'https' || $host === '' || isset($address['user']) || isset($address['fragment'])
+            || array_intersect(['token', 'password', 'kind', 'delivery_key'], array_keys($query))) {
+            return $lookup ? 'unknown' : 'failed';
+        }
+
+        $literal = filter_var($host, FILTER_VALIDATE_IP) !== false;
+        $ip = $literal ? $host : gethostbyname($host);
+        if (! filter_var($ip, FILTER_VALIDATE_IP) || IpUtil::isPrivateOrReserved($ip)) {
+            return $lookup ? 'unknown' : 'failed';
+        }
+
+        $http = Http::withoutRedirecting()->timeout(self::CALLBACK_REQUEST_TIMEOUT_SECONDS)
+            ->connectTimeout(self::CALLBACK_CONNECT_TIMEOUT_SECONDS)->withOptions(['proxy' => '']);
+        if (! $literal) {
+            $http->withOptions(['curl' => [CURLOPT_RESOLVE => [$host.':'.($address['port'] ?? 443).':'.$ip]]]);
+        }
+        $key = $hint['delivery_key'];
+        $response = $lookup
+            ? $http->withHeaders(['TOKEN' => $callback->token])->get($url, ['kind' => $hint['kind'], 'delivery_key' => $key])
+            : $http->asForm()->withHeaders(['Idempotency-Key' => $key])->post($url, $hint + ['token' => $callback->token]);
+        if ($response->status() !== 200) {
+            return 'unknown';
+        }
+        $code = $response->json('code');
+        if ($code === false || ((is_int($code) || is_float($code)) && (float) $code === 0.0)) {
+            return $lookup ? 'unknown' : 'failed';
+        }
+        $data = $response->json('data');
+        if ($code === 1 && ($data['delivery_key'] ?? null) === $key && ($data['status'] ?? null) === 'stored') {
+            return 'acknowledged';
+        }
+
+        return $lookup || isset($data['delivery_key']) || isset($data['status']) ? 'unknown' : 'legacy_ack';
+    }
+
     private function postCallback(string $url, array $data): Response
     {
         $startedAt = hrtime(true);

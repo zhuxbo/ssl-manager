@@ -10,12 +10,16 @@ use App\Models\Cert;
 use App\Models\Order;
 use App\Models\Product;
 use App\Services\Order\Action;
+use App\Services\Order\Document\ReviewFeed;
+use App\Services\Order\Document\ReviewSource;
+use App\Services\Order\Document\ReviewState;
 use App\Services\Order\OrderCommitResilience;
 use App\Services\Order\Utils\OrderUtil;
 use App\Services\Order\Utils\VerifyUtil;
 use DB;
 use Exception;
 use Illuminate\Auth\TokenGuard;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -490,7 +494,17 @@ class ApiController extends Controller
         $cleaned = $this->cleanDcvAndValidation($result['dcv'] ?? null, $result['validation'] ?? null);
         $result = array_merge($result, $cleaned);
 
+        if (ReviewState::enabled() && ($reviewOrder = $this->model->with('product')->where('user_id', $this->user_id)->find($order_id))
+            && ReviewSource::supports($reviewOrder)) {
+            $result['review_events_v1'] = ReviewState::CAPABILITY;
+        }
+
         $this->success($result);
+    }
+
+    public function reviewEvents(ReviewFeed $feed): JsonResponse
+    {
+        return $feed->response($this->request, $this->user_id);
     }
 
     /**

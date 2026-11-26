@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Order\Document;
 
+use App\Models\Cert;
 use App\Models\Order;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,8 @@ use stdClass;
 
 final class ReviewInbox
 {
+    public function __construct(private ReviewOutbox $outbox) {}
+
     // Called with the order row locked. Replays preserve the existing mapping and projection.
     public function store(Order $order, string $source, int $upstream, array $event, stdClass $state, bool $historical): void
     {
@@ -67,7 +70,7 @@ final class ReviewInbox
             ->where('event_id', '!=', $event['event_id'])->update(['status' => 'quarantined', 'notify' => false]);
     }
 
-    public function recover(Order $order, string $source, int $upstream): void
+    public function recover(Order $order, string $source, int $upstream, string $instance): void
     {
         $scope = DB::table('certum_review_inbox')->where('local_order_id', $order->id)
             ->where('source', $source)->where('upstream_order_id', $upstream);
@@ -99,6 +102,7 @@ final class ReviewInbox
             $next = (int) (clone $stream)->lockForUpdate()->value('through') + 1;
             $stream->update(['through' => $next]);
             DB::table('certum_review_inbox')->where('id', $row->id)->update(['order_seq' => $next, 'status' => 'projected']);
+            $this->outbox->record($order, $row, $event, $instance);
         }
     }
 
@@ -117,7 +121,8 @@ final class ReviewInbox
             return null;
         }
 
-        $matches = $order->certs()->where('api_id', (string) $upstream)->where('refer_id', $event['refer_id'])->limit(2)->get();
+        $matches = Cert::where('order_id', $order->id)->where('api_id', (string) $upstream)
+            ->where('refer_id', $event['refer_id'])->limit(2)->get();
         if ($matches->count() !== 1 || $matches[0]->refer_id !== $event['refer_id']) {
             return null;
         }

@@ -2,10 +2,15 @@
 
 namespace Tests\Feature\Documents;
 
+use App\Models\ApiToken;
+use App\Models\Callback;
+use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewPull;
 use App\Services\Order\Document\ReviewState;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
@@ -51,6 +56,90 @@ class CertumReviewPullTest extends TestCase
         $this->getJson($url.'&token=example-callback')->assertForbidden();
         $this->getJson($url, ['TOKEN' => 'example-callback'])->assertOk()->assertJsonPath('data.status', 'stored');
         $this->assertDatabaseCount('certum_review_hints', 1);
+    }
+
+    public function test_historical_event_keeps_root_ids_and_is_silent_after_second_hop(): void
+    {
+        config(['certum-review.enabled' => true]);
+        $this->setReviewUpstream();
+        $product = $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']);
+        $user = $this->createTestUser();
+        $first = $this->createTestOrder($user, $product);
+        $firstCert = $this->createTestCert($first, ['api_id' => '82', 'status' => 'processing']);
+        $second = $this->createTestOrder($this->createTestUser(), $product);
+        Queue::fake();
+        $event = self::event($firstCert->refer_id, ['type' => 'supplement_required', 'historical' => true, 'notify' => false]);
+        Http::fake([
+            '*/get?*' => Http::response(['code' => 1, 'data' => ['review_events_v1' => ReviewState::CAPABILITY]]),
+            '*/review-events?*' => Http::response(['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]]),
+        ]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($first->id, 82));
+
+        $token = ApiToken::createToken($user->id);
+        $url = '/api/v2/review-events?order_id='.$first->id;
+        $response = $this->getJson($url, ['Authorization' => 'Bearer '.$token])->assertOk();
+        $projected = $response->json('data.items.0');
+        $this->assertSame($event['event_id'], $projected['event_id']);
+        $this->assertSame($event['application_ref'], $projected['application_ref']);
+        $this->assertSame($first->id, $projected['order_id']);
+        $this->assertSame($firstCert->refer_id, $projected['refer_id']);
+        $this->assertFalse($projected['notify']);
+        $this->assertTrue($projected['historical']);
+        $this->assertCount(2, $projected['via']);
+
+        // A distinct instance has its own persistent ID and ledger. Preserve the first-hop response as the fake upstream.
+        foreach (['inbox', 'bindings', 'cursors', 'order_streams', 'state'] as $table) {
+            DB::table('certum_review_'.$table)->delete();
+        }
+        $firstCert->update(['refer_id' => 'refer-on-first-isolated-instance']);
+        $this->createTestCert($second, ['api_id' => (string) $first->id, 'refer_id' => $projected['refer_id'], 'status' => 'processing']);
+        Http::swap(new Factory);
+        Http::fake([
+            '*/get?*' => Http::response(['code' => 1, 'data' => ['review_events_v1' => ReviewState::CAPABILITY]]),
+            '*/review-events?*' => Http::response($response->json()),
+        ]);
+        $this->assertSame('done', $pull->page($second->id, $first->id));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'local_order_id' => $second->id, 'notify' => false]);
+        $this->assertDatabaseCount('certum_review_notifications', 0);
+        Queue::assertNothingPushed();
+
+        config(['certum-review.enabled' => false]);
+        $this->getJson($url, ['Authorization' => 'Bearer '.$token])->assertNotFound();
+    }
+
+    public function test_unknown_callback_only_queries_original_key_even_after_404(): void
+    {
+        config(['certum-review.enabled' => true]);
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Callback::create(['user_id' => $user->id, 'url' => 'https://8.8.8.8/callback', 'token' => 'destination-example', 'status' => 1]);
+        Queue::fake();
+        Http::preventStrayRequests();
+        $event = self::event($cert->refer_id);
+        Http::fake([
+            '*/get?*' => Http::response(['code' => 1, 'data' => ['review_events_v1' => ReviewState::CAPABILITY]]),
+            '*/review-events?*' => Http::response(['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]]),
+            'https://8.8.8.8/callback*' => fn ($request) => $request->method() === 'POST' ? Http::response([], 503) : Http::response([], 404),
+        ]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+        $record = DB::table('certum_review_notifications')->where('channel', 'callback')->first();
+        $this->assertNotNull($record);
+        $delivery = app(ReviewDelivery::class);
+        $delivery->run($record->id);
+        $this->travel(5)->minutes();
+        $delivery->run($record->id);
+        $this->travel(5)->minutes();
+        $delivery->run($record->id);
+        $this->assertDatabaseHas('certum_review_notifications', ['id' => $record->id, 'status' => 'unknown']);
+        $calls = Http::recorded(fn ($request) => str_starts_with($request->url(), 'https://8.8.8.8/callback'))->values();
+        $this->assertSame(['POST', 'GET', 'GET'], $calls->map(fn ($pair) => $pair[0]->method())->values()->all());
+        $this->assertSame($record->delivery_key, $calls[0][0]->data()['delivery_key']);
+        $this->assertStringContainsString('delivery_key='.$record->delivery_key, $calls[1][0]->url());
+        $this->assertStringNotContainsString('destination-example', $calls[1][0]->url());
+        $this->assertTrue($calls[1][0]->hasHeader('TOKEN', 'destination-example'));
     }
 
     protected function setReviewUpstream(): void
