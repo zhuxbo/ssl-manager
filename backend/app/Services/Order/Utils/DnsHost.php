@@ -55,6 +55,12 @@ final class DnsHost
         return $host === '@' ? $domain : $host.'.'.$domain;
     }
 
+    /**
+     * 计算单域名与多域名产品的实际验证域：
+     * - 多域名产品始终按各 SAN 精确绑定（通配符去除 *.）；
+     * - 单域名产品仅直属 www.<root> 存在根域回落：非 Certum 品牌（TXT/CNAME/委托）与 Certum 直接 TXT 回落根域，
+     *   Certum 单域名委托的 www 不回落根域（需同时配置根域与 www），其余普通子域与子域通配符均按精确主机绑定。
+     */
     public static function validationZone(string $domain, string $ca, bool $single, string $method): string
     {
         $name = self::normalize($domain);
@@ -65,7 +71,7 @@ final class DnsHost
 
         $root = self::normalize(DomainUtil::getRootDomain($domain));
 
-        return strtolower($ca) !== 'certum' || (strtolower($method) === 'txt' && $name === 'www.'.$root)
+        return $name === 'www.'.$root && (strtolower($ca) !== 'certum' || strtolower($method) === 'txt')
             ? $root : $domain;
     }
 

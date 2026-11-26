@@ -94,3 +94,13 @@ test('其他锁外查询/操作带 30s 超时', function (string $method, array 
     'revalidate' => ['revalidate', [123]],
     'updateDCV' => ['updateDCV', [123, 'http']],
 ]);
+
+// 重发激活邮件：上游经 Certum 面板登录（最多 3 跳）+ 查询 + 提交，锁外 FPM 同步调用 180s
+test('重发激活邮件带 180s 超时', function () {
+    $sdk = new CapturingOrderSdk;
+
+    $sdk->regainAccess('UP1');
+
+    expect($sdk->configs)->toHaveCount(1)
+        ->and($sdk->configs[0])->toMatchArray(['connect_timeout' => 10, 'timeout' => 180]);
+});

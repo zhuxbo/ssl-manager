@@ -143,7 +143,7 @@ test('checkDelegationValidity 跳过空项、修剪域名并继续验证', funct
     $mock = Mockery::mock(CnameDelegationService::class);
     $mock->shouldReceive('createOrGet')
         ->once()
-        ->with(7, 'example.com', '_pki-validation')
+        ->with(7, 'example.com', '_pki-validation', true)
         ->andReturn($delegation);
     $mock->shouldReceive('checkAndUpdateValidity')
         ->once()

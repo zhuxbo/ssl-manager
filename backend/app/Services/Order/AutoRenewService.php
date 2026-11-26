@@ -139,7 +139,7 @@ class AutoRenewService
         $prefix = CnameDelegationService::getDelegationPrefixForCa($ca);
         $valid = true;
         foreach (CnameDelegationService::requiredZones($domains, $ca, $singleDomain) as $zone) {
-            $delegation = $this->delegationService->createOrGet($userId, $zone, $prefix);
+            $delegation = $this->delegationService->createOrGet($userId, $zone, $prefix, inheritRootProxyDomain: true);
             if (! $this->delegationService->checkAndUpdateValidity($delegation)) {
                 $valid = false;
             }

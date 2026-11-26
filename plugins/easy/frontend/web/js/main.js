@@ -260,19 +260,24 @@
   // Toast 提示
   function showToast(message, type = "info") {
     const container = document.getElementById("toast-container");
+    if (!container) return;
     const toast = document.createElement("div");
     toast.className = `toast ${type}`;
-    toast.innerHTML = `
-            <span class="toast-message">${message}</span>
-            <span class="toast-close">&times;</span>
-        `;
 
-    container.appendChild(toast);
+    const messageEl = document.createElement("span");
+    messageEl.className = "toast-message";
+    messageEl.textContent = String(message ?? "");
 
-    // 点击关闭
-    toast.querySelector(".toast-close").addEventListener("click", () => {
+    const closeEl = document.createElement("span");
+    closeEl.className = "toast-close";
+    closeEl.textContent = "\u00d7";
+    closeEl.addEventListener("click", () => {
       toast.remove();
     });
+
+    toast.appendChild(messageEl);
+    toast.appendChild(closeEl);
+    container.appendChild(toast);
 
     // 自动关闭
     setTimeout(() => {
@@ -644,24 +649,39 @@
       const list = document.getElementById("dns-validation");
       list.style.display = "block";
       list.replaceChildren();
-      const template = document.getElementById("dns-record-template");
-      for (const record of window.appState.dnsRecords) {
-        const row = template.content.cloneNode(true);
-        row.querySelector(".record-domain").textContent = record.zone;
-        row.querySelector(".record-type").textContent = `${record.is_delegate ? "CNAME" : record.method.toUpperCase()} 记录值`;
-        row.querySelector(".record-host").value = record.host;
-        const value = row.querySelector(".record-value");
-        value.value = record.is_delegate ? record.delegation_target : record.value;
-        value.placeholder = "等待验证记录";
-        row.querySelectorAll(".input-with-copy").forEach(group => {
-          const input = group.querySelector("input");
-          const button = group.querySelector("button");
-          button.disabled = !input.value;
-          button.onclick = () => copyToClipboard(input.value)
+      const groupTemplate = document.getElementById("dns-record-group-template");
+      const hostTemplate = document.getElementById("dns-host-row-template");
+      const groups = groupDnsRecords(window.appState.dnsRecords);
+      for (const group of groups) {
+        const node = groupTemplate.content.cloneNode(true);
+        const hostsContainer = node.querySelector(".dns-record-hosts");
+        for (const record of group) {
+          const hostRow = hostTemplate.content.cloneNode(true);
+          const hostInput = hostRow.querySelector(".record-host");
+          const append = hostRow.querySelector(".input-append");
+          hostInput.value = record.host;
+          if (record.host !== record.owner && record.zone) {
+            append.textContent = `.${record.zone}`;
+          } else {
+            append.style.display = "none";
+            hostInput.classList.add("no-append");
+          }
+          const copyBtn = hostRow.querySelector(".copy-btn");
+          copyBtn.disabled = !hostInput.value;
+          copyBtn.onclick = () => copyToClipboard(hostInput.value)
             .then(() => showToast("复制成功", "success"))
             .catch(() => showToast("复制失败，请手动复制", "error"));
-        });
-        list.appendChild(row);
+          hostsContainer.appendChild(hostRow);
+        }
+        node.querySelector(".record-type-input").value = group[0].type;
+        const valueInput = node.querySelector(".record-value");
+        valueInput.value = group[0].value;
+        const valueCopyBtn = node.querySelector(".record-value").parentElement.querySelector(".copy-btn");
+        valueCopyBtn.disabled = !valueInput.value;
+        valueCopyBtn.onclick = () => copyToClipboard(valueInput.value)
+          .then(() => showToast("复制成功", "success"))
+          .catch(() => showToast("复制失败，请手动复制", "error"));
+        list.appendChild(node);
       }
       document.getElementById("file-validation").style.display = "none";
       document.getElementById("dns-help-extra").style.display = "inline";
@@ -1024,13 +1044,26 @@
       statusBadge.className = "status-badge error";
     }
 
-    // 错误信息
+    // 解析提示（如普通 TXT 经由 CNAME 链解析）
+    const noticeRow = document.getElementById("check-notice-row");
+    const noticeText = document.getElementById("check-notice");
+    if (noticeRow && noticeText) {
+      if (validation.check_notice) {
+        noticeRow.style.display = "table-row";
+        noticeText.textContent = validation.check_notice;
+      } else {
+        noticeRow.style.display = "none";
+        noticeText.textContent = "";
+      }
+    }
+
+    // 错误信息（仅展示本地检测错误，避免与上游 CA 的 validation.error 混用或显示 [object Object]）
     const errorRow = document.getElementById("check-error-row");
     const errorText = document.getElementById("check-error");
     if (errorRow && errorText) {
-      if (validation.error) {
+      if (validation.check_error) {
         errorRow.style.display = "table-row";
-        errorText.textContent = validation.error;
+        errorText.textContent = validation.check_error;
       } else {
         errorRow.style.display = "none";
       }
@@ -1067,6 +1100,8 @@
     );
   }
 
+  let verifyGeneration = 0;
+
   // 一次检测订单的全部 DNS 记录，弹窗可逐条查看实际查询与失败原因。
   async function performVerification() {
     const records = validationRows();
@@ -1074,10 +1109,23 @@
       showToast("验证信息不完整", "error");
       return;
     }
+    const currentGeneration = ++verifyGeneration;
     const validation = window.appState.validation;
+    window.appState.verifyingDns = true;
     setLoading(true, "recheck-btn");
+    setLoading(true, "test-validation-btn");
     for (const record of records) {
       delete record.checked;
+      delete record.check_error;
+      delete record.check_notice;
+      delete record.detected_value;
+      delete record.delegation_cname_checked;
+      delete record.delegation_cname_detected;
+      delete record.delegation_cname_error;
+      delete record.delegation_txt_checked;
+      delete record.delegation_txt_detected;
+      delete record.delegation_txt_error;
+      delete record.delegation_txt_conflict;
       record.issuance_check = {};
     }
     renderCheckResults(records);
@@ -1092,17 +1140,29 @@
           ? API.verifyDnsRow(record)
           : API.verifyDCV(record);
         const [result, issuance] = await Promise.all([
-          verification.catch(error => ({ checked: false, error: error.message })),
+          verification.catch(error => ({ checked: undefined, error: error.message })),
           issuanceByDomain.get(record.domain)
         ]);
-        Object.assign(record, result, { issuance_check: issuance });
+        if (currentGeneration !== verifyGeneration || window.appState.validation !== validation) {
+          return;
+        }
+        const { error: checkError, notice: checkNotice, ...localResult } = result || {};
+        Object.assign(record, localResult, {
+          check_error: checkError || "",
+          check_notice: checkNotice || "",
+          issuance_check: issuance
+        });
       }));
-      if (window.appState.validation === validation) {
+      if (currentGeneration === verifyGeneration && window.appState.validation === validation) {
         renderCheckResults(records);
-        if (records.every(record => record.checked)) showToast("验证通过", "success");
+        if (records.every(record => record.checked === true)) showToast("验证通过", "success");
       }
     } finally {
-      setLoading(false, "recheck-btn");
+      if (currentGeneration === verifyGeneration) {
+        window.appState.verifyingDns = false;
+        setLoading(false, "recheck-btn");
+        setLoading(false, "test-validation-btn");
+      }
     }
   }
 
@@ -1159,8 +1219,8 @@
 
     // 每60秒刷新一次
     window.appState.autoRefreshTimer = setInterval(async () => {
-      // 页面不可见时跳过，减少无效请求
-      if (document.hidden) {
+      // 页面不可见或正在执行本地验证检测时跳过，避免覆盖检测中的状态
+      if (document.hidden || window.appState.verifyingDns) {
         return;
       }
       if (window.appState.step === 1) {
@@ -1180,19 +1240,49 @@
     }
   }
 
+  // 与主程序 orderDnsRecords / OrderDnsRecords.vue 对齐：过滤未就绪记录并按 (owner, type, value) 去重
+  function displayDnsRecords(records) {
+    const deduped = new Map();
+    for (const record of records || []) {
+      const type = record.is_delegate
+        ? "CNAME"
+        : String(record.method || "").toUpperCase();
+      const value = record.is_delegate ? record.delegation_target : record.value;
+      if (!record.host || !type || !value) continue;
+      const item = {
+        owner: record.owner || "",
+        zone: record.zone || "",
+        host: record.host,
+        type,
+        value
+      };
+      deduped.set(JSON.stringify([item.owner, item.type, item.value]), item);
+    }
+    return [...deduped.values()];
+  }
+
+  // 与主程序 OrderDnsRecords.vue 对齐：按解析类型与记录值归组展示主机记录
+  function groupDnsRecords(records) {
+    const byTypeAndValue = new Map();
+    for (const record of displayDnsRecords(records)) {
+      const key = `${record.type}:${record.value}`;
+      const group = byTypeAndValue.get(key);
+      if (group) group.push(record);
+      else byTypeAndValue.set(key, [record]);
+    }
+    return [...byTypeAndValue.values()];
+  }
+
   // 复制所有DNS记录
   function copyAllDNSRecords() {
-    const records = window.appState.dnsRecords;
-    if (!records?.length || records.some(record =>
-      !record.host || !(record.is_delegate ? record.delegation_target : record.value))) {
+    const records = displayDnsRecords(window.appState.dnsRecords);
+    if (!records.length) {
       showToast("DNS记录信息不完整", "error");
       return;
     }
-    const text = records.map(record => {
-      const type = record.is_delegate ? "CNAME" : record.method.toUpperCase();
-      const value = record.is_delegate ? record.delegation_target : record.value;
-      return `域名: ${record.zone}\n主机记录: ${record.host}\n记录类型: ${type}\n记录值: ${value}`;
-    }).join("\n\n");
+    const text = records.map(record =>
+      `域名: ${record.zone}\n主机记录: ${record.host}\n记录类型: ${record.type}\n记录值: ${record.value}`
+    ).join("\n\n");
 
     copyToClipboard(text)
       .then(() => {

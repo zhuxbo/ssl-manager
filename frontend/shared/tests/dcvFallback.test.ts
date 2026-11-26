@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   cachedDcvDnsQuery,
@@ -533,17 +534,64 @@ test("多域逐 SAN 保留各自的主机和值，缺 SAN 不会借用模板检�
   }
 });
 
-test("非 Certum 单域委托使用根域绑定", () => {
-  const cert = {
+test("非 Certum 单域仅直属 www 回落根域，普通子域与子域通配符按精确主机绑定", () => {
+  const wwwCert = {
+    ...delegation(www, [{ ...binding(www, 1), delegation_zone: apex }]),
+    dcv: { method: "txt", ca: "sectigo", is_delegate: true }
+  };
+  const [wwwRecord] = orderDnsRecords(
+    orderDcvRows(wwwCert, product("sectigo", 1), root)
+  );
+  assert.equal(wwwRecord.owner, "_pki-validation.example.com");
+  assert.equal(wwwRecord.host, "_pki-validation");
+
+  const subCert = {
+    ...delegation("shop.example.com", [binding("shop.example.com", 2)]),
+    dcv: { method: "txt", ca: "sectigo", is_delegate: true }
+  };
+  const [subRecord] = orderDnsRecords(
+    orderDcvRows(subCert, product("sectigo", 1), root)
+  );
+  assert.equal(subRecord.owner, "_pki-validation.shop.example.com");
+  assert.equal(subRecord.host, "_pki-validation.shop");
+
+  // 根域委托快照不能替代普通子域绑定
+  const staleRootCert = {
     ...delegation("shop.example.com", [
       { ...binding("shop.example.com", 1), delegation_zone: apex }
     ]),
     dcv: { method: "txt", ca: "sectigo", is_delegate: true }
   };
-  const [record] = orderDnsRecords(
-    orderDcvRows(cert, product("sectigo", 1), root)
+  assert.deepEqual(
+    orderDnsRecords(orderDcvRows(staleRootCert, product("sectigo", 1), root)),
+    []
   );
-  assert.equal(record.owner, "_pki-validation.example.com");
+
+  // *.www.example.com 属于子域通配符，不回落根域
+  const wildWwwCert = {
+    ...delegation("*.www.example.com", [binding("*.www.example.com", 3)]),
+    dcv: { method: "txt", ca: "sectigo", is_delegate: true }
+  };
+  const [wildWwwRecord] = orderDnsRecords(
+    orderDcvRows(wildWwwCert, product("sectigo", 1), root)
+  );
+  assert.equal(wildWwwRecord.owner, "_pki-validation.www.example.com");
+  assert.equal(wildWwwRecord.host, "_pki-validation.www");
+
+  // 直接 TXT / CNAME 同样仅直属 www 回落根域
+  const directSub = {
+    alternative_names: "shop.example.com",
+    dcv: { method: "txt", dns: { host: "_pki-validation", value: "Tok" } },
+    validation: [{ domain: "shop.example.com", method: "txt", value: "Tok" }]
+  };
+  assert.equal(
+    orderDcvRows(directSub, product("sectigo", 1), root)[0].record?.owner,
+    "_pki-validation.shop.example.com"
+  );
+  assert.equal(
+    orderDcvRows(directSub, product("sectigo", 1), root)[0].record?.host,
+    "_pki-validation.shop"
+  );
 });
 
 test("多域通配符与根域共享 owner 时仍要求两条 SAN 快照和各自 token", () => {
@@ -656,4 +704,580 @@ test("单域非委托尚无快照时只显示和检测唯一主机的订单级�
     orderDnsRecords(wildcard).map(r => [r.owner, r.value]),
     [["_certum.example.com", "Initial"]]
   );
+});
+
+test("本地 DNS 与委托检测使用独立 check_error，合并时不覆写上游 CA 的 item.error", async () => {
+  const caError = { type: "caa", detail: "CA 校验失败" };
+  const failingQuery = cachedDcvDnsQuery([], async () => ({
+    code: 0,
+    msg: "查询失败"
+  }));
+  const emptyQuery = cachedDcvDnsQuery([], async () => ({
+    code: 1,
+    data: { records: [] }
+  }));
+
+  for (const query of [failingQuery, emptyQuery]) {
+    const delegationResult = await verifyDcvDelegation(
+      query,
+      "_certum.example.com",
+      "id1.proxy.test",
+      "Token"
+    );
+    assert.equal("error" in delegationResult, false);
+    assert.ok("check_error" in delegationResult);
+    assert.ok(delegationResult.delegation_cname_error);
+    assert.ok(delegationResult.delegation_txt_error);
+
+    const [dnsRow] = orderDcvRows(
+      {
+        alternative_names: apex,
+        dcv: { method: "txt" },
+        validation: [
+          {
+            domain: apex,
+            method: "txt",
+            value: "Token",
+            verified: 2,
+            error: caError
+          }
+        ]
+      },
+      product("certum", 1),
+      root
+    );
+    const dnsCheck = await verifyOrderDnsRow(query, dnsRow);
+    assert.equal("error" in dnsCheck, false);
+    assert.ok(dnsCheck.check_error);
+    const mergedDns = { ...dnsRow, ...dnsCheck };
+    assert.deepEqual(mergedDns.error, caError);
+
+    const [delegatedRow] = orderDcvRows(
+      delegation(apex, [
+        { ...binding(apex, 1), verified: 2, error: caError } as any
+      ]),
+      product("certum", 1),
+      root
+    );
+    const delegatedCheck = await verifyOrderDnsRow(query, delegatedRow);
+    assert.equal("error" in delegatedCheck, false);
+    const mergedDelegated = { ...delegatedRow, ...delegatedCheck };
+    assert.deepEqual(mergedDelegated.error, caError);
+  }
+
+  const [unreadyDelegated] = orderDcvRows(
+    delegation(apex, []),
+    product("certum", 1),
+    root
+  );
+  const unreadyResult = await verifyOrderDnsRow(emptyQuery, unreadyDelegated);
+  assert.equal(unreadyResult.checked, undefined);
+  assert.equal("error" in unreadyResult, false);
+  assert.ok(unreadyResult.check_error);
+});
+
+test("admin/user 订单验证弹窗保留本地错误提示，且绝不覆写 CA 的 item.error", () => {
+  for (const app of ["admin", "user"]) {
+    const content = readFileSync(
+      new URL(
+        `../../${app}/src/views/order/detail/components/ssl/validation.vue`,
+        import.meta.url
+      ),
+      "utf8"
+    );
+    // 保留右侧上游 CA 错误提示与弹窗本地错误/解析提示
+    assert.match(content, /v-if="item\.verified == 2 && item\.error"/);
+    assert.match(content, /v-if="currentCheckItem\.check_notice"/);
+    assert.match(content, /v-if="currentCheckItem\.check_error"/);
+    assert.match(content, /v-if="currentCheckItem\.delegation_cname_error"/);
+    assert.match(content, /v-if="currentCheckItem\.delegation_txt_error"/);
+    // 本地检测逻辑绝不读写 item.error / currentCheckItem.error / newItem.error
+    for (const forbidden of [
+      "currentCheckItem.error",
+      "newItem.error",
+      "newItem.errors"
+    ]) {
+      assert.equal(
+        content.includes(forbidden),
+        false,
+        `${app} validation.vue 不应包含 ${forbidden}`
+      );
+    }
+    assert.doesNotMatch(content, /\berror:\s*checkResult\.error/);
+  }
+});
+
+test("委托验证收到外部无记录响应时判定为未检测到而非未能确认，且兼容多种空记录响应格式", async () => {
+  const owner = "_pki-validation.mengpengkeji.com";
+  const target = "8401ac42a40619aec91d2bb340f5d161.autohttps.net";
+  const token = "zV3Z2P3gT2ZKOYUWCctORw==";
+  for (const emptyPayload of [
+    {
+      code: 0,
+      msg: "未找到 DNS 记录",
+      errors: [{ domain: owner, type: "CNAME" }]
+    },
+    { code: 0, msg: "No DNS records found" },
+    { code: 0, error_code: "NXDOMAIN", msg: "Domain record missing" },
+    { code: 0, msg: "查询完成", data: { records: [] } }
+  ]) {
+    const query = cachedDcvDnsQuery([], async (_url, { domain, type }) => {
+      if (domain === target && type === "TXT") {
+        return {
+          code: 1,
+          data: { records: [{ name: target, type: "TXT", value: token }] }
+        };
+      }
+      return emptyPayload;
+    });
+
+    const result = await verifyDcvDelegation(query, owner, target, token);
+    assert.equal(result.checked, false);
+    assert.equal(result.delegation_cname_checked, false);
+    assert.equal(result.delegation_cname_detected, "");
+    assert.equal(result.delegation_cname_error, "未检测到");
+    assert.equal(result.delegation_txt_checked, true);
+    assert.equal(result.delegation_txt_detected, token);
+    assert.equal(result.delegation_txt_conflict, "");
+    assert.equal(result.check_error, "未检测到");
+    assert.equal(result.check_notice, "");
+  }
+
+  for (const nonEmptyError of [
+    { code: 0, msg: "无权限查询 DNS 记录" },
+    { code: 0, msg: "暂无节点可查询 DNS" }
+  ]) {
+    const query = cachedDcvDnsQuery([], async () => nonEmptyError);
+    const result = await verifyDcvDelegation(query, owner, target, token);
+    assert.equal(result.checked, undefined);
+    assert.equal(result.delegation_cname_checked, undefined);
+    assert.equal(result.check_error, nonEmptyError.msg);
+  }
+});
+
+test("委托验证支持追踪多跳 CNAME 链，识别指向错误与循环指向，并在目标 TXT 查询异常时复用链上结果", async () => {
+  const owner = "_pki-validation.example.com";
+  const mid = "mid.example.com";
+  const target = "label.autohttps.net";
+  const token = "ChainToken";
+
+  // 1. 逐跳 CNAME 链命中目标
+  const multiHopQuery = cachedDcvDnsQuery(
+    [],
+    async (_url, { domain, type }) => {
+      if (type === "CNAME" && domain === owner) {
+        return {
+          code: 1,
+          data: { records: [{ name: owner, type: "CNAME", value: mid }] }
+        };
+      }
+      if (type === "CNAME" && domain === mid) {
+        return {
+          code: 1,
+          data: { records: [{ name: mid, type: "CNAME", value: target }] }
+        };
+      }
+      if (type === "TXT" && domain === target) {
+        return {
+          code: 1,
+          data: { records: [{ name: target, type: "TXT", value: token }] }
+        };
+      }
+      if (type === "TXT" && domain === owner) {
+        return {
+          code: 1,
+          data: {
+            records: [
+              { name: owner, type: "CNAME", value: mid },
+              { name: mid, type: "CNAME", value: target },
+              { name: target, type: "TXT", value: token }
+            ]
+          }
+        };
+      }
+      return { code: 1, data: { records: [] } };
+    }
+  );
+  const ok = await verifyDcvDelegation(multiHopQuery, owner, target, token);
+  assert.equal(ok.checked, true);
+  assert.equal(ok.delegation_cname_checked, true);
+  assert.equal(ok.delegation_cname_detected, `${mid} → ${target}`);
+  assert.equal(ok.delegation_txt_checked, true);
+  assert.equal(ok.check_error, "");
+  assert.equal(
+    ok.check_notice,
+    `检测到当前通过多跳 CNAME 链（${owner} → ${mid} → ${target}）指向委托目标`
+  );
+
+  // 2. CNAME 链已命中但目标直查失败时，复用 owner TXT 链上的目标 TXT
+  const fallbackTxtQuery = cachedDcvDnsQuery(
+    [],
+    async (_url, { domain, type }) => {
+      if (type === "CNAME" && domain === owner) {
+        return {
+          code: 1,
+          data: {
+            records: [
+              { name: owner, type: "CNAME", value: mid },
+              { name: mid, type: "CNAME", value: target }
+            ]
+          }
+        };
+      }
+      if (type === "TXT" && domain === target) {
+        return { code: 0, msg: "查询超时" };
+      }
+      if (type === "TXT" && domain === owner) {
+        return {
+          code: 1,
+          data: { records: [{ name: target, type: "TXT", value: token }] }
+        };
+      }
+      return { code: 1, data: { records: [] } };
+    }
+  );
+  const recovered = await verifyDcvDelegation(
+    fallbackTxtQuery,
+    owner,
+    target,
+    token
+  );
+  assert.equal(recovered.checked, true);
+  assert.equal(recovered.delegation_txt_checked, true);
+  assert.equal(recovered.check_error, "");
+
+  // 3. CNAME 链指向错误目标
+  const wrongQuery = cachedDcvDnsQuery([], async (_url, { domain, type }) => {
+    if (type === "CNAME" && domain === owner) {
+      return {
+        code: 1,
+        data: {
+          records: [{ name: owner, type: "CNAME", value: "wrong.example.com" }]
+        }
+      };
+    }
+    if (type === "TXT" && domain === target) {
+      return {
+        code: 1,
+        data: { records: [{ name: target, type: "TXT", value: token }] }
+      };
+    }
+    return { code: 0, msg: "未找到 DNS 记录" };
+  });
+  const wrong = await verifyDcvDelegation(wrongQuery, owner, target, token);
+  assert.equal(wrong.checked, false);
+  assert.equal(wrong.delegation_cname_checked, false);
+  assert.equal(wrong.delegation_cname_detected, "wrong.example.com");
+  assert.equal(wrong.delegation_cname_error, "CNAME 委托指向不匹配");
+  assert.equal(wrong.check_error, "CNAME 委托指向不匹配");
+
+  // 4. 循环指向不死循环并报错
+  const loopQuery = cachedDcvDnsQuery([], async (_url, { domain, type }) => {
+    if (type === "CNAME" && domain === owner) {
+      return {
+        code: 1,
+        data: { records: [{ name: owner, type: "CNAME", value: mid }] }
+      };
+    }
+    if (type === "CNAME" && domain === mid) {
+      return {
+        code: 1,
+        data: { records: [{ name: mid, type: "CNAME", value: owner }] }
+      };
+    }
+    return { code: 1, data: { records: [] } };
+  });
+  const looped = await verifyDcvDelegation(loopQuery, owner, target, token);
+  assert.equal(looped.checked, false);
+  assert.equal(looped.delegation_cname_checked, false);
+  assert.match(looped.delegation_cname_error, /循环/);
+});
+
+test("普通 TXT 验证直接查 TXT，经由 CNAME 链解析时无论通过或失败均给出提示", async () => {
+  const [row] = orderDcvRows(
+    {
+      alternative_names: apex,
+      dcv: {
+        method: "txt",
+        dns: { host: "_pki-validation", value: "ExpectedToken" }
+      },
+      validation: [
+        {
+          domain: apex,
+          method: "txt",
+          host: "_pki-validation",
+          value: "ExpectedToken"
+        }
+      ]
+    },
+    product("sectigo", 1),
+    root
+  );
+  const owner = row.record!.owner;
+
+  // 1. 直接 TXT 匹配：无 CNAME 链提示
+  const directQuery = cachedDcvDnsQuery([], async () => ({
+    code: 1,
+    data: { records: [{ name: owner, type: "TXT", value: "ExpectedToken" }] }
+  }));
+  const directRes = await verifyOrderDnsRow(directQuery, row);
+  assert.equal(directRes.checked, true);
+  assert.equal(directRes.check_error, "");
+  assert.equal(directRes.check_notice, "");
+
+  // 2. 通过 CNAME 链解析且 TXT 匹配：判定通过并给出 CNAME 链提示
+  const chainedOkQuery = cachedDcvDnsQuery([], async () => ({
+    code: 1,
+    data: {
+      records: [
+        { name: owner, type: "CNAME", value: "target.autohttps.net" },
+        { name: "target.autohttps.net", type: "TXT", value: "ExpectedToken" }
+      ]
+    }
+  }));
+  const chainedOk = await verifyOrderDnsRow(chainedOkQuery, row);
+  assert.equal(chainedOk.checked, true);
+  assert.equal(chainedOk.check_error, "");
+  assert.match(chainedOk.check_notice, /CNAME 链/);
+  assert.match(chainedOk.check_notice, /target\.autohttps\.net/);
+
+  // 3. 通过 CNAME 链解析但 TXT 不匹配：判定失败并提示存在 CNAME 链
+  const chainedBadQuery = cachedDcvDnsQuery([], async () => ({
+    code: 1,
+    data: {
+      records: [
+        { name: owner, type: "CNAME", value: "target.autohttps.net" },
+        { name: "target.autohttps.net", type: "TXT", value: "OtherToken" }
+      ]
+    }
+  }));
+  const chainedBad = await verifyOrderDnsRow(chainedBadQuery, row);
+  assert.equal(chainedBad.checked, false);
+  assert.match(chainedBad.check_error, /CNAME 链/);
+  assert.match(chainedBad.check_notice, /CNAME 链/);
+
+  // 4. TXT 返回「未找到 DNS 记录」但存在悬空 CNAME 链：补查 CNAME 后给出提示
+  const danglingCnameQuery = cachedDcvDnsQuery([], async (_url, { type }) => {
+    if (type === "TXT") {
+      return {
+        code: 0,
+        msg: "未找到 DNS 记录",
+        errors: [{ domain: owner, type }]
+      };
+    }
+    return {
+      code: 1,
+      data: {
+        records: [{ name: owner, type: "CNAME", value: "dangling.proxy.test" }]
+      }
+    };
+  });
+  const dangling = await verifyOrderDnsRow(danglingCnameQuery, row);
+  assert.equal(dangling.checked, false);
+  assert.match(dangling.check_error, /dangling\.proxy\.test/);
+  assert.match(dangling.check_notice, /dangling\.proxy\.test/);
+
+  // 5. 本地 PHP dns_get_record 风格（无 CNAME 跳，仅返回 name !== owner 的 TXT）也给出 CNAME 链提示
+  const localChainedQuery = cachedDcvDnsQuery([], async () => ({
+    code: 1,
+    data: {
+      records: [
+        { name: "target.autohttps.net", type: "TXT", value: "ExpectedToken" }
+      ]
+    }
+  }));
+  const localChained = await verifyOrderDnsRow(localChainedQuery, row);
+  assert.equal(localChained.checked, true);
+  assert.equal(localChained.check_error, "");
+  assert.match(localChained.check_notice, /target\.autohttps\.net/);
+
+  // 6. 省略 record.name 的 CNAME 记录不会重复命中造成链路重复
+  const namelessCnameQuery = cachedDcvDnsQuery([], async () => ({
+    code: 1,
+    data: {
+      records: [
+        { type: "CNAME", value: "target.autohttps.net" },
+        { type: "TXT", value: "ExpectedToken" }
+      ]
+    }
+  }));
+  const namelessTxt = await verifyOrderDnsRow(namelessCnameQuery, row);
+  assert.equal(namelessTxt.checked, true);
+  assert.equal(
+    namelessTxt.check_notice,
+    `检测到当前通过 CNAME 链（${owner} → target.autohttps.net）解析获取 TXT 记录`
+  );
+});
+
+test("委托验证覆盖省略 name 的多跳 CNAME、跳数上限、中途失败、目标 TXT 无记录与非直接兜底隔离", async () => {
+  const owner = "_pki-validation.example.com";
+  const target = "label.autohttps.net";
+  const token = "ChainToken";
+
+  // 1. 省略 record.name 的多跳 CNAME 不会误报循环指向
+  const namelessMultiHop = cachedDcvDnsQuery(
+    [],
+    async (_url, { domain, type }) => {
+      if (type === "CNAME" && domain === owner) {
+        return {
+          code: 1,
+          data: { records: [{ type: "CNAME", value: "mid.example.com" }] }
+        };
+      }
+      if (type === "CNAME" && domain === "mid.example.com") {
+        return {
+          code: 1,
+          data: { records: [{ type: "CNAME", value: target }] }
+        };
+      }
+      if (type === "TXT" && domain === target) {
+        return {
+          code: 1,
+          data: { records: [{ name: target, type: "TXT", value: token }] }
+        };
+      }
+      return { code: 0, msg: "未找到 DNS 记录" };
+    }
+  );
+  const namelessRes = await verifyDcvDelegation(
+    namelessMultiHop,
+    owner,
+    target,
+    token
+  );
+  assert.equal(namelessRes.checked, true);
+  assert.equal(
+    namelessRes.delegation_cname_detected,
+    `mid.example.com → ${target}`
+  );
+
+  // 2. 混合响应不突破 MAX_CNAME_HOPS (8) 上限
+  const tooLongQuery = cachedDcvDnsQuery([], async (_url, { domain, type }) => {
+    if (type === "CNAME") {
+      if (domain === owner) {
+        return {
+          code: 1,
+          data: { records: [{ name: owner, type: "CNAME", value: "h1.test" }] }
+        };
+      }
+      if (domain === "h7.test") {
+        return {
+          code: 1,
+          data: {
+            records: [
+              { name: "h7.test", type: "CNAME", value: "h8.test" },
+              { name: "h8.test", type: "CNAME", value: target }
+            ]
+          }
+        };
+      }
+      const match = /^h(\d+)\.test$/.exec(domain);
+      if (match) {
+        const next = Number(match[1]) + 1;
+        return {
+          code: 1,
+          data: {
+            records: [{ name: domain, type: "CNAME", value: `h${next}.test` }]
+          }
+        };
+      }
+    }
+    return { code: 1, data: { records: [] } };
+  });
+  const tooLong = await verifyDcvDelegation(tooLongQuery, owner, target, token);
+  assert.equal(tooLong.checked, false);
+  assert.equal(tooLong.delegation_cname_checked, false);
+  assert.match(tooLong.delegation_cname_error, /过长/);
+
+  // 3. 多跳 CNAME 中途查询失败保留已追踪链路且状态为 undefined
+  const midFailQuery = cachedDcvDnsQuery([], async (_url, { domain, type }) => {
+    if (type === "CNAME" && domain === owner) {
+      return {
+        code: 1,
+        data: {
+          records: [{ name: owner, type: "CNAME", value: "mid.example.com" }]
+        }
+      };
+    }
+    if (type === "CNAME" && domain === "mid.example.com") {
+      return { code: 0, msg: "上游 DNS 超时" };
+    }
+    if (type === "TXT" && domain === target) {
+      return {
+        code: 1,
+        data: { records: [{ name: target, type: "TXT", value: token }] }
+      };
+    }
+    return { code: 0, msg: "未找到 DNS 记录" };
+  });
+  const midFail = await verifyDcvDelegation(midFailQuery, owner, target, token);
+  assert.equal(midFail.checked, undefined);
+  assert.equal(midFail.delegation_cname_checked, undefined);
+  assert.equal(midFail.delegation_cname_detected, "mid.example.com");
+  assert.equal(midFail.delegation_cname_error, "上游 DNS 超时");
+  assert.equal(midFail.check_error, "上游 DNS 超时");
+
+  // 4. 目标 TXT 权威无记录报「系统尚未写入」，ownerTxt 兜底只认 name === target
+  const missingTargetTxt = cachedDcvDnsQuery(
+    [],
+    async (_url, { domain, type }) => {
+      if (type === "CNAME" && domain === owner) {
+        return {
+          code: 1,
+          data: { records: [{ name: owner, type: "CNAME", value: target }] }
+        };
+      }
+      if (type === "TXT" && domain === target) {
+        return { code: 0, msg: "未找到 DNS 记录" };
+      }
+      return { code: 0, msg: "未找到 DNS 记录" };
+    }
+  );
+  const missingTxtRes = await verifyDcvDelegation(
+    missingTargetTxt,
+    owner,
+    target,
+    token
+  );
+  assert.equal(missingTxtRes.checked, false);
+  assert.equal(missingTxtRes.delegation_txt_checked, false);
+  assert.equal(missingTxtRes.delegation_txt_error, "系统尚未写入");
+  assert.equal(missingTxtRes.check_error, "系统尚未写入");
+
+  const nonDirectFallback = cachedDcvDnsQuery(
+    [],
+    async (_url, { domain, type }) => {
+      if (type === "CNAME" && domain === owner) {
+        return {
+          code: 1,
+          data: { records: [{ name: owner, type: "CNAME", value: target }] }
+        };
+      }
+      if (type === "TXT" && domain === target) {
+        return { code: 0, msg: "查询超时" };
+      }
+      if (type === "TXT" && domain === owner) {
+        return {
+          code: 1,
+          data: {
+            records: [
+              { name: "other.proxy.test", type: "TXT", value: token },
+              { type: "TXT", value: token }
+            ]
+          }
+        };
+      }
+      return { code: 1, data: { records: [] } };
+    }
+  );
+  const isolatedRes = await verifyDcvDelegation(
+    nonDirectFallback,
+    owner,
+    target,
+    token
+  );
+  assert.equal(isolatedRes.checked, undefined);
+  assert.equal(isolatedRes.delegation_txt_checked, undefined);
+  assert.equal(isolatedRes.delegation_txt_error, "查询超时");
+  assert.equal(isolatedRes.check_error, "查询超时");
 });

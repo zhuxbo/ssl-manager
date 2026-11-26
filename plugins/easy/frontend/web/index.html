@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SSL证书申请</title>
     <!-- 使用以应用根为前缀的绝对路径，避免在 /easy/:tid 下解析异常 -->
-    <link rel="stylesheet" href="/easy/css/style.css?v=1.0.1" />
+    <link rel="stylesheet" href="/easy/css/style.css?v=1.0.2" />
   </head>
 
   <body>
@@ -175,24 +175,32 @@
                   style="display: none"
                 >
                 </div>
-                <template id="dns-record-template">
-                  <div class="form-group">
-                    <label>DNS 区域</label>
-                    <span class="record-domain"></span>
+                <template id="dns-record-group-template">
+                  <div class="dns-record-group">
+                    <div class="form-group dns-hosts-group">
+                      <label>主机记录</label>
+                      <div class="dns-record-hosts"></div>
+                    </div>
+                    <div class="form-group">
+                      <label>解析类型</label>
+                      <input class="record-type-input" type="text" aria-label="解析类型" disabled />
+                    </div>
+                    <div class="form-group">
+                      <label>记录值</label>
+                      <div class="input-with-copy">
+                        <input class="record-value" type="text" aria-label="记录值" readonly />
+                        <button type="button" class="copy-btn">复制</button>
+                      </div>
+                    </div>
                   </div>
-                  <div class="form-group">
-                    <label>主机记录</label>
-                    <div class="input-with-copy">
+                </template>
+                <template id="dns-host-row-template">
+                  <div class="input-with-copy">
+                    <div class="input-with-append">
                       <input class="record-host" type="text" aria-label="主机记录" readonly />
-                      <button type="button" class="copy-btn">复制</button>
+                      <span class="input-append"></span>
                     </div>
-                  </div>
-                  <div class="form-group">
-                    <label class="record-type"></label>
-                    <div class="input-with-copy">
-                      <input class="record-value" type="text" aria-label="记录值" readonly />
-                      <button type="button" class="copy-btn">复制</button>
-                    </div>
+                    <button type="button" class="copy-btn">复制</button>
                   </div>
                 </template>
 
@@ -709,6 +717,10 @@
               <th>检测状态</th>
               <td><span id="check-status" class="status-badge"></span></td>
             </tr>
+            <tr id="check-notice-row" style="display: none">
+              <th>解析提示</th>
+              <td><span id="check-notice" style="color: var(--warning-color)"></span></td>
+            </tr>
             <tr id="check-dnssec-row" style="display: none">
               <th>DNSSEC 提示</th>
               <td><span id="check-dnssec" style="color: var(--warning-color)"></span></td>
@@ -762,8 +774,8 @@
 
     <!-- 加载配置文件 -->
     <script src="/easy/js/config.js?v=1.0.1"></script>
-    <script src="/easy/js/api.js?v=1.0.2"></script>
+    <script src="/easy/js/api.js?v=1.0.3"></script>
     <script src="/easy/js/validator.js?v=1.0.1"></script>
-    <script src="/easy/js/main.js?v=1.0.2"></script>
+    <script src="/easy/js/main.js?v=1.0.3"></script>
   </body>
 </html>

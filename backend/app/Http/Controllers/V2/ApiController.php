@@ -613,6 +613,20 @@ class ApiController extends Controller
     }
 
     /**
+     * 发送重新激活邮件（仅支持 Certum 代码签名与文档签名，10 分钟内限一次）
+     */
+    public function regainAccess(): void
+    {
+        $orderId = (int) $this->request->input('order_id', 0);
+        ! $orderId && $this->error('order_id is required');
+
+        $order = Order::where('id', $orderId)->where('user_id', $this->user_id)->first();
+        ! $order && $this->error('Order not found');
+
+        $this->action->regainAccess($orderId);
+    }
+
+    /**
      * 下载证书
      */
     public function download(): void

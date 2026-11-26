@@ -441,6 +441,7 @@ class VerifyUtil
     public static function verifyCnameDelegationDetailed(string $host, string $expectedTarget): array
     {
         $observations = [];
+        $expectedNormalized = strtolower(rtrim($expectedTarget, '.'));
 
         $urls = self::getDnsToolsUrls();
         $client = ! empty($urls)
@@ -448,7 +449,11 @@ class VerifyUtil
             : null;
 
         foreach ($urls as $url) {
-            $observation = self::probeCnameViaDnsTools($client, $url, $host);
+            $observation = self::probeCnameChain(
+                fn (string $queryHost): ?array => self::probeCnameViaDnsTools($client, $url, $queryHost),
+                $host,
+                $expectedNormalized,
+            );
             if ($observation === null) {
                 continue; // 该节点未给出权威答案（HTTP/解析失败或 code≠1）
             }
@@ -462,13 +467,57 @@ class VerifyUtil
         }
 
         // 未匹配 → 本地三态兜底（钉死 cnameRecords：null=不可达 / []=权威无记录 / 非空=记录列表）
-        $localRecords = app(DnsResolver::class)->cnameRecords($host);
-        $observations[] = [
-            'authoritative' => $localRecords !== null,
-            'targets' => $localRecords ?? [],
-        ];
+        $localObservation = self::probeCnameChain(function (string $queryHost): ?array {
+            $localRecords = app(DnsResolver::class)->cnameRecords($queryHost);
+
+            return $localRecords === null ? null : ['authoritative' => true, 'targets' => $localRecords];
+        }, $host, $expectedNormalized);
+        $observations[] = $localObservation ?? ['authoritative' => false, 'targets' => []];
 
         return self::decideCnameOutcome($observations, $expectedTarget);
+    }
+
+    /**
+     * 在单渠道内追踪最多 8 跳 CNAME 链并防止循环；单跳已直接匹配或为空时不产生额外查询。
+     *
+     * @param  callable(string): ?array{authoritative: bool, targets: array<int, string>}  $probe
+     * @return array{authoritative: bool, targets: array<int, string>}|null
+     */
+    private static function probeCnameChain(callable $probe, string $host, string $expectedNormalized): ?array
+    {
+        $visited = [strtolower(rtrim($host, '.')) => true];
+        $current = $host;
+        $allTargets = [];
+
+        for ($hop = 0; $hop < 8; $hop++) {
+            $step = $probe($current);
+            if ($step === null) {
+                return null;
+            }
+            if ($step['targets'] === []) {
+                break;
+            }
+
+            $nextCandidate = null;
+            foreach ($step['targets'] as $target) {
+                $allTargets[] = $target;
+                $normalized = strtolower(rtrim((string) $target, '.'));
+                if ($normalized === $expectedNormalized) {
+                    return ['authoritative' => true, 'targets' => $allTargets];
+                }
+                if ($nextCandidate === null && $normalized !== '' && ! isset($visited[$normalized])) {
+                    $nextCandidate = $normalized;
+                }
+            }
+
+            if ($nextCandidate === null) {
+                break;
+            }
+            $visited[$nextCandidate] = true;
+            $current = $nextCandidate;
+        }
+
+        return ['authoritative' => true, 'targets' => $allTargets];
     }
 
     /**

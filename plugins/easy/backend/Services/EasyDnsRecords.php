@@ -59,7 +59,7 @@ class EasyDnsRecords
         }
         foreach ($missing as $domain) {
             // 有逐域挑战时，不能拿其他 SAN 的 token 填充缺失行。
-            $snapshots[] = ['domain' => $domain, 'value' => ! $items && $single ? ($dns['value'] ?? '') : ''];
+            $snapshots[] = ['domain' => $domain, 'value' => ! $items && $single && ! $delegate ? ($dns['value'] ?? '') : ''];
         }
 
         $records = [];

@@ -93,3 +93,31 @@ test('上游超时/连接失败：只写 ca_logs，不重复写 error_logs', fun
         // ca_logs 的 response 是脱敏后的通用文案，绝不能带异常原文里的内部地址
         ->and(json_encode($log->response, JSON_UNESCAPED_UNICODE))->not->toContain('internal.example.test');
 });
+
+test('非 200 非 JSON 响应（如 WAF 403 HTML）在 ca_logs 保留截断文本以便排查', function () {
+    $html = '<html><head><title>网站防火墙</title></head><body>'.str_repeat('拦截详情', 200).'</body></html>';
+    $sdk = new class($html) extends Sdk
+    {
+        public function __construct(private string $html) {}
+
+        protected function makeClient(array $config = []): Client
+        {
+            return new Client(['handler' => HandlerStack::create(new MockHandler([
+                new Response(403, ['Content-Type' => 'text/html'], $this->html),
+            ]))]);
+        }
+    };
+
+    $result = $sdk->new(['refer_id' => 'a']);
+    LogBuffer::flush();
+
+    expect($result)->toBe(['code' => 0, 'msg' => 'Http status code 403']);
+
+    $log = CaLog::query()->latest('id')->first();
+    expect($log)->not->toBeNull()
+        ->and($log->status_code)->toBe(403)
+        ->and($log->status)->toBe(0)
+        ->and($log->response)->toBeArray()
+        ->and($log->response['content'] ?? '')->toContain('<title>网站防火墙</title>')
+        ->and(mb_strlen($log->response['content'] ?? ''))->toBeLessThanOrEqual(500);
+});

@@ -44,17 +44,18 @@ trait ActionBatchTrait
         $orderIds = is_array($orderIds) ? $orderIds : explode(',', (string) $orderIds);
         $orderIds = array_map('intval', $orderIds);
 
-        $revalidateIds = Order::with(['latestCert'])
+        $orders = Order::with(['latestCert'])
             ->whereHas('latestCert', fn ($query) => $query->where('domain_verify_status', '<>', 2)->where('status', 'processing'))
             ->whereIn('id', $orderIds)
-            ->pluck('id')
-            ->all();
+            ->get();
+        $revalidateIds = $orders->pluck('id')->all();
 
         if (empty($revalidateIds)) {
             $this->error('没有可以验证的订单');
         }
 
         $this->checkRepeat($revalidateIds, 'revalidate');
+        $this->resetValidationForManualTrigger($orders);
 
         $this->createTask($revalidateIds, 'revalidate');
         $this->success();

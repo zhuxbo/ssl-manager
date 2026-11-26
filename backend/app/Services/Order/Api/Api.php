@@ -127,6 +127,22 @@ class Api
     }
 
     /**
+     * 发送 SimplySign 重新激活邮件（仅 Certum 代码签名/文档签名）
+     */
+    public function regainAccess(int $orderId): array
+    {
+        $order = $this->findOrder($orderId, requireApiId: true);
+        $api = $this->getSourceApi($order->product->source ?? '');
+        // regainAccess 是可选能力（部分上游不支持），不进 OrderSourceApiInterface；
+        // 运行时探测 source 是否实现，未实现给友好错误而非 fatal。
+        $this->checkMethodExists($api, 'regainAccess');
+
+        // 返回 source 原始结果，供调用方按 delivery_unknown 决定是否保留发送冷却。
+        /** @phpstan-ignore method.notFound */
+        return $api->regainAccess($order->latestCert->api_id, $order->latestCert->toArray());
+    }
+
+    /**
      * 设置产品来源
      */
     private function getSourceApi(string $source): OrderSourceApiInterface
