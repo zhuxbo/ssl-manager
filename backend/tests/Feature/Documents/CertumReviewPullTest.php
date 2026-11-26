@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Documents;
 
+use App\Jobs\PullCertumReviewEvents;
 use App\Models\ApiToken;
 use App\Models\Callback;
 use App\Models\NotificationTemplate;
@@ -221,6 +222,8 @@ class CertumReviewPullTest extends TestCase
         $upgraded = false;
         $older = self::event($cert->refer_id, ['type' => 'supplement_required']);
         $event = $older;
+        // 这条事件发生在本级开始探测之前，上游升级后补拉回来只能静默。
+        $this->travel(1)->minutes();
         Http::fake([
             '*/review-events?*' => function () use (&$upgraded, &$event) {
                 if (! $upgraded) {
@@ -236,7 +239,7 @@ class CertumReviewPullTest extends TestCase
         $this->assertSame('unsupported', $pull->page($order->id, 82));
         $this->assertSame('unsupported', $pull->page($order->id, 82));
         Http::assertSentCount(1);
-        $this->assertDatabaseCount('certum_review_sources', 0);
+        $this->assertDatabaseCount('certum_review_sources', 1);
         $this->assertDatabaseCount('certum_review_cursors', 0);
 
         $this->travel(5)->minutes();
@@ -256,6 +259,79 @@ class CertumReviewPullTest extends TestCase
         $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => true]);
         $this->assertDatabaseCount('certum_review_notifications', 2);
         $this->assertDatabaseCount('certum_review_sources', 1);
+    }
+
+    public function test_event_after_first_probe_is_live_once_the_old_upstream_upgrades(): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream(false);
+        $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Queue::fake();
+        Http::preventStrayRequests();
+        $page = null;
+        Http::fake(['*/review-events?*' => function () use (&$page) {
+            return $page === null ? Http::response(null, 404) : Http::response(['code' => 1, 'data' => $page]);
+        }]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('unsupported', $pull->page($order->id, 82));
+
+        // 上游在本级首次探测之后升级并产生事件：它是本级等待期间发生的，属于实时。
+        $this->travel(2)->minutes();
+        $event = self::event($cert->refer_id, ['type' => 'supplement_required']);
+        $page = ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]];
+        $this->travel(3)->minutes();
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => true, 'status' => 'projected']);
+    }
+
+    public function test_review_hint_from_upgraded_upstream_ends_the_unsupported_wait(): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream(false);
+        $product = $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']);
+        $order = $this->createTestOrder($this->createTestUser(), $product);
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $other = $this->createTestOrder($this->createTestUser(), $product);
+        $this->createTestCert($other, ['api_id' => '83', 'status' => 'processing']);
+        Queue::fake();
+        Http::preventStrayRequests();
+        $page = null;
+        Http::fake(['*/review-events?*' => function () use (&$page) {
+            return $page === null ? Http::response(null, 404) : Http::response(['code' => 1, 'data' => $page]);
+        }]);
+        $pull = app(ReviewPull::class);
+        // 连续失败把重试时间拉长，模拟已经等了很久的订单。
+        foreach ([5, 10, 20, 40, 80] as $minutes) {
+            $this->assertSame('unsupported', $pull->page($order->id, 82));
+            $this->assertSame('unsupported', $pull->page($other->id, 83));
+            $this->travel($minutes)->minutes();
+        }
+        $this->assertSame('unsupported', $pull->page($order->id, 82));
+        $this->assertSame('unsupported', $pull->page($other->id, 83));
+        $sent = 12;
+        Http::assertSentCount($sent);
+
+        $this->travel(1)->minutes();
+        $event = self::event($cert->refer_id, ['type' => 'supplement_required']);
+        $page = ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]];
+        // 没有回调时仍在等待，不发请求。
+        $this->assertSame('unsupported', $pull->page($order->id, 82));
+        Http::assertSentCount($sent);
+
+        $key = str_repeat('b', 64);
+        Cache::put('setting:group_name:callback', ['default' => ['token' => 'example-callback']], 60);
+        $this->post('/callback', ['kind' => 'certum_review_v1', 'id' => 82, 'token' => 'example-callback', 'delivery_key' => $key,
+            'origin_id' => $event['origin_id'], 'event_id' => $event['event_id'], 'application_ref' => $event['application_ref'],
+        ], ['Idempotency-Key' => $key])->assertOk()->assertJsonPath('data.status', 'stored');
+        Queue::assertPushed(PullCertumReviewEvents::class, fn ($job) => $job->orderId === $order->id && $job->upstreamOrderId === 82);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => true, 'status' => 'projected']);
+
+        // 同一上游下另一张订单也不必再等到自己的重试时间。
+        $this->assertDatabaseHas('certum_review_capabilities', ['upstream_order_id' => 83, 'status' => 'unsupported', 'retry_at' => null]);
+        $page = ['through' => 0, 'next_after' => 0, 'has_more' => false, 'items' => []];
+        $this->assertSame('done', $pull->page($other->id, 83));
     }
 
     public function test_legacy_downstream_acknowledges_two_hints_with_one_existing_sync_task(): void

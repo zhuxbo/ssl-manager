@@ -399,7 +399,7 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->assertDatabaseHas('certum_review_notifications', ['id' => $id, 'status' => 'skipped_inactive']);
     }
 
-    public function test_new_slot_cutoff_waits_for_first_verified_page_after_upgrade(): void
+    public function test_new_slot_cutoff_starts_at_first_probe_and_keeps_earlier_events_silent(): void
     {
         $this->configureUpstream();
         DB::table('certum_review_sources')->delete();
@@ -408,9 +408,11 @@ class CertumReviewRevisionTwoTest extends TestCase
         $order = $this->createTestOrder($this->createTestUser(), $this->product());
         $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
         $event = CertumReviewPullTest::event($cert->refer_id);
+        $this->travel(1)->minutes();
         Http::fake(['*/review-events?*' => Http::sequence()->pushStatus(404)->push($this->page([$event], 1))]);
         $pull = app(ReviewPull::class);
         $this->assertSame('unsupported', $pull->page($order->id, 82));
+        $this->assertDatabaseCount('certum_review_sources', 1);
         $this->travel(5)->minutes();
         $this->assertSame('done', $pull->page($order->id, 82));
         $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => false]);

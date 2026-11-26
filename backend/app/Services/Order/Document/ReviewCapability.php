@@ -48,6 +48,14 @@ final class ReviewCapability
         }
     }
 
+    /** 上游已升级的证据出现后，取消「上游不支持」的等待；只清等待时间，失败次数保留。 */
+    public static function resume(string $source, ?int $upstream = null): void
+    {
+        DB::table('certum_review_capabilities')->where('source', $source)->where('status', 'unsupported')
+            ->when($upstream !== null, fn ($query) => $query->where('upstream_order_id', $upstream))
+            ->update(['retry_at' => null]);
+    }
+
     private static function key(string $source, int $upstream): array
     {
         return ['source' => $source, 'upstream_order_id' => $upstream];

@@ -61,6 +61,7 @@ final class ReviewPull
     private function fetch(int $orderId, int $upstream, string $source, ?array $window, string $stream, int $after, ?int $through, int $revision, bool $repair): string
     {
         $query = DB::table('certum_review_cursors')->where('stream', $stream);
+        $askedAt = now('UTC')->format('Y-m-d H:i:s.u');
         try {
             $response = $this->api->reviewRead(array_filter([
                 'order_id' => $upstream, 'after' => $after, 'through' => $through, 'limit' => 50,
@@ -71,7 +72,7 @@ final class ReviewPull
 
         $data = $response?->status() === 200 && $response->json('code') === 1 ? $response->json('data') : null;
         if (! is_array($data) || ! is_array($response->object()->data->items ?? null) || ! ReviewPage::valid($data, $after, $through)) {
-            return $this->failed($source, $orderId, $upstream, $revision, $after, $through, $response, $data);
+            return $this->failed($source, $orderId, $upstream, $revision, $after, $through, $response, $data, $askedAt);
         }
 
         $instance = ReviewState::instanceId();
@@ -112,6 +113,10 @@ final class ReviewPull
                     }
                 }
             }
+            if (ReviewCapability::status($source, $upstream)?->status === 'unsupported') {
+                // 这个上游刚升级：同一上游下其它还在等待的订单不必各自等到重试时间。
+                ReviewCapability::resume($source);
+            }
             ReviewCapability::confirm($source, $upstream);
             $this->inbox->recover($order, $source, $upstream, $instance, $window);
             foreach ($rechecked as $event) {
@@ -142,7 +147,7 @@ final class ReviewPull
         }, 3);
     }
 
-    private function failed(string $source, int $orderId, int $upstream, int $revision, int $after, ?int $through, ?Response $response, mixed $data): string
+    private function failed(string $source, int $orderId, int $upstream, int $revision, int $after, ?int $through, ?Response $response, mixed $data, string $askedAt): string
     {
         $code = $response?->json('code');
         $legacy = $response?->status() === 200 && in_array($code, [false, 0, 0.0, '0'], true);
@@ -160,9 +165,13 @@ final class ReviewPull
             $retryAfter = is_int($seconds) || is_string($seconds) ? (string) $seconds : null;
         }
 
-        return DB::transaction(function () use ($source, $orderId, $upstream, $revision, $after, $through, $retryAfter, $data, $status) {
+        return DB::transaction(function () use ($source, $orderId, $upstream, $revision, $after, $through, $retryAfter, $data, $status, $askedAt) {
             if (! ReviewState::sourceCurrent($source, $revision)) {
                 return 'unavailable';
+            }
+            if ($status === 'unsupported') {
+                // 本级从这一刻起已在等这个上游：它升级后发生的事件属于实时，更早的由上游自己标为静默。
+                ReviewState::connectedAt($source, $askedAt);
             }
             ReviewCapability::fail($source, $upstream, $status, $retryAfter);
             if ($status === 'invalid_page') {

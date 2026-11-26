@@ -80,6 +80,8 @@ final class ReviewHints
                 return response()->json(['code' => 0, 'data' => ['reason_code' => 'key_conflict']], 409);
             }
             if ($inserted === 1 && $orderId !== null && ! $isProjected) {
+                // 旧版上游不会发审核回调：收到即说明它已升级，不再等「上游不支持」的重试时间。
+                ReviewCapability::resume($source, $upstream);
                 PullCertumReviewEvents::probe($orderId, $upstream, $source);
             }
 
