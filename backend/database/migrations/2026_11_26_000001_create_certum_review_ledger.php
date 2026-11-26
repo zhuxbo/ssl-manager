@@ -68,6 +68,9 @@ return new class extends Migration
             $table->char('payload_sha256', 64)->charset('ascii');
             $table->unsignedBigInteger('upstream_order_id');
             $table->unsignedBigInteger('local_order_id')->nullable()->index();
+            $table->char('origin_id', 36)->charset('ascii');
+            $table->char('event_id', 36)->charset('ascii');
+            $table->char('application_ref', 36)->charset('ascii');
             $table->json('response');
             $table->dateTime('received_at', 6);
             $table->unique(['endpoint', 'source', 'delivery_key_hash'], 'certum_review_hint_identity');

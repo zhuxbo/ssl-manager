@@ -11,6 +11,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Throwable;
 
 class Sdk
@@ -354,6 +355,21 @@ class Sdk
     {
         // $timeout：默认 30s（sync 等锁外 FPM 入口，防上游挂拖死 worker；参数保留以备其它锁外调用按需收紧）
         return $this->call('get', ['order_id' => $apiId], 'get', $timeout);
+    }
+
+    public function reviewRead(string $path, array $query): array
+    {
+        $url = rtrim((string) get_system_setting('ca', 'url'), '/');
+        $token = (string) get_system_setting('ca', 'token');
+        if ($url === '' || $token === '') {
+            return [];
+        }
+
+        $response = Http::acceptJson()->withToken($token)->withoutRedirecting()
+            ->connectTimeout(5)->timeout(20)->get($url.'/'.$path, $query);
+
+        return $response->status() === 200 && $response->json('code') === 1
+            ? (array) $response->json('data') : [];
     }
 
     /**

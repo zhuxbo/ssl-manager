@@ -8,6 +8,7 @@ use App\Exceptions\ApiResponseException;
 use App\Http\Requests\Product\ImportCaProductRequest;
 use App\Http\Requests\Product\UpdateRequest;
 use App\Jobs\CleanupDelegationTxtJob;
+use App\Jobs\PullCertumReviewEvents;
 use App\Jobs\TaskJob;
 use App\Models\Callback;
 use App\Models\Cert;
@@ -25,6 +26,8 @@ use App\Services\Notification\DTOs\NotificationIntent;
 use App\Services\Notification\NotificationCenter;
 use App\Services\Notification\SystemAlert;
 use App\Services\Order\Api\Api;
+use App\Services\Order\Document\ReviewSource;
+use App\Services\Order\Document\ReviewState;
 use App\Services\Order\Traits\ActionBatchTrait;
 use App\Services\Order\Traits\ActionCallbackTrait;
 use App\Services\Order\Traits\ActionDocumentTrait;
@@ -604,6 +607,14 @@ class Action
         }
 
         $data = $result['data'] ?? [];
+        if (ReviewState::enabled() && ReviewSource::supports($order)
+            && ($data['review_events_v1']['version'] ?? null) === 1
+            && ($data['review_events_v1']['path'] ?? null) === ReviewState::CAPABILITY['path']
+            && filter_var($cert->api_id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false) {
+            PullCertumReviewEvents::dispatch($orderId, (int) $cert->api_id, ReviewSource::identity())
+                ->onQueue(config('queue.names.tasks'))->afterCommit();
+        }
+
         // 兼容旧上游返回的证书终态；本地不再存储 failed。
         if (($data['status'] ?? null) === 'failed') {
             $data['status'] = 'archived';
