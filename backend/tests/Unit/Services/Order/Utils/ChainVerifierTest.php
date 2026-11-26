@@ -142,3 +142,24 @@ test('normalizeChain 将乱序 4 证书包规整为有序 2 证书链并剔除�
     expect(ChainVerifier::inspectChain($g5['leaf'], $rootInMiddle, 'RSA'))->toBe('bad')
         ->and(ChainVerifier::inspectChain($g5['leaf'], $g5['ica']."\n".$g5['ica'], 'RSA'))->toBe('bad');
 });
+
+test('extractAki 兼容 OpenSSL 1.x/3.x 单行与多行（含或不含 keyid 前缀、忽略 serial 行）', function () {
+    $ref = new ReflectionMethod(ChainVerifier::class, 'extractAki');
+    $hex = '89:6C:A0:13:7C:F8:D7:CA:FC:67:B7:F2:82:1C:4D:8A:EE:67:23:68';
+    $expected = '896ca0137cf8d7cafc67b7f2821c4d8aee672368';
+
+    // 1) 带 keyid: + DirName + serial 多行
+    expect($ref->invoke(null, ['extensions' => [
+        'authorityKeyIdentifier' => "keyid:$hex\nDirName:/CN=Test CA\nserial:0A:14:62:02:D0:FA:E7:46",
+    ]]))->toBe($expected);
+
+    // 2) OpenSSL 3.x 无 keyid: 前缀 + DirName + serial 多行
+    expect($ref->invoke(null, ['extensions' => [
+        'authorityKeyIdentifier' => "$hex\nDirName:/CN=Test CA\nserial:0A:14:62:02:D0:FA:E7:46:B3:EA:89:13:5D:F6:F1:52",
+    ]]))->toBe($expected);
+
+    // 3) 仅 DirName + serial（无 keyid）→ 不误匹配 serial，返回空串
+    expect($ref->invoke(null, ['extensions' => [
+        'authorityKeyIdentifier' => "DirName:/CN=Test CA\nserial:0A:14:62:02:D0:FA:E7:46:B3:EA:89:13:5D:F6:F1:52",
+    ]]))->toBe('');
+});

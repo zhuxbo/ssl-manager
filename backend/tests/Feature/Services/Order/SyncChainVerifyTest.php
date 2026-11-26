@@ -391,7 +391,7 @@ test('sync 发现历史乱序坏链（pzo.chains#53 场景）时一次性自愈�
         'code' => 1,
         'data' => [
             'cert' => $g5['leaf'],
-            'intermediate_cert' => $cleanChain,
+            'intermediate_cert' => $disordered, // 即使未升级上游仍返回同款乱序 4 证书包，也能免删链直接规整自愈
             'status' => 'active',
         ],
     ]);

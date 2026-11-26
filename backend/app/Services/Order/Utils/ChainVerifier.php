@@ -31,7 +31,40 @@ class ChainVerifier
      */
     private string $lastOutput = '';
 
+    /**
+     * 进程内已确证有序合法的存量链哈希（issuer => sha256(trimmedPem)，上限 256 条）。
+     * 内容寻址：DB 存量一旦变化哈希自动失配，无跨请求/跨测试陈旧污染风险。
+     *
+     * @var array<string, string>
+     */
+    private static array $verifiedHealthyHashes = [];
+
     public function __construct(private readonly BinaryLocator $binaryLocator) {}
+
+    /**
+     * 判断某 issuer 的存量链内容是否已在本进程确证为健康。
+     */
+    public static function isMarkedHealthy(string $issuer, string $trimmedPem): bool
+    {
+        return isset(self::$verifiedHealthyHashes[$issuer])
+            && self::$verifiedHealthyHashes[$issuer] === hash('sha256', $trimmedPem);
+    }
+
+    /**
+     * 记录某 issuer 的存量链内容已通过健康检查。
+     */
+    public static function markHealthy(string $issuer, string $trimmedPem): void
+    {
+        if ($issuer === '' || $trimmedPem === '') {
+            return;
+        }
+
+        if (count(self::$verifiedHealthyHashes) >= 256) {
+            self::$verifiedHealthyHashes = [];
+        }
+
+        self::$verifiedHealthyHashes[$issuer] = hash('sha256', $trimmedPem);
+    }
 
     /**
      * 纯内存规整中间证书链：以 leaf 为起点按签发关系严格排序、去重，并剥离非直接签发者的自签名根证书。
@@ -472,11 +505,7 @@ class ChainVerifier
             return '';
         }
 
-        if (preg_match('/keyid:\s*([0-9a-fA-F:]+)/i', $raw, $m)) {
-            return strtolower(str_replace(':', '', $m[1]));
-        }
-
-        if (preg_match('/^\s*([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2})+)\s*$/', trim($raw), $m)) {
+        if (preg_match('/^\s*(?:keyid:\s*)?([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){7,})\s*$/mi', $raw, $m)) {
             return strtolower(str_replace(':', '', $m[1]));
         }
 

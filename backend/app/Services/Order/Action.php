@@ -821,12 +821,13 @@ class Action
             // 不复活订单状态、不影响终态守卫语义。
             ! empty($data['issuer']) && $cert->issuer = $data['issuer'];
             // 仅当锁外门禁确证存量链已失效/乱序且新链已规整验签通过时，原位替换一次共享链行；
-            // 若期间行已被并发删除（updated=0），保留 $data['intermediate_cert'] 交由下方 mutator 正常新建。
+            // 同秒并发写入同值时 affectedRows 可能为 0，仍须失效 cert.chainMap；仅当行已被并发删除时保留交 mutator 新建。
             if ($replaceChain && ! empty($data['issuer']) && ! empty($data['intermediate_cert'])) {
                 $updated = Chain::where('common_name', $data['issuer'])
                     ->update(['intermediate_cert' => $data['intermediate_cert']]);
-                if ($updated > 0) {
-                    app()->forgetInstance('cert.chainMap');
+                app()->forgetInstance('cert.chainMap');
+                $cert->resetIntermediateCertCache();
+                if ($updated > 0 || Chain::where('common_name', $data['issuer'])->exists()) {
                     unset($data['intermediate_cert']);
                 }
             }
@@ -889,15 +890,19 @@ class Action
         if ($existing !== null) {
             $existingTrimmed = str_replace("\r\n", "\n", trim((string) $existing));
 
-            // 轻量快路径 1（0 OpenSSL、0 exec、0 写入）：内容一致直接跳过
-            if ($existingTrimmed === $incomingTrimmed) {
+            // 轻量快路径 1（内存内容哈希命中：0 OpenSSL、0 exec、0 写入）：
+            // 同值且该存量内容已在本进程确证健康 → O(1) 直接跳过
+            if ($existingTrimmed === $incomingTrimmed && ChainVerifier::isMarkedHealthy($issuer, $existingTrimmed)) {
                 unset($data['intermediate_cert']);
 
                 return false;
             }
 
-            // 轻量快路径 2（纯内存 inspectChain，0 exec、0 写入）：存量链本身合法或不可判 → 保留存量不覆写
+            // 轻量快路径 2（纯内存 inspectChain，0 exec、0 写入）：
+            // 存量链本身合法或不可判 → 记入健康哈希并保留存量；
+            // 若存量是历史乱序坏链（如 pzo.chains#53），即使未升级上游仍返回同款乱序包也会穿透到下方规整自愈
             if (ChainVerifier::inspectChain((string) $data['cert'], (string) $existing, $alg) !== 'bad') {
+                ChainVerifier::markHealthy($issuer, $existingTrimmed);
                 unset($data['intermediate_cert']);
 
                 return false;
@@ -918,6 +923,7 @@ class Action
 
             if ($verified) {
                 $data['intermediate_cert'] = $normalized;
+                ChainVerifier::markHealthy($issuer, trim($normalized));
                 Log::warning('检测到存量中间证书失效或乱序，已替换为规范证书链', [
                     'order_id' => $order->id,
                     'issuer' => $issuer,
@@ -945,6 +951,8 @@ class Action
         }
 
         if ($verdict === 'ok') {
+            ChainVerifier::markHealthy($issuer, trim($normalized));
+
             return false;
         }
 
