@@ -9,9 +9,4 @@ return new class extends Migration
     {
         app(ReviewSourceRebind::class)->initialize();
     }
-
-    public function down(): void
-    {
-        // Source aliases and delivery receipts remain valid after a rollback.
-    }
 };

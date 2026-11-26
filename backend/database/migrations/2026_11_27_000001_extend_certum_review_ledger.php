@@ -70,17 +70,23 @@ return new class extends Migration
             });
         }
 
+        // 逐列判断：上一次执行若在中途中断，重跑时补齐剩下的列。
         if (! Schema::hasColumn('certum_review_notifications', 'next_check_at')) {
             Schema::table('certum_review_notifications', function (Blueprint $table) {
                 $table->dateTime('next_check_at', 6)->nullable();
+            });
+        }
+
+        if (! Schema::hasColumn('certum_review_notifications', 'lookup_attempts')) {
+            Schema::table('certum_review_notifications', function (Blueprint $table) {
                 $table->unsignedSmallInteger('lookup_attempts')->default(0);
+            });
+        }
+
+        if (! Schema::hasColumn('certum_review_notifications', 'failure_reason')) {
+            Schema::table('certum_review_notifications', function (Blueprint $table) {
                 $table->string('failure_reason', 32)->nullable();
             });
         }
-    }
-
-    public function down(): void
-    {
-        // Preserve diagnostics and identity history when rolling back application code.
     }
 };

@@ -9,9 +9,4 @@ return new class extends Migration
     {
         app(CertumReviewNotificationTemplateSeeder::class)->run();
     }
-
-    public function down(): void
-    {
-        // Existing and customized templates also back historical notifications.
-    }
 };

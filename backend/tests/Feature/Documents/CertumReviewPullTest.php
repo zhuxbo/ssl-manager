@@ -222,8 +222,6 @@ class CertumReviewPullTest extends TestCase
         $upgraded = false;
         $older = self::event($cert->refer_id, ['type' => 'supplement_required']);
         $event = $older;
-        // 这条事件发生在本级开始探测之前，上游升级后补拉回来只能静默。
-        $this->travel(1)->minutes();
         Http::fake([
             '*/review-events?*' => function () use (&$upgraded, &$event) {
                 if (! $upgraded) {
@@ -239,7 +237,7 @@ class CertumReviewPullTest extends TestCase
         $this->assertSame('unsupported', $pull->page($order->id, 82));
         $this->assertSame('unsupported', $pull->page($order->id, 82));
         Http::assertSentCount(1);
-        $this->assertDatabaseCount('certum_review_sources', 1);
+        $this->assertDatabaseCount('certum_review_sources', 0);
         $this->assertDatabaseCount('certum_review_cursors', 0);
 
         $this->travel(5)->minutes();
@@ -261,31 +259,7 @@ class CertumReviewPullTest extends TestCase
         $this->assertDatabaseCount('certum_review_sources', 1);
     }
 
-    public function test_event_after_first_probe_is_live_once_the_old_upstream_upgrades(): void
-    {
-        $this->freezeTime();
-        $this->setReviewUpstream(false);
-        $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
-        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
-        Queue::fake();
-        Http::preventStrayRequests();
-        $page = null;
-        Http::fake(['*/review-events?*' => function () use (&$page) {
-            return $page === null ? Http::response(null, 404) : Http::response(['code' => 1, 'data' => $page]);
-        }]);
-        $pull = app(ReviewPull::class);
-        $this->assertSame('unsupported', $pull->page($order->id, 82));
-
-        // 上游在本级首次探测之后升级并产生事件：它是本级等待期间发生的，属于实时。
-        $this->travel(2)->minutes();
-        $event = self::event($cert->refer_id, ['type' => 'supplement_required']);
-        $page = ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]];
-        $this->travel(3)->minutes();
-        $this->assertSame('done', $pull->page($order->id, 82));
-        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => true, 'status' => 'projected']);
-    }
-
-    public function test_review_hint_from_upgraded_upstream_ends_the_unsupported_wait(): void
+    public function test_review_hint_ends_only_its_own_unsupported_wait_and_keeps_its_event_live(): void
     {
         $this->freezeTime();
         $this->setReviewUpstream(false);
@@ -301,7 +275,7 @@ class CertumReviewPullTest extends TestCase
             return $page === null ? Http::response(null, 404) : Http::response(['code' => 1, 'data' => $page]);
         }]);
         $pull = app(ReviewPull::class);
-        // 连续失败把重试时间拉长，模拟已经等了很久的订单。
+        // 连续失败把重试时间拉长，模拟在旧版上游下已经等了很久的订单。
         foreach ([5, 10, 20, 40, 80] as $minutes) {
             $this->assertSame('unsupported', $pull->page($order->id, 82));
             $this->assertSame('unsupported', $pull->page($other->id, 83));
@@ -309,29 +283,61 @@ class CertumReviewPullTest extends TestCase
         }
         $this->assertSame('unsupported', $pull->page($order->id, 82));
         $this->assertSame('unsupported', $pull->page($other->id, 83));
-        $sent = 12;
-        Http::assertSentCount($sent);
+        Http::assertSentCount(12);
+        $this->assertDatabaseCount('certum_review_sources', 0);
+        $otherRetry = DB::table('certum_review_capabilities')->where('upstream_order_id', 83)->value('retry_at');
 
+        // 上游升级后产生两条事件，只有第二条发来了审核回调。
         $this->travel(1)->minutes();
-        $event = self::event($cert->refer_id, ['type' => 'supplement_required']);
-        $page = ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]];
-        // 没有回调时仍在等待，不发请求。
+        $backlog = self::event($cert->refer_id, ['type' => 'supplement_required']);
+        $hinted = self::event($cert->refer_id, [
+            'event_id' => '10000000-0000-4000-8000-000000000004', 'seq' => 2, 'order_seq' => 2,
+            'type' => 'supplement_required', 'target_event_id' => $backlog['event_id'],
+        ]);
+        $page = ['through' => 2, 'next_after' => 2, 'has_more' => false, 'items' => [$backlog, $hinted]];
+        $this->travel(1)->minutes();
         $this->assertSame('unsupported', $pull->page($order->id, 82));
-        Http::assertSentCount($sent);
+        Http::assertSentCount(12);
 
         $key = str_repeat('b', 64);
         Cache::put('setting:group_name:callback', ['default' => ['token' => 'example-callback']], 60);
         $this->post('/callback', ['kind' => 'certum_review_v1', 'id' => 82, 'token' => 'example-callback', 'delivery_key' => $key,
-            'origin_id' => $event['origin_id'], 'event_id' => $event['event_id'], 'application_ref' => $event['application_ref'],
+            'origin_id' => $hinted['origin_id'], 'event_id' => $hinted['event_id'], 'application_ref' => $hinted['application_ref'],
         ], ['Idempotency-Key' => $key])->assertOk()->assertJsonPath('data.status', 'stored');
         Queue::assertPushed(PullCertumReviewEvents::class, fn ($job) => $job->orderId === $order->id && $job->upstreamOrderId === 82);
-        $this->assertSame('done', $pull->page($order->id, 82));
-        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'notify' => true, 'status' => 'projected']);
+        // 同一上游下的另一张订单仍按自己的重试时间等待。
+        $this->assertDatabaseHas('certum_review_capabilities', ['upstream_order_id' => 83, 'status' => 'unsupported', 'retry_at' => $otherRetry]);
+        $this->assertSame('unsupported', $pull->page($other->id, 83));
 
-        // 同一上游下另一张订单也不必再等到自己的重试时间。
-        $this->assertDatabaseHas('certum_review_capabilities', ['upstream_order_id' => 83, 'status' => 'unsupported', 'retry_at' => null]);
-        $page = ['through' => 0, 'next_after' => 0, 'has_more' => false, 'items' => []];
-        $this->assertSame('done', $pull->page($other->id, 83));
+        $this->assertSame('done', $pull->page($order->id, 82));
+        // 这是本级从该上游拿到的第一页：没有回调的积压事件静默，有回调的那条照常通知。
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $backlog['event_id'], 'notify' => false]);
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $hinted['event_id'], 'notify' => true, 'status' => 'projected']);
+    }
+
+    public function test_review_hint_does_not_shorten_rate_limit_or_auth_waits(): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream(false);
+        $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Queue::fake();
+        Http::preventStrayRequests();
+        Http::fake(['*/review-events?*' => Http::response(null, 429, ['Retry-After' => '600'])]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('unavailable', $pull->page($order->id, 82));
+        $retry = DB::table('certum_review_capabilities')->where('upstream_order_id', 82)->value('retry_at');
+        $this->assertNotNull($retry);
+
+        $event = self::event($cert->refer_id, ['type' => 'supplement_required']);
+        $key = str_repeat('c', 64);
+        Cache::put('setting:group_name:callback', ['default' => ['token' => 'example-callback']], 60);
+        $this->post('/callback', ['kind' => 'certum_review_v1', 'id' => 82, 'token' => 'example-callback', 'delivery_key' => $key,
+            'origin_id' => $event['origin_id'], 'event_id' => $event['event_id'], 'application_ref' => $event['application_ref'],
+        ], ['Idempotency-Key' => $key])->assertOk();
+        $this->assertDatabaseHas('certum_review_capabilities', ['upstream_order_id' => 82, 'status' => 'rate_limited', 'retry_at' => $retry]);
+        $this->assertSame('unavailable', $pull->page($order->id, 82));
+        Http::assertSentCount(1);
     }
 
     public function test_legacy_downstream_acknowledges_two_hints_with_one_existing_sync_task(): void

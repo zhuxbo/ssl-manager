@@ -61,9 +61,14 @@ final class ReviewInbox
             return;
         }
 
-        $notify = $event['notify'] && ! $event['historical'] && ! $historical
-            && ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']) >= $connectedAt
-            && ReviewEvent::time($event['recorded_at']) >= $connectedAt;
+        // 实时起点防的是接入时才发现的旧积压；上游专门为这条事件发来的已鉴权回调，证明它是此刻送达的实时事件。
+        $live = (ReviewEvent::time($event['occurred_at'] ?? $event['observed_at']) >= $connectedAt
+            && ReviewEvent::time($event['recorded_at']) >= $connectedAt)
+            || DB::table('certum_review_hints')->where([
+                'source' => $source, 'upstream_order_id' => $upstream, 'origin_id' => $event['origin_id'],
+                'event_id' => $event['event_id'], 'application_ref' => $event['application_ref'],
+            ])->exists();
+        $notify = $event['notify'] && ! $event['historical'] && ! $historical && $live;
         $payload = $event;
         $payload['customer_text'] = ReviewEvent::safeText($event);
         $inserted = DB::table('certum_review_inbox')->insertOrIgnore([
