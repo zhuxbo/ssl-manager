@@ -15,8 +15,6 @@ use stdClass;
 
 final class ReviewEvent
 {
-    private const int MAX_CUSTOMER_TEXT_LENGTH = 2000;
-
     private const string SUPPLEMENT_FALLBACK_TEXT = '请登录订单查看补件要求';
 
     public static function fromWire(array $event, int $upstreamOrderId): array
@@ -75,8 +73,9 @@ final class ReviewEvent
 
         foreach (explode("\n", $text) as $line) {
             // 与 Gateway ReviewEventFacts::customerText 保持同一字符类：
-            // 去除 Cc 中除 U+0009-U+000D 与 U+0085 外的控制字符，再折叠 Unicode 空白为单个 ASCII 空格。
-            $clean = preg_replace('/[\x00-\x08\x0E-\x1F\x7F-\x{0084}\x{0086}-\x{009F}]/u', '', $line) ?? '';
+            // 去除 Cc 中除 U+0009-U+000D 与 U+0085 外的控制字符，以及双向排版控制符（U+061C、U+200E、U+200F、U+202A-U+202E、U+2066-U+2069），
+            // 再将 Unicode 空白折叠为单个 ASCII 空格。
+            $clean = preg_replace('/[\x00-\x08\x0E-\x1F\x7F-\x{0084}\x{0086}-\x{009F}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $line) ?? '';
             $clean = trim(preg_replace('/[\p{Z}\x09-\x0D\x{0085}]+/u', ' ', $clean) ?? '');
 
             if ($clean !== '') {
@@ -88,24 +87,7 @@ final class ReviewEvent
             return self::SUPPLEMENT_FALLBACK_TEXT;
         }
 
-        $kept = [];
-        $length = 0;
-
-        foreach ($lines as $line) {
-            $lineLength = mb_strlen($line, 'UTF-8');
-            $addition = $kept === [] ? $lineLength : $lineLength + 1;
-            if ($length + $addition > self::MAX_CUSTOMER_TEXT_LENGTH) {
-                break;
-            }
-            $kept[] = $line;
-            $length += $addition;
-        }
-
-        if ($kept === []) {
-            return rtrim(mb_substr($lines[0], 0, self::MAX_CUSTOMER_TEXT_LENGTH, 'UTF-8'));
-        }
-
-        return implode("\n", $kept);
+        return implode("\n", $lines);
     }
 
     public static function time(string $value): string

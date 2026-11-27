@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Validation\ValidationException;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -48,37 +49,55 @@ class CertumReviewTextAndTemplateTest extends TestCase
             $cleaned
         );
 
-        // 全空、空白或仅控制字符回落到固定提示
-        foreach ([null, '', "  \t\x0B\x0C\r\n \u{0085}\u{3000}\x00\x1b\x7f\u{009F}  "] as $empty) {
+        // 全空、空白、仅控制字符或仅双向排版控制符回落到固定提示
+        foreach ([
+            null,
+            '',
+            "  \t\x0B\x0C\r\n \u{0085}\u{3000}\x00\x1b\x7f\u{009F}  ",
+            "\u{061C}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}",
+        ] as $empty) {
             $this->assertSame('请登录订单查看补件要求', ReviewEvent::safeText([
                 'type' => 'supplement_required',
                 'customer_text' => $empty,
             ]));
         }
 
-        // 正好 2000 字符完整保留；超出 2000 字符时在行边界截断
-        $lineA = str_repeat('甲', 1000);
-        $lineB = str_repeat('乙', 999);
-        $exact = $lineA."\n".$lineB;
-        $this->assertSame(2000, mb_strlen($exact, 'UTF-8'));
-        $this->assertSame($exact, ReviewEvent::safeText([
+        // 精确移除双向排版控制符，不笼统删除其它 Cf 字符（如 U+200D），普通多语言文字与数字不受影响
+        $bidiRaw = "请核对编号 \u{061C}\u{200E}\u{200F}\u{202A}\u{202B}\u{202D}\u{202E}12345\u{202C}\u{2066}\u{2067}\u{2068}\u{2069}（日本語 / العربية / A\u{200D}B）";
+        $bidiCleaned = ReviewEvent::safeText([
             'type' => 'supplement_required',
-            'customer_text' => $exact,
-        ]));
-
-        $overflow = $lineA."\n".str_repeat('乙', 1000);
-        $this->assertSame(2001, mb_strlen($overflow, 'UTF-8'));
-        $this->assertSame($lineA, ReviewEvent::safeText([
-            'type' => 'supplement_required',
-            'customer_text' => $overflow,
-        ]));
-
-        // 单行本身超出 2000 字符时兜底截断在 2000 字符内
-        $singleOverflow = ReviewEvent::safeText([
-            'type' => 'supplement_required',
-            'customer_text' => str_repeat('丙', 2100),
+            'customer_text' => $bidiRaw,
         ]);
-        $this->assertSame(2000, mb_strlen($singleOverflow, 'UTF-8'));
+        $this->assertSame("请核对编号 12345（日本語 / العربية / A\u{200D}B）", $bidiCleaned);
+
+        // 本级不新增长度限制也不截断：清洗后原样采用；既有 fromWire 输入上限（2000）保持不变
+        $within500 = str_repeat('甲', 240)."\n".str_repeat('乙', 250);
+        $this->assertSame(491, mb_strlen($within500, 'UTF-8'));
+        $this->assertSame($within500, ReviewEvent::safeText([
+            'type' => 'supplement_required',
+            'customer_text' => $within500,
+        ]));
+
+        $exact2000 = str_repeat('甲', 1000)."\n".str_repeat('乙', 999);
+        $this->assertSame(2000, mb_strlen($exact2000, 'UTF-8'));
+        $this->assertSame($exact2000, ReviewEvent::safeText([
+            'type' => 'supplement_required',
+            'customer_text' => $exact2000,
+        ]));
+
+        $validWire = CertumReviewPullTest::event('refer-demo', [
+            'type' => 'supplement_required',
+            'customer_text' => $exact2000,
+        ]);
+        $this->assertSame($exact2000, ReviewEvent::fromWire($validWire, 82)['customer_text']);
+
+        $tooLongWire = array_replace($validWire, ['customer_text' => str_repeat('丙', 2001)]);
+        try {
+            ReviewEvent::fromWire($tooLongWire, 82);
+            $this->fail('超过既有 2000 字符输入上限时应抛出 ValidationException');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('customer_text', $e->errors());
+        }
 
         // 其它事件类型固定文本不变
         $this->assertSame('已受理', ReviewEvent::safeText(['type' => 'accepted', 'customer_text' => '自定义']));
@@ -486,6 +505,72 @@ class CertumReviewTextAndTemplateTest extends TestCase
             'local_order_id' => $order->id,
         ]);
         $this->assertNotNull(DB::table('certum_review_hints')->where('event_id', $event['event_id'])->value('consumed_at'));
+    }
+
+    #[DataProvider('timelineRoles')]
+    public function test_bidi_controls_around_numbers_are_stripped_across_timeline_mail_and_downstream_feed(bool $admin): void
+    {
+        $this->setReviewUpstream();
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Queue::fake();
+
+        $rawText = "1. 请补交编号 \u{202E}12345\u{202C} 对应的发票\n2. 核对申请编号 \u{202E}DOC-12345\u{202C}";
+        $expectedText = "1. 请补交编号 12345 对应的发票\n2. 核对申请编号 DOC-12345";
+        $event = CertumReviewPullTest::event($cert->refer_id, [
+            'type' => 'supplement_required',
+            'customer_text' => $rawText,
+        ]);
+
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/review-events?*' => Http::response([
+                'code' => 1,
+                'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]],
+            ]),
+        ]);
+
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+
+        // 1. 会员端 / 管理端时间线不含 U+202E / U+202C，编号正序
+        $actor = $admin ? $this->actingAsAdmin() : $this->actingAsUser($user);
+        $prefix = $admin ? '/api/admin' : '/api';
+        $timelineText = $actor->getJson($prefix.'/order/certum-review-timeline/'.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer_text', $expectedText)
+            ->json('data.items.0.customer_text');
+        $this->assertStringNotContainsString("\u{202E}", $timelineText);
+        $this->assertStringNotContainsString("\u{202C}", $timelineText);
+
+        // 2. 下游 V2 事件流不含 U+202E / U+202C，编号正序
+        Auth::forgetGuards();
+        $token = ApiToken::createToken($user->id);
+        $feedText = $this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->getJson('/api/v2/review-events?order_id='.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer_text', $expectedText)
+            ->json('data.items.0.customer_text');
+        $this->assertStringNotContainsString("\u{202E}", $feedText);
+        $this->assertStringNotContainsString("\u{202C}", $feedText);
+
+        // 3. 邮件正文不含 U+202E / U+202C，编号正序
+        $mail = Mockery::mock(Email::class);
+        $mail->configured = true;
+        $mail->shouldReceive('isSMTP', 'isHTML')->once();
+        $mail->shouldReceive('addAddress')->once()->with($user->email)->andReturnTrue();
+        $mail->shouldReceive('setSubject')->once()->with('证书申请需要补件');
+        $mail->shouldReceive('send')->once()->andReturnTrue();
+        $this->instance(Email::class, $mail);
+
+        $mailDeliveryId = DB::table('certum_review_notifications')->where('channel', 'mail')->value('id');
+        app(ReviewDelivery::class)->run($mailDeliveryId);
+
+        $this->assertStringContainsString('1. 请补交编号 12345 对应的发票<br>2. 核对申请编号 DOC-12345', $mail->Body);
+        $this->assertStringNotContainsString("\u{202E}", $mail->Body);
+        $this->assertStringNotContainsString("\u{202C}", $mail->Body);
     }
 
     private function setReviewUpstream(): void
