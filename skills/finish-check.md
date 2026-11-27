@@ -94,7 +94,13 @@ python3 skills/scripts/finish-check-exec.py run \
 | `plugin-<name>:exclusive`   | 同一插件的 install/build/package，防共享 `node_modules`/`dist`/输出 zip 竞争    |
 | `package:exclusive`         | 主程序 collect/package；不得与另一个主程序打包并行                              |
 
-mutation gate 由 `skills/scripts/mutation-shards.py` 按精确 PHP 文件编排；缓存未命中的分片再通过 `skills/scripts/run-isolated-mutation.sh` 把冻结后端源码和插件源码复制到 `.superpowers/mutation-workspaces/`，随后一次性物化到 Docker 原生 volume 并在只读根文件系统的具名容器中运行。正式 mutation 不再从 macOS bind mount 高频读取源码/vendor；Pest、Laravel cache/storage 等高频临时写路径使用有大小上限的 `tmpfs`，显式分片缓存仍按需绑定项目内受控目录。插件安装/回滚、mutant 与测试产物只落隔离 volume/tmpfs。取消时必须删除并确认 PHP/MySQL/seed 容器及两个原生 volume 均已退出或移除，之后才释放 runtime/DB 锁。reviewer 可以把**源码阅读**与 mutation 重叠；Pint/PHPStan/Artisan/失败场景仍须按上表等待对应锁。
+mutation gate 由 `skills/scripts/mutation-shards.py` 按精确 PHP 文件编排；缓存未命中的分片再通过 `skills/scripts/run-isolated-mutation.sh` 把冻结后端源码和插件源码复制到 `.superpowers/mutation-workspaces/`，随后一次性物化到 Docker 原生 volume 并在只读根文件系统的具名容器中运行。快照不复制宿主 `backend/.env*`（`.env.example` 除外）和 `auth.json`，容器只注入固定的测试专用 `APP_KEY` / `JWT_SECRET`。正式 mutation 不再从 macOS bind mount 高频读取源码/vendor；Pest、Laravel cache/storage 等高频临时写路径使用有大小上限的 `tmpfs`，显式分片缓存仍按需绑定项目内受控目录。插件安装/回滚、mutant 与测试产物只落隔离 volume/tmpfs。取消时必须删除并确认 PHP/MySQL/seed 容器及两个原生 volume 均已退出或移除，之后才释放 runtime/DB 锁。reviewer 可以把**源码阅读**与 mutation 重叠；Pint/PHPStan/Artisan/失败场景仍须按上表等待对应锁。
+
+mutation 容器有资源配额：应用容器默认 `min(6, Docker CPU 数 - 2)` 个 CPU、内存 3 GiB，MySQL 同等 CPU、内存 2.5 GiB；Pest 的覆盖基线 worker 和并行 mutant 数跟随应用容器 CPU 配额，不再按整机核数开满。每个 Pest 进程同一时刻只在 PHP 或其 MySQL 连接上忙，实际总占用约为进程数，不是两项配额之和；MySQL 配额低于进程数会成为瓶颈。Pest 会把被 OOM kill 的 mutant 子进程当作“击杀”，因此应用容器 cgroup 在 Pest 前后新增 `oom_kill`，或 MySQL 在运行中退出/发生 OOM kill，本轮结果一律作废。pcov 只在覆盖基线（外层 Pest 及 ParaTest worker）中开启，mutant 子进程不继承 `pcov.enabled=1`。
+
+mutant 超时仍由 Pest 按覆盖基线时长推导，`backend/scripts/mutation-timeout-floor.php` 只注入外层 Pest，把该时长取为 `max(实测, 90 秒)`（即 mutant 超时至少 108 秒），保持旧的“基线里 sleep 90 秒”同一下限，但不再让容器空等。正式结果必须带有唯一的 `MUTATION_TIMEOUT_FLOOR ... applied=1` 标记，缺失、下限不是 90 秒或未被采用时证据无效；下限只决定何时判 timeout，正式汇总仍要求 `timeout=0`。
+
+正式 mutation 在 mutant 子进程之间复用已验证干净的测试库：每个子进程原本都要在首个 RefreshDatabase 用例前 `migrate:fresh`（约 70 张表的 DROP/CREATE，是 mutation 期间 MySQL 的主要开销）。`backend/scripts/mutation-db-reuse.php` 先在随机参考库里用 RefreshDatabase 相同的 `migrate:fresh` 参数和 phpunit.xml 环境迁移两次，两次指纹一致才启用复用；随后作为正式配置的 PHPUnit bootstrap，在每个 mutant 子进程启动时检查本进程独占的 `<DB_DATABASE>_test_<TEST_TOKEN>`（Pest 串行复用同一 token 槽位，不会被并发进程共享）。表集合、表结构、精确行数、`CHECKSUM TABLE` 与 `AUTO_INCREMENT` 全部等于参考时才跳过迁移；仅自增值漂移（事务回滚不回收自增值）时先重置并 `ANALYZE` 再完整复核；其余差异、残留提交数据或任何异常都照常 `migrate:fresh`。每个子进程写一条决策记录，汇总为 `MUTATION_DB_REUSE ...` 标记；编排器要求检查记录数等于实际启动的 mutant 数（tested + untested + timeout），缺失即视为检查被跳过并拒绝证据。
 
 mutation 每次同时启动 `mutation-mysql` 一次性 MySQL 8.4，数据目录挂在 1 GiB `tmpfs`；正常测试实占应明显低于上限，若容量耗尽则门禁失败并调查异常数据膨胀，不通过扩大上限掩盖。该服务属于 Compose `tools` profile，日常 `docker compose up` 不会启动，也不会读写开发库。为减少反复建库/迁移的刷盘成本，该实例禁用 binlog/doublewrite 并使用 `innodb_flush_log_at_trx_commit=2`；InnoDB、事务、外键和唯一索引语义保持开启。包装脚本必须等待数据库就绪，且无论成功、失败或中断都同时删除 PHP 和 MySQL 临时容器。
 
@@ -121,7 +127,7 @@ python3 skills/scripts/finish-check-exec.py run \
 
 survivor 默认全部计入未杀死，不自动猜测“等价变异”。处理顺序固定为：先补能证明行为差异的测试；若变异暴露的是重复实现，删除冗余代码；只有在输入类型、状态不变量或不可达条件已有独立证据时，才允许用精确 `// @pest-mutate-ignore: <Mutator>` 排除单个 mutator，并在相邻注释写明等价理由。禁止整行无类型 ignore、按分数批量豁免或把未分析 survivor 从汇总分母移除。
 
-开发期可用 `mutation-shards.py probe --shard <id> --test-path backend/tests/...Test.php` 限定覆盖基线和生成范围。该入口固定输出 `PROBE_ONLY_PARTIAL`，只用于快速确认某个测试文件能否杀死相关 mutation；局部分数和 mutant 数不得进入正式账本、分片缓存或发布验收。局部基线可能让 Pest 推导出过短的 mutant 超时预算，因此 probe 只要出现 `timeout` 就以 `PROBE_ONLY_INVALID` 失败，不能接受 timeout 堆出的假 100%。正式 gate 始终省略 `--test-path`，继续执行完整分片。
+开发期可用 `mutation-shards.py probe --shard <id> --test-path backend/tests/...Test.php` 限定覆盖基线和生成范围。该入口固定输出 `PROBE_ONLY_PARTIAL`，只用于快速确认某个测试文件能否杀死相关 mutation；局部分数和 mutant 数不得进入正式账本、分片缓存或发布验收。局部基线同样受 90 秒超时下限保护，但过滤测试组仍可能超过该预算，因此 probe 只要出现 `timeout` 就以 `PROBE_ONLY_INVALID` 失败，不能接受 timeout 堆出的假 100%。正式 gate 始终省略 `--test-path`，继续执行完整分片。
 
 若 reviewer 发现问题并修改源码：
 
@@ -520,7 +526,7 @@ git status --short | grep "^??"
 
 从 `skills/review-checklist.md` 的“Reviewer Subagent 任务模板”填入目标、可复跑 diff、相关文件、当前 gate 证据和已知问题。只审查本次 diff、直接调用链和受影响的对称实现；无 plan 就填“无”，不为审核创建或搜索历史计划。
 
-完整检查报告写入 `.superpowers/reviews/<本次运行>/round-<N>.md`，记录当前 generation/fingerprint、核验的 gate 和具体发现。Reviewer 可以与耗时门禁并行阅读代码；签字前通过执行器核验当前证据。已有门禁覆盖的测试不再运行；缺少失败/绕过证据且涉及该风险时才补对应场景，不凑测试或抽查数量。
+完整检查报告写入 `.plans/reviews/<本次运行>/round-<N>.md`，记录当前 generation/fingerprint、核验的 gate 和具体发现。Reviewer 可以与耗时门禁并行阅读代码；签字前通过执行器核验当前证据。已有门禁覆盖的测试不再运行；缺少失败/绕过证据且涉及该风险时才补对应场景，不凑测试或抽查数量。
 
 用户单独要求独立代码审核而未要求完整检查时，可直接使用该模板并说明验证范围；不因此强制重跑所有 gate。没有完整门禁证据时报告代码审核结论，不生成用于发布的 `REVIEW_PASS:` 签字。
 

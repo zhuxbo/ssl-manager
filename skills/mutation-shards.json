@@ -88,6 +88,7 @@
         "backend/tests/Feature/Commands/AutoRenewCommandTest.php",
         "backend/tests/Feature/Commands/AutoRenewAtomicityTest.php",
         "backend/tests/Feature/Commands/CertumAutoReissueTest.php",
+        "backend/tests/Feature/Commands/ValidateCommandDnsToolsTest.php",
         "backend/tests/Feature/Http/Controllers/Deploy/UpdateAtomicityTest.php",
         "backend/tests/Feature/Commands/PurgeCommandTest.php",
         "backend/tests/Feature/Http/Controllers/Admin/ProductControllerTest.php",
