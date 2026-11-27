@@ -134,10 +134,8 @@ final class ReviewInbox
                 continue;
             }
 
-            $stream = DB::table('certum_review_order_streams')->where('order_id', $order->id);
-            DB::table('certum_review_order_streams')->insertOrIgnore(['order_id' => $order->id]);
-            $next = (int) (clone $stream)->lockForUpdate()->value('through') + 1;
-            $stream->update(['through' => $next]);
+            $next = (int) ReviewState::lockedValue('certum_review_order_streams', ['order_id' => $order->id], 'through') + 1;
+            DB::table('certum_review_order_streams')->where('order_id', $order->id)->update(['through' => $next]);
             DB::table('certum_review_inbox')->where('id', $row->id)->update([
                 'order_seq' => $next, 'status' => 'projected', 'notify' => $window === null && $row->notify,
             ]);
