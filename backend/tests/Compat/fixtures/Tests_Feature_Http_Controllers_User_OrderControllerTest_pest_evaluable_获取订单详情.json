@@ -29,6 +29,7 @@
                     "auto_reissue": "null",
                     "created_at": "string",
                     "updated_at": "string",
+                    "review_candidate": "boolean",
                     "product": {
                         "id": "integer",
                         "name": "string",

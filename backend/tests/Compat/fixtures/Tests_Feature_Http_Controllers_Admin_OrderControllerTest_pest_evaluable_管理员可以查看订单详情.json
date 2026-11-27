@@ -32,6 +32,7 @@
                     "auto_reissue": "null",
                     "created_at": "string",
                     "updated_at": "string",
+                    "review_candidate": "boolean",
                     "user": {
                         "id": "integer",
                         "username": "string",
