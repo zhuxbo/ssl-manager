@@ -71,7 +71,7 @@ final class ReviewMail
                 return 'failed';
             }
             $mail->setSubject($template->name);
-            $mail->Body = $template->render($notification->data);
+            $mail->Body = $template->render(CertumReviewNotificationBuilder::renderData($notification->data ?? []));
 
             return $mail->send() ? 'acknowledged' : 'unknown';
         } catch (Throwable) {

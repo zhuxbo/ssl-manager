@@ -36,4 +36,38 @@ final class CertumReviewNotificationBuilder
             'delivery_key' => $key,
         ];
     }
+
+    /**
+     * 生成仅用于模板渲染期的安全变量覆盖（不写入 notifications.data）。
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function renderOverrides(array $data): array
+    {
+        if (! array_key_exists('review_action', $data)) {
+            return [];
+        }
+
+        $raw = $data['review_action'];
+        $safe = $raw instanceof CertumReviewText
+            ? $raw
+            : new CertumReviewText(is_scalar($raw) ? (string) $raw : '');
+
+        return [
+            'review_action' => $safe,
+            'review_action_lines' => $safe->lines(),
+        ];
+    }
+
+    /**
+     * 组装传给 Blade 模板渲染的数据，将事件文本替换为单次转义安全对象。
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function renderData(array $data): array
+    {
+        return array_merge($data, self::renderOverrides($data));
+    }
 }

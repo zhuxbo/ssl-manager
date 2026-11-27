@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Documents;
 
+use App\Jobs\NotificationJob;
 use App\Models\ApiToken;
 use App\Models\Callback;
+use App\Models\Notification;
 use App\Models\NotificationTemplate;
+use App\Services\Notification\Builders\CertumReviewDispatchNotificationBuilder;
 use App\Services\Notification\Builders\CertumReviewNotificationBuilder;
+use App\Services\Notification\ChannelManager;
+use App\Services\Notification\Channels\MailChannel;
+use App\Services\Notification\NotificationRepository;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewPull;
@@ -200,28 +206,180 @@ class CertumReviewTextAndTemplateTest extends TestCase
         $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
         $builder = app(CertumReviewNotificationBuilder::class);
 
-        $maliciousText = "1. 请补交 <script>alert(1)</script> 与 <b>原件</b>\n2. 请确认 {{ 1 + 1 }} 与 @php throw new \\RuntimeException('boom'); @endphp";
-        $payload = $builder->build($order, [
+        $maliciousText = "1. 请补交 <script>alert(1)</script> & <img src=x onerror=alert(1)>\n2. 核对 &lt;tag&gt; \"双\" '单' {{ 1 + 1 }} @php throw new \\RuntimeException('boom'); @endphp";
+        $rawPayload = $builder->build($order, [
             'application_ref' => '30000000-0000-4000-8000-000000000001',
             'customer_text' => $maliciousText,
         ], str_repeat('a', 64));
+        $renderPayload = CertumReviewNotificationBuilder::renderData($rawPayload);
 
+        // 1. 默认补件模板：单次转义、无双重转义、<br> 分行、Blade 片段不编译
         $materialsTemplate = NotificationTemplate::where('code', 'certum_materials_required')->firstOrFail();
-        $renderedMaterials = $materialsTemplate->render($payload);
+        $renderedMaterials = $materialsTemplate->render($renderPayload);
         $this->assertStringNotContainsString('<script>', $renderedMaterials);
-        $this->assertStringNotContainsString('<b>', $renderedMaterials);
-        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt; 与 &lt;b&gt;原件&lt;/b&gt;<br>2. 请确认 {{ 1 + 1 }} 与 @php throw new \RuntimeException(&#039;boom&#039;); @endphp', $renderedMaterials);
+        $this->assertStringNotContainsString('<img', $renderedMaterials);
+        $this->assertStringNotContainsString('&amp;lt;script&amp;gt;', $renderedMaterials);
+        $this->assertStringNotContainsString('&amp;amp;', $renderedMaterials);
+        $this->assertStringContainsString(
+            '1. 请补交 &lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;img src=x onerror=alert(1)&gt;<br>2. 核对 &amp;lt;tag&amp;gt; &quot;双&quot; &#039;单&#039; {{ 1 + 1 }} @php throw new \RuntimeException(&#039;boom&#039;); @endphp',
+            $renderedMaterials
+        );
         $this->assertStringNotContainsString('30000000-0000-4000-8000-000000000001', $renderedMaterials);
 
+        // 2. 自定义模板：无论使用 {{ $review_action }} 还是 {!! $review_action !!} 都恰好转义一次，且兼容 application_ref
+        $expectedSingleEscaped = "1. 请补交 &lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;img src=x onerror=alert(1)&gt;\n2. 核对 &amp;lt;tag&amp;gt; &quot;双&quot; &#039;单&#039; {{ 1 + 1 }} @php throw new \\RuntimeException(&#039;boom&#039;); @endphp";
+        foreach ([
+            '<p>订单 {{ $order_id }}（{{ $application_ref }}）</p><p>{{ $review_action }}</p>',
+            '<p>订单 {{ $order_id }}（{{ $application_ref }}）</p><p>{!! $review_action !!}</p>',
+        ] as $customBlade) {
+            $customTemplate = new NotificationTemplate(['content' => $customBlade]);
+            $renderedCustom = $customTemplate->render($renderPayload);
+            $this->assertStringNotContainsString('<script>', $renderedCustom);
+            $this->assertStringNotContainsString('<img', $renderedCustom);
+            $this->assertStringNotContainsString('&amp;lt;script&amp;gt;', $renderedCustom);
+            $this->assertStringNotContainsString('&amp;amp;', $renderedCustom);
+            $this->assertStringContainsString($expectedSingleEscaped, $renderedCustom);
+            $this->assertStringContainsString('30000000-0000-4000-8000-000000000001', $renderedCustom);
+        }
+
+        // 3. 自定义模板配合 nl2br($review_action)：换行转为 <br /> 且不双重转义
+        $nl2brTemplate = new NotificationTemplate(['content' => '<p>{!! nl2br($review_action) !!}</p>']);
+        $renderedNl2br = $nl2brTemplate->render($renderPayload);
+        $this->assertStringNotContainsString('<script>', $renderedNl2br);
+        $this->assertStringNotContainsString('&amp;lt;script&amp;gt;', $renderedNl2br);
+        $this->assertStringContainsString(
+            "1. 请补交 &lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;img src=x onerror=alert(1)&gt;<br />\n2. 核对 &amp;lt;tag&amp;gt;",
+            $renderedNl2br
+        );
+
+        // 4. 默认拒绝与撤回模板
         foreach (['certum_application_rejected', 'certum_review_retracted'] as $code) {
             $template = NotificationTemplate::where('code', $code)->firstOrFail();
-            $rendered = $template->render($payload);
+            $rendered = $template->render($renderPayload);
             $this->assertStringContainsString("<p>订单 {$order->id}</p>", $rendered);
             $this->assertStringContainsString('>查看订单详情</a>', $rendered);
             $this->assertStringNotContainsString('登录查看订单详情', $rendered);
             $this->assertStringNotContainsString('30000000-0000-4000-8000-000000000001', $rendered);
             $this->assertStringNotContainsString('<script>', $rendered);
+            $this->assertStringNotContainsString('&amp;lt;script&amp;gt;', $rendered);
         }
+    }
+
+    public function test_custom_raw_blade_template_persists_plain_text_and_renders_safely_on_delivery_and_resend(): void
+    {
+        $this->setReviewUpstream();
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+
+        // 站点管理员自定义补件模板并误用了 {!! $review_action !!}，同时保留旧变量 application_ref
+        $template = NotificationTemplate::where('code', 'certum_materials_required')->firstOrFail();
+        $template->update([
+            'content' => '<p>订单 {{ $order_id }}（{{ $application_ref }}）</p><div>{!! $review_action !!}</div>',
+        ]);
+
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Queue::fake();
+
+        $rawText = "1. 补交 <script>alert(1)</script> & <img src=x onerror=alert(1)>\n2. 原文 &lt;code&gt; \"A\" 'B' {{ 1+1 }} @php exit; @endphp";
+        $event = CertumReviewPullTest::event($cert->refer_id, [
+            'type' => 'supplement_required',
+            'customer_text' => $rawText,
+        ]);
+
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/review-events?*' => Http::response([
+                'code' => 1,
+                'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]],
+            ]),
+        ]);
+
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+
+        // 1. 首次投递（ReviewMail::prepare -> ReviewMail::send）
+        $mail = Mockery::mock(Email::class);
+        $mail->configured = true;
+        $mail->shouldReceive('isSMTP', 'isHTML')->once();
+        $mail->shouldReceive('addAddress')->once()->with($user->email)->andReturnTrue();
+        $mail->shouldReceive('setSubject')->once()->with('证书申请需要补件');
+        $mail->shouldReceive('send')->once()->andReturnTrue();
+        $this->instance(Email::class, $mail);
+
+        $deliveryId = DB::table('certum_review_notifications')->where('channel', 'mail')->value('id');
+        app(ReviewDelivery::class)->run($deliveryId);
+
+        // 落库载荷保持普通字符串原文（无转义实体、无临时字段）
+        $stored = Notification::query()->latest('id')->firstOrFail();
+        $this->assertSame($rawText, $stored->data['review_action']);
+        $this->assertArrayNotHasKey('review_action_lines', $stored->data);
+
+        // 邮件正文单次转义，不含可执行标记与双重转义，且兼容 application_ref
+        $this->assertStringNotContainsString('<script>', $mail->Body);
+        $this->assertStringNotContainsString('<img', $mail->Body);
+        $this->assertStringNotContainsString('&amp;lt;script&amp;gt;', $mail->Body);
+        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;img src=x onerror=alert(1)&gt;', $mail->Body);
+        $this->assertStringContainsString('&amp;lt;code&amp;gt; &quot;A&quot; &#039;B&#039; {{ 1+1 }} @php exit; @endphp', $mail->Body);
+        $this->assertStringContainsString($event['application_ref'], $mail->Body);
+
+        // 2. 模拟后台从库中读出记录并走 NotificationJob + MailChannel 重发
+        $this->assertSame(
+            CertumReviewDispatchNotificationBuilder::class,
+            config('notification.builders.certum_materials_required')
+        );
+
+        $captured = (object) ['body' => null];
+        $fakeChannel = new class($captured) extends MailChannel
+        {
+            public function __construct(private object $captured) {}
+
+            protected function makeMail(): Email
+            {
+                $captured = $this->captured;
+                $mock = Mockery::mock(Email::class);
+                $mock->configured = true;
+                $mock->shouldReceive('isSMTP', 'isHTML')->once();
+                $mock->shouldReceive('addAddress')->once()->andReturnTrue();
+                $mock->shouldReceive('setSubject')->once();
+                $mock->shouldReceive('send')->once()->andReturnUsing(function () use ($mock, $captured): bool {
+                    $captured->body = $mock->Body;
+
+                    return true;
+                });
+
+                return $mock;
+            }
+        };
+
+        $channelManager = Mockery::mock(ChannelManager::class);
+        $channelManager->shouldReceive('channel')->once()->with('mail')->andReturn($fakeChannel);
+
+        $resendData = $stored->data;
+        unset($resendData['result']);
+        $job = new NotificationJob(
+            'user',
+            $user->id,
+            $template->id,
+            'mail',
+            $resendData,
+            CertumReviewDispatchNotificationBuilder::class,
+        );
+        $job->handle(app(NotificationRepository::class), $channelManager);
+
+        // 重发邮件正文同样安全且不双重转义
+        $resentBody = $captured->body;
+        $this->assertIsString($resentBody);
+        $this->assertStringNotContainsString('<script>', $resentBody);
+        $this->assertStringNotContainsString('<img', $resentBody);
+        $this->assertStringNotContainsString('&amp;lt;script&amp;gt;', $resentBody);
+        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;img src=x onerror=alert(1)&gt;', $resentBody);
+        $this->assertStringContainsString($event['application_ref'], $resentBody);
+
+        // 重发新落库记录依然保持普通字符串原文，transient 包装未写入数据库
+        $resentRecord = Notification::query()->latest('id')->firstOrFail();
+        $this->assertNotSame($stored->id, $resentRecord->id);
+        $this->assertSame($rawText, $resentRecord->data['review_action']);
+        $this->assertArrayNotHasKey('review_action_lines', $resentRecord->data);
     }
 
     public function test_template_upgrade_migration_updates_only_unmodified_defaults_and_keeps_custom_templates_compatible(): void
@@ -289,7 +447,7 @@ class CertumReviewTextAndTemplateTest extends TestCase
             'application_ref' => '30000000-0000-4000-8000-000000000099',
             'customer_text' => '前次审核通知已撤回',
         ], str_repeat('b', 64));
-        $renderedCustom = $retracted->render($payload);
+        $renderedCustom = $retracted->render(CertumReviewNotificationBuilder::renderData($payload));
         $this->assertStringContainsString('30000000-0000-4000-8000-000000000099', $renderedCustom);
     }
 
@@ -571,6 +729,115 @@ class CertumReviewTextAndTemplateTest extends TestCase
         $this->assertStringContainsString('1. 请补交编号 12345 对应的发票<br>2. 核对申请编号 DOC-12345', $mail->Body);
         $this->assertStringNotContainsString("\u{202E}", $mail->Body);
         $this->assertStringNotContainsString("\u{202C}", $mail->Body);
+    }
+
+    #[DataProvider('timelineRoles')]
+    public function test_timeline_returns_earliest_time_across_pages_for_historical_application(bool $admin): void
+    {
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $historyCert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'cancelled']);
+        $currentCert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing', 'last_cert_id' => $historyCert->id]);
+        $order->update(['latest_cert_id' => $currentCert->id]);
+
+        $source = ReviewSource::identity();
+        $historyRef = '30000000-0000-4000-8000-000000000051';
+        $originId = '20000000-0000-4000-8000-000000000001';
+
+        DB::table('certum_review_bindings')->insert([
+            'source' => $source,
+            'upstream_order_id' => 82,
+            'application_ref' => $historyRef,
+            'origin_id' => $originId,
+            'local_order_id' => $order->id,
+            'local_cert_id' => $historyCert->id,
+            'upstream_refer_id' => $historyCert->refer_id,
+            'downstream_refer_id' => null,
+        ]);
+        DB::table('certum_review_order_streams')->insert(['order_id' => $order->id, 'through' => 51]);
+
+        $rows = [];
+        for ($seq = 1; $seq <= 51; $seq++) {
+            $isEarliestOnPageTwo = $seq === 51;
+            $payload = CertumReviewPullTest::event($historyCert->refer_id, [
+                'order_seq' => $seq,
+                'seq' => $seq,
+                'event_id' => sprintf('10000000-0000-4000-8000-%012d', $seq),
+                'application_ref' => $historyRef,
+                'type' => 'supplement_required',
+                'occurred_at' => $isEarliestOnPageTwo ? '2026-11-20T01:00:00Z' : null,
+                'observed_at' => $isEarliestOnPageTwo ? '2026-11-21T09:00:00Z' : '2026-11-21T08:00:00Z',
+                'recorded_at' => '2026-11-21T09:01:00Z',
+                'customer_text' => '补件要求 '.$seq,
+                'historical' => $isEarliestOnPageTwo,
+            ]);
+            $rows[] = [
+                'origin_id' => $originId,
+                'event_id' => $payload['event_id'],
+                'application_ref' => $historyRef,
+                'seq' => $seq,
+                'source' => $source,
+                'upstream_order_id' => 82,
+                'local_order_id' => $order->id,
+                'local_cert_id' => $historyCert->id,
+                'order_seq' => $seq,
+                'payload_sha256' => ReviewEvent::hash($payload),
+                'payload' => json_encode($payload, JSON_THROW_ON_ERROR),
+                'status' => 'projected',
+                'notify' => false,
+                'received_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+            ];
+        }
+
+        // 未投影的隔离事件即使时间更早，也不得影响整组最早展示时间
+        $quarantinedPayload = CertumReviewPullTest::event($historyCert->refer_id, [
+            'order_seq' => 52,
+            'seq' => 52,
+            'event_id' => '10000000-0000-4000-8000-000000000052',
+            'application_ref' => $historyRef,
+            'type' => 'supplement_required',
+            'occurred_at' => '2026-11-18T00:00:00Z',
+            'observed_at' => '2026-11-18T00:00:00Z',
+            'customer_text' => '隔离记录',
+        ]);
+        $rows[] = [
+            'origin_id' => $originId,
+            'event_id' => $quarantinedPayload['event_id'],
+            'application_ref' => $historyRef,
+            'seq' => 52,
+            'source' => $source,
+            'upstream_order_id' => 82,
+            'local_order_id' => $order->id,
+            'local_cert_id' => $historyCert->id,
+            'order_seq' => null,
+            'payload_sha256' => ReviewEvent::hash($quarantinedPayload),
+            'payload' => json_encode($quarantinedPayload, JSON_THROW_ON_ERROR),
+            'status' => 'quarantined',
+            'notify' => false,
+            'received_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+        ];
+
+        DB::table('certum_review_inbox')->insert($rows);
+
+        $actor = $admin ? $this->actingAsAdmin() : $this->actingAsUser($user);
+        $prefix = $admin ? '/api/admin' : '/api';
+
+        // 第一页（前 50 条时间均为 2026-11-21）即返回整组最早展示时间 2026-11-20T01:00:00Z
+        $actor->getJson($prefix.'/order/certum-review-timeline/'.$order->id)
+            ->assertOk()
+            ->assertJsonCount(50, 'data.items')
+            ->assertJsonPath('data.next_after', 50)
+            ->assertJsonPath('data.items.0.time', '2026-11-21T08:00:00Z')
+            ->assertJsonPath('data.application_earliest_times.'.$historyRef, '2026-11-20T01:00:00Z');
+
+        // 第二页加载后整组最早展示时间保持不变
+        $actor->getJson($prefix.'/order/certum-review-timeline/'.$order->id.'?after=50')
+            ->assertOk()
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.next_after', null)
+            ->assertJsonPath('data.items.0.time', '2026-11-20T01:00:00Z')
+            ->assertJsonPath('data.application_earliest_times.'.$historyRef, '2026-11-20T01:00:00Z');
     }
 
     private function setReviewUpstream(): void

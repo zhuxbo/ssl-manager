@@ -7,6 +7,7 @@ namespace Database\Seeders;
 use App\Contracts\ProvidesNotificationTemplateDefaults;
 use App\Models\NotificationTemplate;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 
 final class CertumReviewNotificationTemplateSeeder extends Seeder implements ProvidesNotificationTemplateDefaults
 {
@@ -28,7 +29,7 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
     {
         $materialsContent = <<<'BLADE'
             <p>订单 {{ $order_id }} 的证书申请需要补充以下材料：</p>
-            <p>@foreach(preg_split('/\r\n|\r|\n/', (string) ($review_action ?? '')) ?: [] as $line)@if(!$loop->first)<br>@endif{{ $line }}@endforeach</p>
+            <p>@foreach($review_action_lines ?? (preg_split('/\r\n|\r|\n/', (string) ($review_action ?? '')) ?: []) as $line)@if(!$loop->first)<br>@endif{{ $line }}@endforeach</p>
             <p><a href="{{ $detail_url }}">查看订单详情</a></p>
             BLADE;
 
@@ -74,23 +75,29 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
 
     /**
      * 仅升级内容仍与旧默认值完全一致的已安装模板，避免覆盖管理员自定义内容。
+     * 每条模板在独立事务内加行锁后读取、比对并更新，使判断与写入绑定到同一版本。
      */
     public function upgradeUnmodifiedLegacyDefaults(): void
     {
         foreach ($this->notificationTemplateDefaults() as $default) {
-            $template = NotificationTemplate::where('code', $default['code'])->first();
-            if (! $template instanceof NotificationTemplate) {
-                continue;
-            }
-            if ($template->content !== self::LEGACY_DEFAULT_CONTENT) {
-                continue;
-            }
+            DB::transaction(function () use ($default): void {
+                $template = NotificationTemplate::query()
+                    ->where('code', $default['code'])
+                    ->lockForUpdate()
+                    ->first();
+                if (! $template instanceof NotificationTemplate) {
+                    return;
+                }
+                if ($template->content !== self::LEGACY_DEFAULT_CONTENT) {
+                    return;
+                }
 
-            $updates = ['content' => $default['content']];
-            if ($template->variables === self::LEGACY_DEFAULT_VARIABLES) {
-                $updates['variables'] = $default['variables'];
-            }
-            $template->update($updates);
+                $updates = ['content' => $default['content']];
+                if ($template->variables === self::LEGACY_DEFAULT_VARIABLES) {
+                    $updates['variables'] = $default['variables'];
+                }
+                $template->update($updates);
+            }, 3);
         }
     }
 }

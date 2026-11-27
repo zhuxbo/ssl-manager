@@ -13,18 +13,27 @@ export function groupCertumReviews<
 }
 
 export function reviewGroupTitle(
-  application: { current: boolean; time?: string | null }[]
+  application: { current: boolean; time?: string | null }[],
+  earliestTime?: string | null
 ): string {
   if (application[0]?.current) {
     return "当前申请";
   }
   let earliest: Date | null = null;
-  for (const event of application) {
-    if (!event.time) continue;
-    const timestamp = Date.parse(event.time);
-    if (Number.isNaN(timestamp)) continue;
-    if (earliest === null || timestamp < earliest.getTime()) {
+  if (earliestTime) {
+    const timestamp = Date.parse(earliestTime);
+    if (!Number.isNaN(timestamp)) {
       earliest = new Date(timestamp);
+    }
+  }
+  if (earliest === null) {
+    for (const event of application) {
+      if (!event.time) continue;
+      const timestamp = Date.parse(event.time);
+      if (Number.isNaN(timestamp)) continue;
+      if (earliest === null || timestamp < earliest.getTime()) {
+        earliest = new Date(timestamp);
+      }
     }
   }
   if (earliest === null) {

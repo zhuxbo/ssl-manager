@@ -61,6 +61,96 @@ test("分组标题区分当前申请与历史申请最早事件日期", () => {
   assert.equal(reviewGroupTitle([{ current: false, time: null }]), "历史申请");
 });
 
+test("跨页历史申请优先使用接口提供的整组最早时间，加载第二页后标题不变", async () => {
+  const historyRef = "22222222-3333-4444-8555-666666666666";
+  const pageOneItems = Array.from({ length: 50 }, (_, index) => ({
+    event_id: `evt-${index + 1}`,
+    application_ref: historyRef,
+    current: false,
+    type: "supplement_required",
+    state: null,
+    time: "2026-11-21T08:00:00Z",
+    customer_text: `补件要求 ${index + 1}`,
+    historical: false
+  }));
+  const pageTwoItem = {
+    event_id: "evt-51",
+    application_ref: historyRef,
+    current: false,
+    type: "supplement_required",
+    state: null,
+    time: "2026-11-20T01:00:00Z",
+    customer_text: "较早发生的补录记录",
+    historical: true
+  };
+  const earliestFromApi = { [historyRef]: "2026-11-20T01:00:00Z" };
+  const earliest = new Date("2026-11-20T01:00:00Z");
+  const expectedTitle = `历史申请 · ${earliest.getFullYear()}/${String(earliest.getMonth() + 1).padStart(2, "0")}/${String(earliest.getDate()).padStart(2, "0")}`;
+
+  assert.equal(
+    reviewGroupTitle(pageOneItems, earliestFromApi[historyRef]),
+    expectedTitle
+  );
+  assert.equal(
+    reviewGroupTitle(
+      [...pageOneItems, pageTwoItem],
+      earliestFromApi[historyRef]
+    ),
+    expectedTitle
+  );
+
+  const file = new URL(
+    "../src/components/CertumReviewTimeline.vue",
+    import.meta.url
+  );
+  const { descriptor } = parse(readFileSync(file, "utf8"));
+  assert.ok(descriptor.template, "缺少模板定义");
+  const ssrRender = await compileSsr(
+    descriptor.template.content,
+    file.pathname
+  );
+
+  const renderPage = async (loaded: typeof pageOneItems) =>
+    renderToString(
+      createSSRApp({
+        components: {
+          "el-button": { template: "<button><slot /></button>" }
+        },
+        setup: () => ({
+          groups: groupCertumReviews(loaded),
+          earliestTimes: earliestFromApi,
+          reviewGroupTitle,
+          labels: {
+            accepted: "已受理",
+            supplement_required: "要求补件",
+            supplement_resolved: "已解除补件要求",
+            rejected: "申请已拒绝",
+            retracted: "审核通知已撤回"
+          },
+          states: {
+            superseded: "已替代",
+            resolved: "已解决",
+            retracted: "已撤回"
+          },
+          error: false,
+          loading: false,
+          nextAfter: null,
+          health: null,
+          admin: false,
+          load: () => {}
+        }),
+        ssrRender
+      })
+    );
+
+  const firstPageHtml = await renderPage(pageOneItems);
+  const secondPageHtml = await renderPage([...pageOneItems, pageTwoItem]);
+  assert.ok(firstPageHtml.includes(expectedTitle));
+  assert.ok(secondPageHtml.includes(expectedTitle));
+  assert.ok(!firstPageHtml.includes(historyRef));
+  assert.ok(!secondPageHtml.includes(historyRef));
+});
+
 test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字符", async () => {
   const file = new URL(
     "../src/components/CertumReviewTimeline.vue",
@@ -114,6 +204,7 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
     },
     setup: () => ({
       groups: groupCertumReviews(items),
+      earliestTimes: {},
       reviewGroupTitle,
       labels: {
         accepted: "已受理",

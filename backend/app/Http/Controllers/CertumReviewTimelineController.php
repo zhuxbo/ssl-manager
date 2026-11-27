@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\Order;
+use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewSource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use stdClass;
 
 final class CertumReviewTimelineController
 {
@@ -26,7 +28,11 @@ final class CertumReviewTimelineController
     {
         $order = Order::with('product')->findOrFail($id);
         if (! ReviewSource::supports($order)) {
-            return response()->json(['code' => 1, 'data' => ['items' => [], 'next_after' => null]]);
+            return response()->json(['code' => 1, 'data' => [
+                'items' => [],
+                'application_earliest_times' => new stdClass,
+                'next_after' => null,
+            ]]);
         }
         $params = $request->validate(['after' => 'sometimes|required|integer|min:0']);
         $rows = DB::table('certum_review_inbox')->where('local_order_id', $order->id)->where('status', 'projected')
@@ -69,6 +75,31 @@ final class CertumReviewTimelineController
             return $view;
         });
 
+        $applicationRefs = $page->pluck('application_ref')->unique()->values();
+        $earliestTimes = [];
+        if ($applicationRefs->isNotEmpty()) {
+            $earliestUtc = [];
+            $applicationRows = DB::table('certum_review_inbox')
+                ->where('local_order_id', $order->id)
+                ->where('status', 'projected')
+                ->whereIn('application_ref', $applicationRefs)
+                ->get(['application_ref', 'payload']);
+
+            foreach ($applicationRows as $applicationRow) {
+                $event = json_decode($applicationRow->payload, true, flags: JSON_THROW_ON_ERROR);
+                $rawTime = $event['occurred_at'] ?? $event['observed_at'] ?? null;
+                if (! is_string($rawTime) || $rawTime === '') {
+                    continue;
+                }
+                $normalized = ReviewEvent::time($rawTime);
+                $ref = $applicationRow->application_ref;
+                if (! isset($earliestUtc[$ref]) || $normalized < $earliestUtc[$ref]) {
+                    $earliestUtc[$ref] = $normalized;
+                    $earliestTimes[$ref] = $rawTime;
+                }
+            }
+        }
+
         $health = $admin ? [
             'isolated' => DB::table('certum_review_quarantine')->where('local_order_id', $order->id)->whereNull('resolved_at')->count(),
             'waiting' => DB::table('certum_review_inbox')->where('local_order_id', $order->id)->whereIn('status', ['waiting', 'unbound'])->count(),
@@ -76,6 +107,7 @@ final class CertumReviewTimelineController
 
         return response()->json(['code' => 1, 'data' => [
             'items' => $items,
+            'application_earliest_times' => $earliestTimes === [] ? new stdClass : $earliestTimes,
             ...($admin ? ['health' => $health] : []),
             'next_after' => $rows->count() > 50 ? (int) $page->last()->order_seq : null,
         ]]);
