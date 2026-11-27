@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\Order;
+use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewSource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use stdClass;
 
 final class CertumReviewTimelineController
 {
@@ -26,7 +28,11 @@ final class CertumReviewTimelineController
     {
         $order = Order::with('product')->findOrFail($id);
         if (! ReviewSource::supports($order)) {
-            return response()->json(['code' => 1, 'data' => ['items' => [], 'next_after' => null]]);
+            return response()->json(['code' => 1, 'data' => [
+                'items' => [],
+                'application_earliest_times' => new stdClass,
+                'next_after' => null,
+            ]]);
         }
         $params = $request->validate(['after' => 'sometimes|required|integer|min:0']);
         $rows = DB::table('certum_review_inbox')->where('local_order_id', $order->id)->where('status', 'projected')
@@ -69,6 +75,38 @@ final class CertumReviewTimelineController
             return $view;
         });
 
+        $applicationRefs = $page->pluck('application_ref')->unique()->values();
+        $earliestTimes = [];
+        if ($applicationRefs->isNotEmpty()) {
+            $earliestUtc = [];
+            // 只在数据库内提取 occurred_at / observed_at 标量时间并去重，不读取完整 payload 正文；
+            // 因上游时间字符串可能混用时区偏移或微秒精度，取回后再按 UTC 微秒精确比较最小值。
+            // 回退口径与条目的 `occurred_at ?? observed_at` 一致：仅在发生时间缺失或为 JSON null 时取观察时间；
+            // 空字符串不回退，由下方循环跳过，避免组标题出现任何条目都未展示的日期。
+            $displayTimeSql = "COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.occurred_at')), 'null'), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.observed_at')), 'null'))";
+            $applicationRows = DB::table('certum_review_inbox')
+                ->where('local_order_id', $order->id)
+                ->where('status', 'projected')
+                ->whereIn('application_ref', $applicationRefs)
+                ->select('application_ref')
+                ->selectRaw($displayTimeSql.' as display_time')
+                ->distinct()
+                ->cursor();
+
+            foreach ($applicationRows as $applicationRow) {
+                $rawTime = $applicationRow->display_time;
+                if (! is_string($rawTime) || $rawTime === '') {
+                    continue;
+                }
+                $normalized = ReviewEvent::time($rawTime);
+                $ref = $applicationRow->application_ref;
+                if (! isset($earliestUtc[$ref]) || $normalized < $earliestUtc[$ref]) {
+                    $earliestUtc[$ref] = $normalized;
+                    $earliestTimes[$ref] = $rawTime;
+                }
+            }
+        }
+
         $health = $admin ? [
             'isolated' => DB::table('certum_review_quarantine')->where('local_order_id', $order->id)->whereNull('resolved_at')->count(),
             'waiting' => DB::table('certum_review_inbox')->where('local_order_id', $order->id)->whereIn('status', ['waiting', 'unbound'])->count(),
@@ -76,6 +114,7 @@ final class CertumReviewTimelineController
 
         return response()->json(['code' => 1, 'data' => [
             'items' => $items,
+            'application_earliest_times' => $earliestTimes === [] ? new stdClass : $earliestTimes,
             ...($admin ? ['health' => $health] : []),
             'next_after' => $rows->count() > 50 ? (int) $page->last()->order_seq : null,
         ]]);

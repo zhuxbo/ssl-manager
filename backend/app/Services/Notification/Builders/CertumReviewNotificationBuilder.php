@@ -29,7 +29,9 @@ final class CertumReviewNotificationBuilder
 
         return [
             'order_id' => (string) $order->id,
+            // 保留 application_ref 供管理员自定义过的旧模板向后兼容
             'application_ref' => $event['application_ref'],
+            // review_action 为来自上游的纯文本（已清洗控制符并中和尖括号）；自定义模板应使用转义输出 {{ $review_action }}，勿放入 HTML 属性
             'review_action' => $event['customer_text'],
             'detail_url' => $base.'/order/details/'.$order->id,
             'delivery_key' => $key,

@@ -194,7 +194,11 @@ class CertumReviewPullTest extends TestCase
         $delivery->run($id);
         $this->assertDatabaseHas('certum_review_notifications', ['id' => $id, 'status' => 'unknown']);
         $this->assertSame(1, $user->notifications()->count());
-        $this->assertStringContainsString($event['application_ref'], $mail->Body);
+        $this->assertStringContainsString('订单 '.$order->id, $mail->Body);
+        $this->assertStringContainsString('本次证书申请已被拒绝', $mail->Body);
+        $this->assertStringContainsString('查看订单详情', $mail->Body);
+        $this->assertStringNotContainsString('登录查看订单详情', $mail->Body);
+        $this->assertStringNotContainsString($event['application_ref'], $mail->Body);
     }
 
     public function test_v2_get_exposes_only_additive_capability_for_legacy_consumers(): void

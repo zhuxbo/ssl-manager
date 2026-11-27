@@ -15,6 +15,8 @@ use stdClass;
 
 final class ReviewEvent
 {
+    private const string SUPPLEMENT_FALLBACK_TEXT = '请登录订单查看补件要求';
+
     public static function fromWire(array $event, int $upstreamOrderId): array
     {
         $event = Validator::make($event, [
@@ -67,10 +69,27 @@ final class ReviewEvent
 
     private static function supplementText(string $text): string
     {
-        $material = '(?:地址证明|身份证明|营业执照|授权书|手持证件照|企业登记截图|公共事业账单)';
+        $lines = [];
 
-        return preg_match('/\A(?:请补(?:交|正)'.$material.'[。]?|请补交'.$material.'(?:、'.$material.')+。)\z/u', $text) === 1
-            ? $text : '请登录订单查看补件要求';
+        foreach (explode("\n", $text) as $line) {
+            // 与 Gateway ReviewEventFacts::customerText 保持同一字符类：
+            // 去除 Cc 中除 U+0009-U+000D 与 U+0085 外的控制字符，以及双向排版控制符（U+061C、U+200E、U+200F、U+202A-U+202E、U+2066-U+2069）；
+            // 将 ASCII 尖括号替换为全角形式（< -> ＜、> -> ＞），避免在任意邮件模板中形成 HTML 标签；
+            // 再将 Unicode 空白折叠为单个 ASCII 空格。
+            $clean = preg_replace('/[\x00-\x08\x0E-\x1F\x7F-\x{0084}\x{0086}-\x{009F}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $line) ?? '';
+            $clean = strtr($clean, ['<' => '＜', '>' => '＞']);
+            $clean = trim(preg_replace('/[\p{Z}\x09-\x0D\x{0085}]+/u', ' ', $clean) ?? '');
+
+            if ($clean !== '') {
+                $lines[] = $clean;
+            }
+        }
+
+        if ($lines === []) {
+            return self::SUPPLEMENT_FALLBACK_TEXT;
+        }
+
+        return implode("\n", $lines);
     }
 
     public static function time(string $value): string
