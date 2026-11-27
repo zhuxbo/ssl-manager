@@ -8,6 +8,7 @@ use App\Models\Callback;
 use App\Models\Cert;
 use App\Models\NotificationTemplate;
 use App\Models\Product;
+use App\Services\Order\Document\ReviewCapability;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewPull;
@@ -99,6 +100,26 @@ class CertumReviewRevisionTwoTest extends TestCase
         Http::assertSentCount(2);
         $this->getJson($prefix.$old->id, $headers)->assertNotFound();
         $this->getJson($prefix.$supported->id, $headers)->assertOk()->assertJsonPath('data.items', []);
+        $source = ReviewSource::identity();
+        ReviewCapability::fail($source, 83, 'unavailable', null);
+        $this->assertTrue(ReviewSource::confirmed($supported->id, 83));
+        $this->getJson($prefix.$supported->id, $headers)->assertOk();
+        ReviewCapability::fail($source, 83, 'unsupported', null);
+        $this->assertFalse(ReviewSource::confirmed($supported->id, 83));
+        $this->getJson($prefix.$supported->id, $headers)->assertNotFound();
+        // 测试版可能留下已确认过、但最后一次探测返回 404 的记录。
+        DB::table('certum_review_capabilities')->where('upstream_order_id', 83)->update(['verified_at' => now()]);
+        $this->assertFalse(ReviewSource::confirmed($supported->id, 83));
+        $this->getJson($prefix.$supported->id, $headers)->assertNotFound();
+        $this->travel(6)->minutes();
+        Queue::fake();
+        $this->getJson($prefix.$supported->id, $headers)->assertNotFound();
+        Queue::assertPushed(PullCertumReviewEvents::class, fn ($job) => $job->upstreamOrderId === 83);
+        ReviewCapability::fail($source, 83, 'unavailable', null);
+        $this->assertFalse(ReviewSource::confirmed($supported->id, 83));
+        $this->getJson($prefix.$supported->id, $headers)->assertStatus(503);
+        ReviewCapability::confirm($source, 83);
+        $this->assertTrue(ReviewSource::confirmed($supported->id, 83));
         $this->getJson($prefix.$supported->id.'&application_ref=10000000-0000-4000-8000-000000000073', $headers)->assertNotFound();
     }
 
@@ -305,15 +326,28 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->getJson($sample['lookup']['path'], $sample['lookup']['headers'])->assertNotFound();
     }
 
+    public function test_empty_candidate_queue_skips_rotation_state(): void
+    {
+        $this->configureUpstream();
+        DB::enableQueryLog();
+        $this->artisan('certum:review-events-catch-up')->assertSuccessful();
+        $queries = array_column(DB::getQueryLog(), 'query');
+        DB::disableQueryLog();
+        $this->assertEmpty(array_filter($queries, fn ($sql) => str_contains($sql, 'certum_review_cursors')));
+        Queue::assertNothingPushed();
+    }
+
     public function test_periodic_budget_rotates_into_earlier_orders_without_get(): void
     {
         $this->configureUpstream();
         $user = $this->createTestUser();
         $product = $this->product();
         $csr = $this->generateTestCsr();
+        $certIds = [];
         for ($number = 1; $number <= 105; $number++) {
             $order = $this->createTestOrder($user, $product);
             $cert = $this->createTestCert($order, ['api_id' => (string) $number, 'csr' => $csr, 'status' => 'archived']);
+            $certIds[] = $cert->id;
             Cert::whereKey($cert->id)->update(['updated_at' => '2025-01-01 00:00:00']);
         }
         $this->artisan('certum:review-events-catch-up')->assertSuccessful();
@@ -323,6 +357,21 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->artisan('certum:review-events-catch-up')->assertSuccessful();
         Queue::assertPushed(PullCertumReviewEvents::class, 105);
         Queue::assertPushed(PullCertumReviewEvents::class, fn ($job) => $job->upstreamOrderId === 105);
+        // 前一百张证书共用同一上游单号，检查预算用完也要前进。
+        Cert::whereKey(array_slice($certIds, 0, 100))->update(['api_id' => '1']);
+        DB::enableQueryLog();
+        $this->artisan('certum:review-events-catch-up')->assertSuccessful();
+        $queries = array_column(DB::getQueryLog(), 'query');
+        DB::disableQueryLog();
+        $this->assertEmpty(array_filter($queries, fn ($sql) => str_starts_with($sql, 'select * from `certum_review_capabilities`')));
+        $this->assertEquals($certIds[99], DB::table('certum_review_cursors')
+            ->where('stream', ReviewEvent::hash(['periodic', ReviewSource::identity()]))->value('after'));
+        $this->travel(5)->minutes();
+        Queue::fake();
+        ReviewCapability::fail(ReviewSource::identity(), 104, 'unsupported', null);
+        $this->artisan('certum:review-events-catch-up')->assertSuccessful();
+        Queue::assertPushed(PullCertumReviewEvents::class, fn ($job) => $job->upstreamOrderId === 105);
+        Queue::assertNotPushed(PullCertumReviewEvents::class, fn ($job) => $job->upstreamOrderId === 104);
         Http::assertNothingSent();
     }
 

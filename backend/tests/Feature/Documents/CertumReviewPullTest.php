@@ -53,12 +53,22 @@ class CertumReviewPullTest extends TestCase
         $this->setReviewUpstream();
         Cache::put('setting:group_name:callback', ['default' => ['token' => 'example-callback']], 60);
         Queue::fake();
+        $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $this->createTestCert($order, ['api_id' => '82']);
         $event = self::event('example');
         $key = str_repeat('a', 64);
         $body = ['kind' => 'certum_review_v1', 'id' => 82, 'token' => 'example-callback', 'delivery_key' => $key,
             'origin_id' => $event['origin_id'], 'event_id' => $event['event_id'], 'application_ref' => $event['application_ref']];
         $this->post('/callback', $body, ['Idempotency-Key' => $key])->assertOk()->assertJsonPath('data.status', 'stored');
+        Queue::assertPushed(PullCertumReviewEvents::class, 1);
+        Cache::store('runtime')->forget('certum-review-probe:'.ReviewSource::identity().':82');
+        DB::enableQueryLog();
         $this->post('/callback', $body, ['Idempotency-Key' => $key])->assertOk()->assertJsonPath('data.delivery_key', $key);
+        $writes = array_filter(array_column(DB::getQueryLog(), 'query'), fn ($sql) => str_starts_with($sql, 'insert') && str_contains($sql, 'certum_review_hints'));
+        DB::disableQueryLog();
+        Queue::assertPushed(PullCertumReviewEvents::class, 1);
+        $this->assertCount(1, $writes);
+        $this->assertStringContainsString('on duplicate key update', array_values($writes)[0]);
         $this->post('/callback', array_replace($body, ['id' => 83]), ['Idempotency-Key' => $key])->assertConflict();
         $url = '/callback?kind=certum_review_v1&delivery_key='.$key;
         $this->getJson($url.'&token=example-callback')->assertForbidden();
@@ -68,7 +78,7 @@ class CertumReviewPullTest extends TestCase
 
     public function test_historical_event_keeps_root_ids_and_is_silent_after_second_hop(): void
     {
-        $this->setReviewUpstream();
+        $this->setReviewUpstream(false);
         $product = $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']);
         $user = $this->createTestUser();
         $first = $this->createTestOrder($user, $product);
@@ -83,7 +93,12 @@ class CertumReviewPullTest extends TestCase
             '*/review-events?*' => Http::response(['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]]),
         ]);
         $pull = app(ReviewPull::class);
+        $this->travel(1)->minutes();
+        DB::enableQueryLog();
         $this->assertSame('done', $pull->page($first->id, 82));
+        $queries = array_column(DB::getQueryLog(), 'query');
+        DB::disableQueryLog();
+        $this->assertEmpty(array_filter($queries, fn ($sql) => str_starts_with($sql, 'select exists(select * from `certum_review_hints`')));
 
         $token = ApiToken::createToken($user->id);
         $url = '/api/v2/review-events?order_id='.$first->id;

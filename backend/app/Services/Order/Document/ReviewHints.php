@@ -63,7 +63,7 @@ final class ReviewHints
                 'origin_id' => $input['origin_id'], 'event_id' => $input['event_id'], 'application_ref' => $input['application_ref'],
                 'status' => 'projected',
             ])->exists();
-            $inserted = DB::table('certum_review_hints')->insertOrIgnore([
+            $inserted = DB::table('certum_review_hints')->upsert([
                 ...$identity,
                 'payload_sha256' => $digest,
                 'upstream_order_id' => $upstream,
@@ -74,7 +74,7 @@ final class ReviewHints
                 'response' => json_encode($receipt, JSON_THROW_ON_ERROR),
                 'received_at' => now('UTC')->format('Y-m-d H:i:s.u'),
                 'consumed_at' => $isProjected ? now('UTC')->format('Y-m-d H:i:s.u') : null,
-            ]);
+            ], array_keys($identity), ['delivery_key_hash']);
             $stored = DB::table('certum_review_hints')->where($identity)->lockForUpdate()->first();
             if ($stored->payload_sha256 !== $digest) {
                 return response()->json(['code' => 0, 'data' => ['reason_code' => 'key_conflict']], 409);

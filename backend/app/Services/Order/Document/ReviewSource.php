@@ -90,7 +90,7 @@ final class ReviewSource
         $source = self::identity();
         $upstream = self::upstreamOrderId($apiId);
 
-        return $source !== null && $upstream !== null && ReviewCapability::status($source, $upstream)?->verified_at !== null;
+        return $source !== null && $upstream !== null && ReviewCapability::verified(ReviewCapability::status($source, $upstream));
     }
 
     public static function upstreamOrderId(mixed $apiId): ?int

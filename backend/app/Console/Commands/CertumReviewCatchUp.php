@@ -7,7 +7,6 @@ namespace App\Console\Commands;
 use App\Jobs\DeliverCertumReviewEvent;
 use App\Jobs\PullCertumReviewEvents;
 use App\Models\Cert;
-use App\Services\Order\Document\ReviewCapability;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewPull;
@@ -67,6 +66,11 @@ final class CertumReviewCatchUp extends Command
             return self::FAILURE;
         }
 
+        if (! (clone $certs)->exists()) {
+            $this->queueDeliveries();
+
+            return self::SUCCESS;
+        }
         $priority = (clone $certs)->where(function ($query) use ($source) {
             $query->whereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_hints')
                 ->where('source', $source)->whereNull('consumed_at')->whereColumn('upstream_order_id', 'certs.api_id'))
@@ -111,24 +115,34 @@ final class CertumReviewCatchUp extends Command
         $checkpoint = ['stream' => ReviewEvent::hash([$kind, $source])];
         $cursor = DB::table('certum_review_cursors')->where($checkpoint);
         $after = (int) (clone $cursor)->value('after');
-        $last = 0;
-        foreach ($certs->where('id', '>', $after)->lazyById(100) as $cert) {
-            $last = $cert->id;
+        // 先限定本轮检查窗口，即使整窗都在退避，也只核对这些证书的能力记录。
+        $ids = $certs->where('id', '>', $after)->orderBy('id')->limit($limit)->pluck('id');
+        $next = $ids->count() === $limit ? (int) $ids->last() : 0;
+        $due = Cert::query()->whereKey($ids)->whereNotExists(fn ($sub) => $sub->selectRaw('1')
+            ->from('certum_review_capabilities')->where('source', $source)
+            ->whereColumn('upstream_order_id', 'certs.api_id')
+            ->where('retry_at', '>', now('UTC')->format('Y-m-d H:i:s.u')))
+            ->orderBy('id')->get(['id', 'api_id', 'order_id']);
+        foreach ($due as $cert) {
             $upstream = ReviewSource::upstreamOrderId($cert->api_id);
-            if ($upstream === null || isset($selected[$upstream]) || ReviewCapability::deferred(ReviewCapability::status($source, $upstream))) {
+            if ($upstream === null || isset($selected[$upstream])) {
                 continue;
             }
             PullCertumReviewEvents::probe($cert->order_id, $upstream, $source);
             $selected[$upstream] = true;
             if (count($selected) === $limit) {
+                $next = $cert->id;
                 break;
             }
         }
-        DB::transaction(function () use ($source, $revision, $checkpoint, $selected, $limit, $last) {
+        if ($next === $after) {
+            return $selected;
+        }
+        DB::transaction(function () use ($source, $revision, $checkpoint, $next) {
             if (ReviewState::sourceCurrent($source, $revision)) {
                 DB::table('certum_review_cursors')->updateOrInsert($checkpoint, [
                     'source' => $source, 'upstream_order_id' => 0, 'local_order_id' => 0,
-                    'after' => count($selected) === $limit ? $last : 0,
+                    'after' => $next,
                 ]);
             }
         }, 3);

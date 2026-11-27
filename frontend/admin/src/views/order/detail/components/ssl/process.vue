@@ -95,7 +95,7 @@
       </tbody>
     </table>
     <CertumReviewTimeline
-      v-if="order.id && order.product.ca?.toLowerCase() === 'certum'"
+      v-if="order.id && order.review_candidate"
       :order-id="order.id"
       :cert-id="cert?.id"
       admin

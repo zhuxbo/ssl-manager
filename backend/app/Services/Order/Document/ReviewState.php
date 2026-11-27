@@ -13,14 +13,11 @@ final class ReviewState
 
     public static function instanceId(): string
     {
-        $query = DB::table('certum_review_state')->where('id', 1);
-        $instance = (clone $query)->value('instance_id');
-        if ($instance === null) {
-            DB::table('certum_review_state')->insertOrIgnore(['id' => 1, 'instance_id' => (string) Str::uuid()]);
-            $instance = $query->useWritePdo()->value('instance_id');
-        }
+        $instance = DB::table('certum_review_state')->useWritePdo()->where('id', 1)->value('instance_id');
 
-        return $instance;
+        return $instance ?? DB::transaction(fn () => self::lockedValue(
+            'certum_review_state', ['id' => 1], 'instance_id', ['instance_id' => (string) Str::uuid()],
+        ), 3);
     }
 
     public static function sourceRevision(bool $lock = false): int
@@ -42,21 +39,11 @@ final class ReviewState
         return self::lockedValue('certum_review_sources', ['source' => $source], 'connected_at', ['connected_at' => $observedAt]);
     }
 
-    /**
-     * 加排他锁读取一行的某一列，行不存在时才创建。
-     *
-     * 不能对已有的行先 insertOrIgnore 再加锁：重复键会让并发事务各自持有共享锁，
-     * 随后都要升级为排他锁而互相等待，MySQL 判为死锁。
-     */
+    /** 在调用方事务内直接取得排他锁，已有行保留原值。 */
     public static function lockedValue(string $table, array $key, string $column, array $defaults = []): mixed
     {
-        $query = DB::table($table)->where($key);
-        $row = (clone $query)->lockForUpdate()->first([$column]);
-        if ($row === null) {
-            DB::table($table)->insertOrIgnore($key + $defaults);
-            $row = $query->lockForUpdate()->first([$column]);
-        }
+        DB::table($table)->upsert($key + $defaults, array_keys($key), [array_key_first($key)]);
 
-        return $row->{$column};
+        return DB::table($table)->where($key)->lockForUpdate()->value($column);
     }
 }

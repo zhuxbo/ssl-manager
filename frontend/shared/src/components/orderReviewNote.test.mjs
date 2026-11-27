@@ -104,3 +104,53 @@ for (const channel of ["admin", "user"]) {
     });
   }
 }
+
+for (const role of ["admin", "user"]) {
+  for (const product of ["ssl", "codesign", "docsign", "smime"]) {
+    test(`${role} ${product} 仅为后端选中的订单挂载时间线`, async () => {
+      const file = new URL(
+        `${role}/src/views/order/detail/components/${product}/process.vue`,
+        frontendRoot
+      );
+      const tag = readFileSync(file, "utf8").match(
+        /<CertumReviewTimeline\b[^>]*\/>/
+      )[0];
+      const component = {
+        props: ["order", "cert"],
+        components: { CertumReviewTimeline: { template: "<i>时间线</i>" } },
+        ssrRender: await compile(tag, file.pathname)
+      };
+      for (const candidate of [false, true]) {
+        const html = await renderToString(
+          createSSRApp(component, {
+            order: {
+              id: 1,
+              product: { ca: "Certum" },
+              review_candidate: candidate
+            }
+          })
+        );
+        assert.equal(html.includes("时间线"), candidate);
+      }
+    });
+  }
+}
+
+test("首次读取失败时仍显示审核历史错误", async () => {
+  const file = new URL("./CertumReviewTimeline.vue", import.meta.url);
+  const template = parse(readFileSync(file, "utf8")).descriptor.template;
+  const component = {
+    setup: () => ({
+      groups: [],
+      error: true,
+      nextAfter: null,
+      health: null,
+      admin: false
+    }),
+    ssrRender: await compile(template.content, file.pathname)
+  };
+  assert.match(
+    await renderToString(createSSRApp(component)),
+    /审核历史暂时无法读取/
+  );
+});

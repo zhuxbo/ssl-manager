@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\Order\Action;
+use App\Services\Order\Document\ReviewSource;
 use App\Services\Order\Utils\FilterUtil;
 use App\Services\Order\Utils\OrderUtil;
 use Illuminate\Http\Request;
@@ -191,7 +192,7 @@ class OrderController extends BaseController
             }, 'product' => function ($query) {
                 $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
             }, 'latestCert',
-        ])->find($id);
+        ])->withExists(['product as review_candidate' => ReviewSource::candidates(...)])->find($id);
 
         if (! $order) {
             $this->error('订单不存在');
@@ -215,6 +216,7 @@ class OrderController extends BaseController
                     $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
                 }, 'latestCert',
             ])
+            ->withExists(['product as review_candidate' => ReviewSource::candidates(...)])
             ->get();
         if ($orders->isEmpty()) {
             $this->error('订单不存在');

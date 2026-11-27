@@ -879,8 +879,8 @@ class Action
      *
      * 轻量精准策略（稳态零 exec、零写链、锁内零 chains 查询）：
      *  - 已有该 issuer 链：
-     *    1) 与入参内容一致 → 直接 unset intermediate_cert 并返回（0 OpenSSL、0 写入）；
-     *    2) 内容不同但存量链经纯内存 inspectChain 判定未坏（ok / unverifiable）→ 保留存量、不覆盖（0 exec、0 写入）；
+     *    1) 与入参内容一致且已标记健康 → 直接 unset intermediate_cert 并返回（0 OpenSSL、0 写入）；
+     *    2) 其余情况，存量链经纯内存 inspectChain 判定未坏（ok / unverifiable）→ 保留存量、不覆盖（0 exec、0 写入）；
      *    3) 仅当存量链被明确判定为 bad（如乱序 4 证书包或同 CN 密钥轮换）时，规整并验签新链，
      *       确证有效才返回 true 交锁内替换一次。
      *  - 无该 issuer 链（首次见该 CA）：

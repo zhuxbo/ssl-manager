@@ -1,5 +1,9 @@
 <template>
-  <section v-if="groups.length || health?.isolated || health?.waiting" class="review-timeline" aria-label="审核事件">
+  <section
+    v-if="error || groups.length || health?.isolated || health?.waiting"
+    class="review-timeline"
+    aria-label="审核事件"
+  >
     <h3>审核事件</h3>
     <p v-if="admin && (health?.isolated || health?.waiting)">
       已隔离 {{ health.isolated }} 条，待关联 {{ health.waiting }} 条。
@@ -83,7 +87,11 @@ interface ReviewEvent {
 
 interface ReviewPage {
   code: number;
-  data: { items: ReviewEvent[]; next_after: number | null; health?: ReviewHealth };
+  data: {
+    items: ReviewEvent[];
+    next_after: number | null;
+    health?: ReviewHealth;
+  };
 }
 
 const events = ref<ReviewEvent[]>([]);
@@ -104,10 +112,13 @@ async function load(after: number | null) {
       `/order/certum-review-timeline/${props.orderId}`,
       { params: { after: after ?? 0 } }
     );
-    if (generation === request && result?.code === 1) {
+    if (generation !== request) return;
+    if (result?.code === 1) {
       health.value = result.data.health;
       events.value.push(...result.data.items);
       nextAfter.value = result.data.next_after;
+    } else {
+      error.value = true;
     }
   } catch {
     if (generation === request) error.value = true;
@@ -133,6 +144,7 @@ watch(
   margin-top: 16px;
   overflow-wrap: anywhere;
 }
+
 .review-timeline time,
 .review-timeline small {
   margin-left: 8px;

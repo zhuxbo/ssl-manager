@@ -21,6 +21,11 @@ final class ReviewCapability
         return ($status->retry_at ?? null) > now('UTC')->format('Y-m-d H:i:s.u');
     }
 
+    public static function verified(?stdClass $status): bool
+    {
+        return ($status->verified_at ?? null) !== null && $status->status !== 'unsupported';
+    }
+
     public static function confirm(string $source, int $upstream): void
     {
         DB::table('certum_review_capabilities')->updateOrInsert(self::key($source, $upstream), [
@@ -41,6 +46,7 @@ final class ReviewCapability
         };
         DB::table('certum_review_capabilities')->updateOrInsert(self::key($source, $upstream), [
             'status' => $status, 'failures' => $failures,
+            ...($status === 'unsupported' || $previous?->status === 'unsupported' ? ['verified_at' => null] : []),
             'retry_at' => now('UTC')->addSeconds(min($seconds, 31536000))->format('Y-m-d H:i:s.u'),
         ]);
         if (in_array($status, ['unauthorized', 'forbidden', 'upstream_rejected'], true)) {

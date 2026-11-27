@@ -44,12 +44,12 @@ final class ReviewFeed
                 return $this->notFound();
             }
             $capability = ReviewCapability::status($source, $upstream);
-            if ($capability?->verified_at === null) {
-                if ($capability?->status === 'unsupported' && ReviewCapability::deferred($capability)) {
-                    return $this->notFound();
-                }
+            if (! ReviewCapability::verified($capability)) {
                 if (! ReviewCapability::deferred($capability)) {
                     PullCertumReviewEvents::probe($order->id, $upstream, $source);
+                }
+                if ($capability?->status === 'unsupported') {
+                    return $this->notFound();
                 }
 
                 return response()->json(['code' => 0, 'data' => ['reason_code' => 'capability_unverified']], 503, ['Retry-After' => '30']);
