@@ -66,6 +66,76 @@ trait GeneratesCertChains
     }
 
     /**
+     * 生成模拟 RapidSSL G5 交叉签发拓扑的真实 X.509 测试链：
+     * GlobalRoot(自签根) → CrossRootG5(与 SelfSignedRootG5 同 CN/同公钥) → ICA → Leaf。
+     *
+     * @return array{
+     *     global_root: string,
+     *     self_signed_root_g5: string,
+     *     cross_signed_root_g5: string,
+     *     ica: string,
+     *     leaf: string,
+     *     issuer: string
+     * }
+     */
+    protected function makeCrossSignedG5RsaChain(string $leafCn = 'mail.bpu.example.cn'): array
+    {
+        $caExt = <<<'INI'
+[req]
+distinguished_name = dn
+[dn]
+[v3_ca]
+basicConstraints = critical, CA:TRUE
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+[v3_leaf]
+basicConstraints = critical, CA:FALSE
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+INI;
+
+        $extFile = tempnam(sys_get_temp_dir(), 'sm_chain_ext_');
+        file_put_contents($extFile, $caExt);
+
+        try {
+            $globalKey = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+            $globalCsr = openssl_csr_new(['commonName' => 'Test Global Root CA'], $globalKey, ['digest_alg' => 'sha256', 'config' => $extFile]);
+            $globalCrt = openssl_csr_sign($globalCsr, null, $globalKey, 3650, ['digest_alg' => 'sha256', 'config' => $extFile, 'x509_extensions' => 'v3_ca'], 2001);
+            openssl_x509_export($globalCrt, $globalPem);
+
+            $rootG5Key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+            $rootG5Csr = openssl_csr_new(['commonName' => 'Test TLS RSA4096 Root G5'], $rootG5Key, ['digest_alg' => 'sha256', 'config' => $extFile]);
+            $selfRootG5Crt = openssl_csr_sign($rootG5Csr, null, $rootG5Key, 3650, ['digest_alg' => 'sha256', 'config' => $extFile, 'x509_extensions' => 'v3_ca'], 2002);
+            openssl_x509_export($selfRootG5Crt, $selfRootG5Pem);
+
+            $crossRootG5Crt = openssl_csr_sign($rootG5Csr, $globalCrt, $globalKey, 1825, ['digest_alg' => 'sha256', 'config' => $extFile, 'x509_extensions' => 'v3_ca'], 2003);
+            openssl_x509_export($crossRootG5Crt, $crossRootG5Pem);
+
+            $icaCn = 'Test RapidSSL G5 CA '.bin2hex(random_bytes(4));
+            $icaKey = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+            $icaCsr = openssl_csr_new(['commonName' => $icaCn], $icaKey, ['digest_alg' => 'sha256', 'config' => $extFile]);
+            $icaCrt = openssl_csr_sign($icaCsr, $selfRootG5Crt, $rootG5Key, 1825, ['digest_alg' => 'sha256', 'config' => $extFile, 'x509_extensions' => 'v3_ca'], 2004);
+            openssl_x509_export($icaCrt, $icaPem);
+
+            $leafKey = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+            $leafCsr = openssl_csr_new(['commonName' => $leafCn], $leafKey, ['digest_alg' => 'sha256', 'config' => $extFile]);
+            $leafCrt = openssl_csr_sign($leafCsr, $icaCrt, $icaKey, 365, ['digest_alg' => 'sha256', 'config' => $extFile, 'x509_extensions' => 'v3_leaf'], 2005);
+            openssl_x509_export($leafCrt, $leafPem);
+
+            return [
+                'global_root' => trim($globalPem),
+                'self_signed_root_g5' => trim($selfRootG5Pem),
+                'cross_signed_root_g5' => trim($crossRootG5Pem),
+                'ica' => trim($icaPem),
+                'leaf' => trim($leafPem),
+                'issuer' => $icaCn,
+            ];
+        } finally {
+            @unlink($extFile);
+        }
+    }
+
+    /**
      * gmOpenssl 现场生成 SM2 CA→leaf 真实签发关系链（distid 三处一致）。
      *
      * @return array{ca:string, leaf:string, issuer:string}

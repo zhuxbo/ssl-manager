@@ -6,6 +6,7 @@ use App\Models\Traits\HasSnowflakeId;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\QueryException;
 
 /**
  * @property-read Cert|null $lastCert  上一个证书（本证书由其续费/重签而来）
@@ -174,13 +175,29 @@ class Cert extends BaseModel
         $chain = Chain::where('common_name', $this->issuer)->first();
 
         if (! $chain) {
-            Chain::create([
-                'common_name' => $this->issuer,
-                'intermediate_cert' => $value,
-            ]);
-            // 写入新中间证书后让请求级缓存失效，确保同请求后续读取反映最新数据
+            try {
+                Chain::create([
+                    'common_name' => $this->issuer,
+                    'intermediate_cert' => $value,
+                ]);
+            } catch (QueryException $e) {
+                if (($e->errorInfo[1] ?? null) !== 1062) {
+                    throw $e;
+                }
+            }
+            // 写入新中间证书后让请求级缓存与当前实例缓存失效，确保同请求后续读取反映最新数据
             app()->forgetInstance('cert.chainMap');
+            $this->resetIntermediateCertCache();
         }
+    }
+
+    /**
+     * 清除当前模型实例上的中间证书缓存。
+     */
+    public function resetIntermediateCertCache(): void
+    {
+        $this->cachedIntermediateCert = null;
+        $this->intermediateCertCached = false;
     }
 
     /**
