@@ -13,5 +13,6 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('callback')->group(function () {
     Route::post('alipay', [TopUpController::class, 'alipayNotify']);
     Route::post('wechat', [TopUpController::class, 'wechatNotify']);
+    Route::get('{endpoint?}', [CallbackController::class, 'index'])->where('endpoint', '^(?!alipay$|wechat$)[^/]+');
     Route::post('{endpoint?}', [CallbackController::class, 'index']);
 });

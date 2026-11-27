@@ -7,6 +7,8 @@ namespace App\Http\Controllers\Callback;
 use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Services\Order\Action;
+use App\Services\Order\Document\ReviewHints;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use PDOException;
 use Throwable;
@@ -16,12 +18,21 @@ class CallbackController extends Controller
     /** @var array<int, int> */
     private const TASK_DEADLOCK_RETRY_DELAYS_MS = [25, 75];
 
-    public function index(Request $request, string $endpoint = 'default'): void
+    public function index(Request $request, string $endpoint = 'default'): JsonResponse
     {
+        $review = ($request->isMethod('GET') ? $request->query('kind') : $request->post('kind')) === 'certum_review_v1';
+        if ($request->isMethod('GET') && ! $review) {
+            abort(404);
+        }
+
         $config = get_system_setting('callback', $endpoint);
 
         if (! $config && $endpoint !== 'default') {
             $config = get_system_setting('callback', 'default');
+        }
+
+        if ($review && (! $config || (empty($config['token']) && empty($config['allowed_ips'])))) {
+            abort(404);
         }
 
         if (! $config) {
@@ -38,20 +49,27 @@ class CallbackController extends Controller
         if (! empty($config['allowed_ips'])) {
             $allowedIps = array_map('trim', explode(',', $config['allowed_ips']));
             if (! in_array($request->ip(), $allowedIps)) {
+                $review && abort(403);
                 $this->error('IP not allowed');
             }
         }
 
         // Token 校验
         if (! empty($config['token'])) {
-            $token = $request->input('token')
-                ?? $request->input('password')
-                ?? $request->server('TOKEN')
-                ?? '';
+            $token = $review
+                ? ($request->isMethod('GET') ? $request->header('TOKEN', '') : $request->post('token', ''))
+                : ($request->input('token') ?? $request->input('password') ?? $request->server('TOKEN') ?? '');
 
+            if ($review && (! is_string($token) || ! hash_equals($config['token'], $token))) {
+                abort(403);
+            }
             if (! hash_equals($config['token'], $token)) {
                 $this->error('Invalid token');
             }
+        }
+
+        if ($review) {
+            return app(ReviewHints::class)->handle($request, $endpoint, $config);
         }
 
         // 获取订单 API ID

@@ -8,6 +8,7 @@ use App\Exceptions\ApiResponseException;
 use App\Http\Requests\Product\ImportCaProductRequest;
 use App\Http\Requests\Product\UpdateRequest;
 use App\Jobs\CleanupDelegationTxtJob;
+use App\Jobs\PullCertumReviewEvents;
 use App\Jobs\TaskJob;
 use App\Models\Callback;
 use App\Models\Cert;
@@ -25,6 +26,8 @@ use App\Services\Notification\DTOs\NotificationIntent;
 use App\Services\Notification\NotificationCenter;
 use App\Services\Notification\SystemAlert;
 use App\Services\Order\Api\Api;
+use App\Services\Order\Document\ReviewSource;
+use App\Services\Order\Document\ReviewState;
 use App\Services\Order\Traits\ActionBatchTrait;
 use App\Services\Order\Traits\ActionCallbackTrait;
 use App\Services\Order\Traits\ActionDocumentTrait;
@@ -604,6 +607,13 @@ class Action
         }
 
         $data = $result['data'] ?? [];
+        $reviewSource = ($data['review_events_v1']['version'] ?? null) === 1
+            && ($data['review_events_v1']['path'] ?? null) === ReviewState::CAPABILITY['path']
+            && ReviewSource::upstreamOrderId($cert->api_id) !== null
+            && ReviewSource::supports($order)
+            ? ReviewSource::identity() : null;
+        unset($data['review_events_v1']);
+
         // 兼容旧上游返回的证书终态；本地不再存储 failed。
         if (($data['status'] ?? null) === 'failed') {
             $data['status'] = 'archived';
@@ -694,6 +704,9 @@ class Action
         ) {
             // helper 内自锁 order 行完成 cert.update / order.save / callback / deleteTask 所有副作用，提前结束 sync
             $this->refundForSyncedCancel($order, $data, $suppressCallback);
+            if ($reviewSource !== null) {
+                $this->queueReviewPull($orderId, (int) $cert->api_id, $reviewSource);
+            }
             // force 模式（V1/V2 ApiController::get 无 try-catch 直调 sync）必须沿用"不抛 success"契约，
             // 否则 success() 抛 ApiResponseException 会打断 get 使其返回空 {code:1}，而非订单数据；
             // 且无论是否 force 都要 return，避免 fall through 到下方第二个事务重复加锁处理已 cancelled 订单。
@@ -844,8 +857,21 @@ class Action
         }); // attempts=3：controller 直调时本事务为最外层，死锁/锁超时自动重试（上游 get 在事务外，重试只重跑锁+写回，安全）；
         // 经 TaskJob 调用时为嵌套事务，Laravel 直接抛 DeadlockException 到外层，由 TaskJob job 级重试兜底
 
+        if ($reviewSource !== null) {
+            $this->queueReviewPull($orderId, (int) $cert->api_id, $reviewSource);
+        }
+
         // 强制更新不返回提示（success 抛 ApiResponseException 须在事务闭包外）
         $force || $this->success();
+    }
+
+    private function queueReviewPull(int $orderId, int $upstream, string $source): void
+    {
+        try {
+            PullCertumReviewEvents::probe($orderId, $upstream, $source);
+        } catch (Throwable) {
+            Log::warning('Certum 审核拉取未入队', ['order_id' => $orderId]);
+        }
     }
 
     /**

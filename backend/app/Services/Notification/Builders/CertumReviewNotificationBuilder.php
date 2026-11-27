@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Notification\Builders;
+
+use App\Models\Order;
+use InvalidArgumentException;
+
+final class CertumReviewNotificationBuilder
+{
+    public static function template(string $type): string
+    {
+        return match ($type) {
+            'supplement_required' => 'certum_materials_required',
+            'rejected' => 'certum_application_rejected',
+            'retracted' => 'certum_review_retracted',
+            default => throw new InvalidArgumentException('不支持的审核通知类型'),
+        };
+    }
+
+    public function build(Order $order, array $event, string $key): array
+    {
+        $base = rtrim((string) get_system_setting('site', 'url', '/'), '/');
+        $scheme = parse_url($base, PHP_URL_SCHEME);
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            $base = '';
+        }
+
+        return [
+            'order_id' => (string) $order->id,
+            'application_ref' => $event['application_ref'],
+            'review_action' => $event['customer_text'],
+            'detail_url' => $base.'/order/details/'.$order->id,
+            'delivery_key' => $key,
+        ];
+    }
+}

@@ -71,6 +71,11 @@
         </tr>
       </tbody>
     </table>
+    <CertumReviewTimeline
+      v-if="order.id && order.product.ca?.toLowerCase() === 'certum'"
+      :order-id="order.id"
+      :cert-id="cert?.id"
+    />
   </el-card>
 </template>
 
@@ -81,6 +86,7 @@ import Operate from "../operate.vue";
 import SmimeValidation from "./validation.vue";
 import SmimeInstall from "./install.vue";
 import Documents from "../documents.vue";
+import CertumReviewTimeline from "@shared/components/CertumReviewTimeline.vue";
 import OrderReviewNote from "@shared/components/OrderReviewNote.vue";
 import DocumentUpload from "../documentUpload.vue";
 import { Select } from "@element-plus/icons-vue";

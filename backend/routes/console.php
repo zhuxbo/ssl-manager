@@ -254,3 +254,9 @@ Schedule::command('schedule:heartbeat')
     ->evenInMaintenanceMode()
     ->name('scheduler-heartbeat')
     ->description('调度器心跳（写 Cache，供 /api/health 判活）');
+
+Schedule::command('certum:review-events-catch-up')
+    ->everyFiveMinutes()
+    ->withoutOverlapping()
+    ->runInBackground()
+    ->skip($skipWhenFrozen);

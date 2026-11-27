@@ -1,0 +1,1187 @@
+{
+  "version": 2,
+  "v1_hash_only": [
+    {
+      "operation": "accepted",
+      "body": {
+        "cert_id": 73,
+        "documents": [
+          {
+            "id": 11,
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ],
+        "freeze_ref": "freeze-demo-1",
+        "observed_at": "2026-11-20T01:00:00Z",
+        "ready_message_id": 89
+      },
+      "sha256": "03fe9422b0870e9e4e7b41cbfb026a02103f7227dd38c822d2613b2c88523319"
+    },
+    {
+      "operation": "review-messages",
+      "body": {
+        "cert_id": 73,
+        "content": "请补交地址证明。",
+        "review": {
+          "contact": {
+            "issues": [],
+            "passed": true
+          },
+          "materials": {
+            "issues": [
+              {
+                "field": "address_proof",
+                "message": "请补交地址证明。"
+              }
+            ],
+            "passed": false
+          },
+          "organization": {
+            "issues": [],
+            "passed": true
+          },
+          "verdict": "blocked"
+        },
+        "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "sha256": "953030812a652fcab3baba73806f4b4555ca077b18d76a18d970e8e082f9fd56"
+    },
+    {
+      "operation": "supplement-review",
+      "body": {
+        "cert_id": 73,
+        "content": "请补交地址证明。",
+        "dedupe_key": "demo-write-3",
+        "review": {
+          "block_category": "material",
+          "materials": {
+            "issues": [
+              {
+                "field": "address_proof",
+                "message": "请补交地址证明。"
+              }
+            ],
+            "passed": false
+          },
+          "verdict": "blocked"
+        },
+        "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "mail"
+      },
+      "sha256": "d3374c05fa52abe543d62271f0f5a8e76791d8dbeeab56eef2096c645c331da8"
+    },
+    {
+      "operation": "review-evidence",
+      "body": {
+        "cert_id": 73,
+        "observed_at": "2026-11-20T01:00:00Z",
+        "proof": {
+          "method": "confirmed_material_issue",
+          "verification_ref": "demo-approval-4"
+        },
+        "review_message_id": 92,
+        "source": {
+          "item": "1",
+          "kind": "mail",
+          "ref": "inbox-demo/19",
+          "revision": "1",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "type": "supplement_required"
+      },
+      "sha256": "989e870fbe558b37df94eced72c13396d0c0aa29d8c01c05e6a380b8e6e53ec5"
+    },
+    {
+      "operation": "review-evidence",
+      "body": {
+        "cert_id": 73,
+        "observed_at": "2026-11-20T01:00:00Z",
+        "proof": {
+          "application_locator": "DEMO-CA-R2",
+          "authority": "certum_support",
+          "decision": "application_rejected",
+          "decision_at": "2026-11-20T01:00:00Z",
+          "method": "portal_decision_v1",
+          "verification_ref": "demo-fetch-7"
+        },
+        "source": {
+          "item": "1",
+          "kind": "ticket",
+          "ref": "demo-portal/comment-7",
+          "revision": "1",
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "type": "rejected"
+      },
+      "sha256": "cef8ef273d74a063cc19e9ec576e0460630d9b3e3b7f975abafd17c0e28e765d"
+    }
+  ],
+  "boundary": {
+    "body": {
+      "cert_id": 73,
+      "content": "请补交地址证明。",
+      "dedupe_key": "demo-73",
+      "review": {
+        "verdict": "blocked"
+      }
+    },
+    "supplement_business_hash": "75dbe40ba01da310ecab20149a6d9f949c02746fe387216ea70e6c7f30b703b3",
+    "legacy_including_key_hash": "734b67e84b248b3158967cfbb673c319515438ea33de049e4ffb241da43595e1",
+    "review_messages_http": 422,
+    "field": "dedupe_key",
+    "reason_code": "invalid_request",
+    "unsafe_integer_json": "{\"cert_id\":9007199254740992}"
+  },
+  "batch": {
+    "post": {
+      "method": "POST",
+      "path": "/api/worker/orders/82/submit-certum",
+      "body": {
+        "latest_cert_id": 73,
+        "document_ids": [
+          11
+        ],
+        "document_versions": {
+          "11": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "batch_request_id": "10000000-0000-4000-8000-000000000010"
+      }
+    },
+    "get": {
+      "method": "GET",
+      "path": "/api/worker/orders/82/submission-batches/10000000-0000-4000-8000-000000000010?cert_id=73"
+    },
+    "http": 200,
+    "response": {
+      "code": 1,
+      "data": {
+        "order_id": 82,
+        "latest_cert_id": 73,
+        "batch_request_id": "10000000-0000-4000-8000-000000000010",
+        "batch_ref": "10000000-0000-4000-8000-000000000011",
+        "batch_status": "verified",
+        "list_digest": "d3dcd1cddeb5c9eb98cd090ccb10485add143f47f591ed2d9766aa4a8e950b69",
+        "all_submitted": true,
+        "items": [
+          {
+            "document_id": 11,
+            "file_name": "demo.pdf",
+            "status": "submitted",
+            "msg": "上传成功"
+          }
+        ]
+      }
+    }
+  },
+  "ready": {
+    "method": "POST",
+    "path": "/api/worker/orders/82/review-messages",
+    "headers": {
+      "Authorization": "Bearer demo-worker",
+      "Idempotency-Key": "10000000-0000-4000-8000-000000000096"
+    },
+    "body": {
+      "cert_id": 73,
+      "content": "材料审核通过",
+      "purpose": "formal_material_ready",
+      "source": "worker",
+      "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "review": {
+        "verdict": "ready",
+        "materials": {
+          "passed": true,
+          "issues": []
+        },
+        "organization": {
+          "passed": true,
+          "issues": []
+        },
+        "contact": {
+          "passed": true,
+          "issues": []
+        }
+      }
+    },
+    "http": 200,
+    "response": {
+      "code": 1,
+      "data": {
+        "id": 96,
+        "cert_id": 73,
+        "order_id": 82,
+        "role": "ai",
+        "content": "材料审核通过",
+        "created_at": "2026-11-20T01:30:00Z",
+        "updated_at": "2026-11-20T01:30:00Z",
+        "data": {
+          "kind": "review",
+          "review": {
+            "verdict": "ready",
+            "materials": {
+              "passed": true,
+              "issues": []
+            },
+            "organization": {
+              "passed": true,
+              "issues": []
+            },
+            "contact": {
+              "passed": true,
+              "issues": []
+            }
+          },
+          "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source": "worker",
+          "document_snapshot": [
+            {
+              "id": 11,
+              "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "file_name": "demo.pdf",
+              "type": "ADDITIONAL"
+            }
+          ],
+          "purpose": "formal_material_ready"
+        },
+        "receipt": {
+          "operation": "review-messages",
+          "key": "10000000-0000-4000-8000-000000000096",
+          "cert_id": 73,
+          "order_id": 82,
+          "status": "committed",
+          "request_hash": "336458454a9fe88aa39875ad1a5ecf09fc1827d1bc81a024c31787ada5aa5a1c",
+          "message_id": 96,
+          "event_id": null
+        }
+      }
+    },
+    "lookup": {
+      "method": "GET",
+      "path": "/api/worker/orders/82/review-receipts/review-messages/10000000-0000-4000-8000-000000000096?cert_id=73",
+      "http": 200,
+      "response": {
+        "code": 1,
+        "data": {
+          "receipt": {
+            "operation": "review-messages",
+            "key": "10000000-0000-4000-8000-000000000096",
+            "cert_id": 73,
+            "order_id": 82,
+            "status": "committed",
+            "request_hash": "336458454a9fe88aa39875ad1a5ecf09fc1827d1bc81a024c31787ada5aa5a1c",
+            "message_id": 96,
+            "event_id": null
+          }
+        }
+      }
+    }
+  },
+  "blocked": {
+    "method": "POST",
+    "path": "/api/worker/orders/82/review-messages",
+    "headers": {
+      "Authorization": "Bearer demo-worker",
+      "Idempotency-Key": "10000000-0000-4000-8000-000000000092"
+    },
+    "body": {
+      "cert_id": 73,
+      "content": "请补交地址证明。",
+      "review": {
+        "contact": {
+          "issues": [],
+          "passed": true
+        },
+        "materials": {
+          "issues": [
+            {
+              "field": "address_proof",
+              "message": "请补交地址证明。"
+            }
+          ],
+          "passed": false
+        },
+        "organization": {
+          "issues": [],
+          "passed": true
+        },
+        "verdict": "blocked",
+        "block_category": "waiting_customer"
+      },
+      "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source": "ticket"
+    },
+    "http": 200,
+    "response": {
+      "code": 1,
+      "data": {
+        "id": 92,
+        "cert_id": 73,
+        "order_id": 82,
+        "role": "ai",
+        "content": "请补交地址证明。",
+        "created_at": "2026-11-20T01:01:00Z",
+        "updated_at": "2026-11-20T01:01:00Z",
+        "data": {
+          "kind": "review",
+          "review": {
+            "contact": {
+              "issues": [],
+              "passed": true
+            },
+            "materials": {
+              "issues": [
+                {
+                  "field": "address_proof",
+                  "message": "请补交地址证明。"
+                }
+              ],
+              "passed": false
+            },
+            "organization": {
+              "issues": [],
+              "passed": true
+            },
+            "verdict": "blocked",
+            "block_category": "waiting_customer"
+          },
+          "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source": "ticket",
+          "document_snapshot": [
+            {
+              "id": 11,
+              "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "file_name": "demo.pdf",
+              "type": "ADDITIONAL"
+            }
+          ]
+        },
+        "receipt": {
+          "operation": "review-messages",
+          "key": "10000000-0000-4000-8000-000000000092",
+          "cert_id": 73,
+          "order_id": 82,
+          "status": "committed",
+          "request_hash": "150f6c3494ff9833ee8e763b198cb10ddcee7391eaf6b7b98fc6d6dc464e0f19",
+          "message_id": 92,
+          "event_id": "10000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "lookup": {
+      "method": "GET",
+      "path": "/api/worker/orders/82/review-receipts/review-messages/10000000-0000-4000-8000-000000000092?cert_id=73",
+      "http": 200,
+      "response": {
+        "code": 1,
+        "data": {
+          "receipt": {
+            "operation": "review-messages",
+            "key": "10000000-0000-4000-8000-000000000092",
+            "cert_id": 73,
+            "order_id": 82,
+            "status": "committed",
+            "request_hash": "150f6c3494ff9833ee8e763b198cb10ddcee7391eaf6b7b98fc6d6dc464e0f19",
+            "message_id": 92,
+            "event_id": "10000000-0000-4000-8000-000000000001"
+          }
+        }
+      }
+    }
+  },
+  "freeze": {
+    "method": "POST",
+    "path": "/api/worker/orders/82/accepted",
+    "headers": {
+      "Authorization": "Bearer demo-worker",
+      "Idempotency-Key": "10000000-0000-4000-8000-000000000094"
+    },
+    "body": {
+      "cert_id": 73,
+      "documents": [
+        {
+          "id": 11,
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "freeze_ref": "10000000-0000-4000-8000-000000000011",
+      "observed_at": "2026-11-20T02:00:00Z",
+      "ready_message_id": 96
+    },
+    "http": 201,
+    "response": {
+      "code": 1,
+      "data": {
+        "receipt": {
+          "operation": "accepted",
+          "key": "10000000-0000-4000-8000-000000000094",
+          "cert_id": 73,
+          "order_id": 82,
+          "status": "committed",
+          "request_hash": "8366d1a1ff3290cfead2f751d823940df6420057dad69d6933afe86d8f3d07c8",
+          "message_id": 96,
+          "event_id": "10000000-0000-4000-8000-000000000004"
+        }
+      }
+    },
+    "lookup": {
+      "method": "GET",
+      "path": "/api/worker/orders/82/review-receipts/accepted/10000000-0000-4000-8000-000000000094?cert_id=73",
+      "http": 200,
+      "response": {
+        "code": 1,
+        "data": {
+          "receipt": {
+            "operation": "accepted",
+            "key": "10000000-0000-4000-8000-000000000094",
+            "cert_id": 73,
+            "order_id": 82,
+            "status": "committed",
+            "request_hash": "8366d1a1ff3290cfead2f751d823940df6420057dad69d6933afe86d8f3d07c8",
+            "message_id": 96,
+            "event_id": "10000000-0000-4000-8000-000000000004"
+          }
+        }
+      }
+    }
+  },
+  "v2_page": {
+    "code": 1,
+    "data": {
+      "through": 5,
+      "next_after": 5,
+      "has_more": false,
+      "items": [
+        {
+          "schema_version": 1,
+          "order_seq": 1,
+          "seq": 1,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000001",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:01:00Z",
+          "recorded_at": "2026-11-20T01:01:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 2,
+          "seq": 2,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000002",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "retracted",
+          "target_event_id": "10000000-0000-4000-8000-000000000001",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:02:00Z",
+          "recorded_at": "2026-11-20T01:02:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "前次审核通知已撤回",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 3,
+          "seq": 3,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000003",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": "10000000-0000-4000-8000-000000000001",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:03:00Z",
+          "recorded_at": "2026-11-20T01:03:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 4,
+          "seq": 4,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000004",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "accepted",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T02:00:00Z",
+          "recorded_at": "2026-11-20T02:00:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "已受理",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 5,
+          "seq": 5,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000005",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_resolved",
+          "target_event_id": "10000000-0000-4000-8000-000000000003",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T02:01:00Z",
+          "recorded_at": "2026-11-20T02:01:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "补件要求已解除",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ]
+        }
+      ]
+    }
+  },
+  "worker_page": {
+    "code": 1,
+    "data": {
+      "through": 5,
+      "next_after": 5,
+      "has_more": false,
+      "items": [
+        {
+          "schema_version": 1,
+          "order_seq": 1,
+          "seq": 1,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000001",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:01:00Z",
+          "recorded_at": "2026-11-20T01:01:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 73,
+          "feed_seq": 1
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 2,
+          "seq": 2,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000002",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "retracted",
+          "target_event_id": "10000000-0000-4000-8000-000000000001",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:02:00Z",
+          "recorded_at": "2026-11-20T01:02:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "前次审核通知已撤回",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 73,
+          "feed_seq": 2
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 3,
+          "seq": 3,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000003",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": "10000000-0000-4000-8000-000000000001",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:03:00Z",
+          "recorded_at": "2026-11-20T01:03:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 73,
+          "feed_seq": 3
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 4,
+          "seq": 4,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000004",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "accepted",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T02:00:00Z",
+          "recorded_at": "2026-11-20T02:00:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "已受理",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 73,
+          "feed_seq": 4
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 5,
+          "seq": 5,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000005",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_resolved",
+          "target_event_id": "10000000-0000-4000-8000-000000000003",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T02:01:00Z",
+          "recorded_at": "2026-11-20T02:01:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "补件要求已解除",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 73,
+          "feed_seq": 5
+        }
+      ]
+    }
+  },
+  "invalid_item_page": {
+    "code": 1,
+    "data": {
+      "through": 3,
+      "next_after": 3,
+      "has_more": false,
+      "items": [
+        {
+          "schema_version": 1,
+          "order_seq": 1,
+          "seq": 1,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000001",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:01:00Z",
+          "recorded_at": "2026-11-20T01:01:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 73,
+          "feed_seq": 1
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 2,
+          "seq": 2,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000002",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "future_invalid",
+          "target_event_id": "10000000-0000-4000-8000-000000000001",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:02:00Z",
+          "recorded_at": "2026-11-20T01:02:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "前次审核通知已撤回",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 73,
+          "feed_seq": 2
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 1,
+          "seq": 1,
+          "order_id": 83,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000003",
+          "application_ref": "10000000-0000-4000-8000-000000000074",
+          "type": "supplement_required",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:03:00Z",
+          "recorded_at": "2026-11-20T01:03:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ],
+          "cert_id": 74,
+          "feed_seq": 3
+        }
+      ]
+    }
+  },
+  "historical_page": {
+    "code": 1,
+    "data": {
+      "through": 1,
+      "next_after": 1,
+      "has_more": false,
+      "items": [
+        {
+          "schema_version": 1,
+          "order_seq": 1,
+          "seq": 1,
+          "order_id": 82,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000001",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:01:00Z",
+          "recorded_at": "2026-11-20T01:01:01Z",
+          "notify": false,
+          "historical": true,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080"
+          ]
+        }
+      ]
+    }
+  },
+  "m1_page": {
+    "code": 1,
+    "data": {
+      "through": 5,
+      "next_after": 5,
+      "has_more": false,
+      "items": [
+        {
+          "schema_version": 1,
+          "order_seq": 1,
+          "seq": 1,
+          "order_id": 182,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000001",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:01:00Z",
+          "recorded_at": "2026-11-20T01:01:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080",
+            "10000000-0000-4000-8000-000000000081"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 2,
+          "seq": 2,
+          "order_id": 182,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000002",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "retracted",
+          "target_event_id": "10000000-0000-4000-8000-000000000001",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:02:00Z",
+          "recorded_at": "2026-11-20T01:02:01Z",
+          "notify": true,
+          "historical": false,
+          "customer_text": "前次审核通知已撤回",
+          "via": [
+            "10000000-0000-4000-8000-000000000080",
+            "10000000-0000-4000-8000-000000000081"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 3,
+          "seq": 3,
+          "order_id": 182,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000003",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_required",
+          "target_event_id": "10000000-0000-4000-8000-000000000001",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T01:03:00Z",
+          "recorded_at": "2026-11-20T01:03:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "请补交地址证明。",
+          "via": [
+            "10000000-0000-4000-8000-000000000080",
+            "10000000-0000-4000-8000-000000000081"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 4,
+          "seq": 4,
+          "order_id": 182,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000004",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "accepted",
+          "target_event_id": null,
+          "occurred_at": null,
+          "observed_at": "2026-11-20T02:00:00Z",
+          "recorded_at": "2026-11-20T02:00:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "已受理",
+          "via": [
+            "10000000-0000-4000-8000-000000000080",
+            "10000000-0000-4000-8000-000000000081"
+          ]
+        },
+        {
+          "schema_version": 1,
+          "order_seq": 5,
+          "seq": 5,
+          "order_id": 182,
+          "refer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "origin_id": "10000000-0000-4000-8000-000000000080",
+          "event_id": "10000000-0000-4000-8000-000000000005",
+          "application_ref": "10000000-0000-4000-8000-000000000073",
+          "type": "supplement_resolved",
+          "target_event_id": "10000000-0000-4000-8000-000000000003",
+          "occurred_at": null,
+          "observed_at": "2026-11-20T02:01:00Z",
+          "recorded_at": "2026-11-20T02:01:01Z",
+          "notify": false,
+          "historical": false,
+          "customer_text": "补件要求已解除",
+          "via": [
+            "10000000-0000-4000-8000-000000000080",
+            "10000000-0000-4000-8000-000000000081"
+          ]
+        }
+      ]
+    }
+  },
+  "callbacks": [
+    {
+      "path": "/callback/default",
+      "method": "POST",
+      "headers": {
+        "Idempotency-Key": "32d6b7fd9a605d797fc31739b38671df6ddf03cbf8c8760d384ae2c98e9d8378"
+      },
+      "form": {
+        "id": "82",
+        "token": "demo-callback",
+        "kind": "certum_review_v1",
+        "origin_id": "10000000-0000-4000-8000-000000000080",
+        "event_id": "10000000-0000-4000-8000-000000000003",
+        "application_ref": "10000000-0000-4000-8000-000000000073",
+        "delivery_key": "32d6b7fd9a605d797fc31739b38671df6ddf03cbf8c8760d384ae2c98e9d8378"
+      },
+      "response": {
+        "code": 1,
+        "data": {
+          "delivery_key": "32d6b7fd9a605d797fc31739b38671df6ddf03cbf8c8760d384ae2c98e9d8378",
+          "status": "stored"
+        }
+      },
+      "lookup": {
+        "method": "GET",
+        "path": "/callback/default?kind=certum_review_v1&delivery_key=32d6b7fd9a605d797fc31739b38671df6ddf03cbf8c8760d384ae2c98e9d8378",
+        "headers": {
+          "TOKEN": "demo-callback"
+        }
+      }
+    },
+    {
+      "path": "/callback/default",
+      "method": "POST",
+      "headers": {
+        "Idempotency-Key": "32b6cbbfaee3a0891e31f5a1766944d681fd2276116dd18158d2b010ed32499b"
+      },
+      "form": {
+        "id": "182",
+        "token": "demo-callback",
+        "kind": "certum_review_v1",
+        "origin_id": "10000000-0000-4000-8000-000000000080",
+        "event_id": "10000000-0000-4000-8000-000000000003",
+        "application_ref": "10000000-0000-4000-8000-000000000073",
+        "delivery_key": "32b6cbbfaee3a0891e31f5a1766944d681fd2276116dd18158d2b010ed32499b"
+      },
+      "response": {
+        "code": 1,
+        "data": {
+          "delivery_key": "32b6cbbfaee3a0891e31f5a1766944d681fd2276116dd18158d2b010ed32499b",
+          "status": "stored"
+        }
+      },
+      "lookup": {
+        "method": "GET",
+        "path": "/callback/default?kind=certum_review_v1&delivery_key=32b6cbbfaee3a0891e31f5a1766944d681fd2276116dd18158d2b010ed32499b",
+        "headers": {
+          "TOKEN": "demo-callback"
+        }
+      }
+    }
+  ],
+  "legacy_responses": [
+    {
+      "http": 200,
+      "body": {
+        "code": false
+      },
+      "expected": "failed_unreachable"
+    },
+    {
+      "http": 200,
+      "body": {
+        "code": 0
+      },
+      "expected": "failed_unreachable"
+    },
+    {
+      "http": 200,
+      "body": {
+        "code": "0"
+      },
+      "expected": "failed_unreachable"
+    },
+    {
+      "http": 200,
+      "body": {
+        "code": 1
+      },
+      "expected": "legacy_ack"
+    }
+  ],
+  "batch_recovery": [
+    {
+      "http": 404,
+      "body": {
+        "code": 0,
+        "msg": "不可见",
+        "data": {
+          "reason_code": "not_found"
+        }
+      }
+    },
+    {
+      "http": 202,
+      "headers": {
+        "Retry-After": "2"
+      },
+      "body": {
+        "code": 1,
+        "data": {
+          "order_id": 82,
+          "latest_cert_id": 73,
+          "list_digest": "d3dcd1cddeb5c9eb98cd090ccb10485add143f47f591ed2d9766aa4a8e950b69",
+          "batch_request_id": "10000000-0000-4000-8000-000000000010",
+          "batch_ref": null,
+          "batch_status": "in_flight"
+        }
+      }
+    },
+    {
+      "http": 200,
+      "body": {
+        "code": 1,
+        "data": {
+          "order_id": 82,
+          "latest_cert_id": 73,
+          "batch_request_id": "10000000-0000-4000-8000-000000000010",
+          "batch_ref": "10000000-0000-4000-8000-000000000011",
+          "batch_status": "verified",
+          "list_digest": "d3dcd1cddeb5c9eb98cd090ccb10485add143f47f591ed2d9766aa4a8e950b69",
+          "all_submitted": true,
+          "items": [
+            {
+              "document_id": 11,
+              "file_name": "demo.pdf",
+              "status": "submitted",
+              "msg": "上传成功"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "hash_error_vectors": [
+    {
+      "operation": "review-messages",
+      "body": {
+        "cert_id": 73,
+        "content": "请补交地址证明。",
+        "review": {
+          "contact": {
+            "issues": [],
+            "passed": true
+          },
+          "materials": {
+            "issues": [
+              {
+                "field": "address_proof",
+                "message": "请补交地址证明。"
+              }
+            ],
+            "passed": false
+          },
+          "organization": {
+            "issues": [],
+            "passed": true
+          },
+          "verdict": "blocked",
+          "block_category": "waiting_customer"
+        },
+        "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "ticket",
+        "dedupe_key": "demo-73"
+      },
+      "http": 422,
+      "field": "dedupe_key",
+      "reason_code": "invalid_request"
+    },
+    {
+      "operation": "accepted",
+      "body": {
+        "cert_id": 9007199254740992,
+        "documents": [
+          {
+            "id": 11,
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ],
+        "freeze_ref": "10000000-0000-4000-8000-000000000011",
+        "observed_at": "2026-11-20T02:00:00Z",
+        "ready_message_id": 96
+      },
+      "http": 422,
+      "field": "cert_id",
+      "reason_code": "invalid_request"
+    }
+  ],
+  "rounds": [
+    {
+      "application_ref": "10000000-0000-4000-8000-000000000073",
+      "source": "worker",
+      "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "content": "请补交地址证明。",
+      "round_hash": "7de90b45cafc5c2c80f27473ba22c03fddbe43be04702b23fda1e323f685c8a4",
+      "expected_event_id": "10000000-0000-4000-8000-000000000001",
+      "expected_target_event_id": null
+    },
+    {
+      "application_ref": "10000000-0000-4000-8000-000000000073",
+      "source": "worker",
+      "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "content": "请补交地址证明。",
+      "round_hash": "7de90b45cafc5c2c80f27473ba22c03fddbe43be04702b23fda1e323f685c8a4",
+      "expected_event_id": "10000000-0000-4000-8000-000000000001",
+      "expected_target_event_id": null
+    },
+    {
+      "application_ref": "10000000-0000-4000-8000-000000000073",
+      "source": "ticket",
+      "review_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "content": "请补交地址证明。",
+      "round_hash": "dc023f261f427d4b2387e3ad288ffe9015f6cecf8ee61e2f023c1e1216647906",
+      "expected_event_id": "10000000-0000-4000-8000-000000000002",
+      "expected_target_event_id": "10000000-0000-4000-8000-000000000001"
+    },
+    {
+      "application_ref": "10000000-0000-4000-8000-000000000073",
+      "source": "ticket",
+      "review_context": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "content": "请补交地址证明。",
+      "round_hash": "a0d75a419716e460fcdfc5831be26361d59802de992e3a11d0446bafe20332a5",
+      "expected_event_id": "10000000-0000-4000-8000-000000000003",
+      "expected_target_event_id": "10000000-0000-4000-8000-000000000002"
+    }
+  ],
+  "ticket_evidence": {
+    "cert_id": 73,
+    "type": "supplement_required",
+    "review_message_id": 92,
+    "observed_at": "2026-11-20T01:31:00Z",
+    "source": {
+      "kind": "ticket",
+      "ref": "demo-portal/42",
+      "item": "7",
+      "revision": "1",
+      "sha256": "079f6783b15aee230935cac50af5c99f600b9d711de19884966d0f026791990a"
+    },
+    "proof": {
+      "method": "confirmed_material_issue",
+      "verification_ref": "demo-ticket-action-42-7-1"
+    }
+  },
+  "ticket_evidence_hash": "805dfbbcbac98ebb3935f1ccd7489be43fbc37b2d3092687cc50921335263b4d",
+  "order_detail_excerpt": {
+    "code": 1,
+    "data": {
+      "order": {
+        "id": 82,
+        "latest_cert_id": 73,
+        "certum_review": {
+          "capabilities": {
+            "review_events_v1": true,
+            "review_events_revision": 2
+          },
+          "last_review_message_id": 97,
+          "last_structured_review_message_id": 96
+        }
+      }
+    }
+  }
+}

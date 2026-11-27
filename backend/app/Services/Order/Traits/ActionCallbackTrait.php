@@ -126,6 +126,65 @@ trait ActionCallbackTrait
         $this->success($this->callbackResponseMetadata);
     }
 
+    public function certumReviewCallback(Callback $callback, array $hint, bool $lookup, ?string &$reason = null): string
+    {
+        $url = $callback->url;
+        $address = parse_url($url);
+        $host = trim($address['host'] ?? '', '[]');
+        parse_str($address['query'] ?? '', $query);
+        if (($address['scheme'] ?? null) !== 'https' || $host === '' || isset($address['user']) || isset($address['fragment'])
+            || array_intersect(['token', 'password', 'kind', 'delivery_key'], array_keys($query))) {
+            $reason = 'unsafe_endpoint';
+
+            return $lookup ? 'unknown' : 'failed_unreachable';
+        }
+
+        $literal = filter_var($host, FILTER_VALIDATE_IP) !== false;
+        $ip = $literal ? $host : gethostbyname($host);
+        if (! filter_var($ip, FILTER_VALIDATE_IP) || IpUtil::isPrivateOrReserved($ip)) {
+            $reason = 'unsafe_endpoint';
+
+            return $lookup ? 'unknown' : 'failed_unreachable';
+        }
+
+        $http = Http::withoutRedirecting()->timeout(self::CALLBACK_REQUEST_TIMEOUT_SECONDS)
+            ->connectTimeout(self::CALLBACK_CONNECT_TIMEOUT_SECONDS)->withOptions(['proxy' => '']);
+        if (! $literal) {
+            $http->withOptions(['curl' => [CURLOPT_RESOLVE => [$host.':'.($address['port'] ?? 443).':'.$ip]]]);
+        }
+        $key = $hint['delivery_key'];
+        $response = $lookup
+            ? $http->withHeaders(['TOKEN' => (string) $callback->token])->get($url, ['kind' => $hint['kind'], 'delivery_key' => $key])
+            : $http->asForm()->withHeaders(['Idempotency-Key' => $key])->post($url, $hint + ['token' => (string) $callback->token]);
+        if ($response->status() !== 200) {
+            $reason = 'downstream_http_'.$response->status();
+
+            return ! $lookup && in_array($response->status(), [401, 403, 404, 405], true) ? 'failed_unreachable' : 'unknown';
+        }
+        $code = $response->json('code');
+        if (in_array($code, [false, 0, 0.0, '0'], true)) {
+            $reason = 'downstream_rejected';
+
+            return $lookup ? 'unknown' : 'failed_unreachable';
+        }
+        $data = $response->json('data');
+        if ($code === 1 && ($data['delivery_key'] ?? null) === $key && ($data['status'] ?? null) === 'stored') {
+            return 'acknowledged';
+        }
+
+        $envelope = json_decode($response->body(), true);
+        $nonJson = json_last_error() !== JSON_ERROR_NONE;
+        $receiptFields = ['delivery_key', 'status'];
+        $claimsReceipt = (is_array($data) && array_intersect($receiptFields, array_keys($data)))
+            || (is_array($envelope) && array_intersect($receiptFields, array_keys($envelope)));
+        if (! $lookup && ! $claimsReceipt && ($code === 1 || $nonJson)) {
+            return 'legacy_ack';
+        }
+        $reason = 'receipt_unverified';
+
+        return 'unknown';
+    }
+
     private function postCallback(string $url, array $data): Response
     {
         $startedAt = hrtime(true);
