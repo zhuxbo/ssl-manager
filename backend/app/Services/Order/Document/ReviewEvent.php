@@ -71,13 +71,13 @@ final class ReviewEvent
 
     private static function supplementText(string $text): string
     {
-        $normalized = str_replace(["\r\n", "\r"], "\n", $text);
         $lines = [];
 
-        foreach (explode("\n", $normalized) as $line) {
-            $clean = preg_replace('/[^\P{Cc}\t]/u', '', $line) ?? '';
-            $clean = preg_replace('/\s+/u', ' ', $clean) ?? '';
-            $clean = trim($clean);
+        foreach (explode("\n", $text) as $line) {
+            // 与 Gateway ReviewEventFacts::customerText 保持同一字符类：
+            // 去除 Cc 中除 U+0009-U+000D 与 U+0085 外的控制字符，再折叠 Unicode 空白为单个 ASCII 空格。
+            $clean = preg_replace('/[\x00-\x08\x0E-\x1F\x7F-\x{0084}\x{0086}-\x{009F}]/u', '', $line) ?? '';
+            $clean = trim(preg_replace('/[\p{Z}\x09-\x0D\x{0085}]+/u', ' ', $clean) ?? '');
 
             if ($clean !== '') {
                 $lines[] = $clean;

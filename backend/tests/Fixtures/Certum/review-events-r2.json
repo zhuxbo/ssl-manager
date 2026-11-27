@@ -443,6 +443,25 @@
       }
     }
   },
+  "supplement_customer_text": {
+    "content": "内部审核正文",
+    "issues": [
+      {
+        "field": "address_proof",
+        "message": "　请\t补交\r\n租赁协议。  ",
+        "evidence": "内部核验依据"
+      },
+      {
+        "field": "duplicate",
+        "message": "请 补交 租赁协议。"
+      },
+      {
+        "field": "billing_record",
+        "message": "请补交编号 12345678901 对应的发票，申请编号 DOC-AB12345678901X。"
+      }
+    ],
+    "customer_text": "1. 请 补交 租赁协议。\n2. 请补交编号 12345678901 对应的发票，申请编号 DOC-AB12345678901X。"
+  },
   "v2_page": {
     "code": 1,
     "data": {

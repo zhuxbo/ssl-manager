@@ -35,19 +35,21 @@ class CertumReviewTextAndTemplateTest extends TestCase
 
     public function test_supplement_text_cleaning_preserves_multiline_content_and_enforces_limit(): void
     {
-        $raw = "  1. 请补交\x00营业执照\t原件（证件号 ********1234）  \r\n\r\n\x1b   \n  2. 请补充　　加盖公章的   授权书\x0B\x0C  \r";
+        // Cc 中除 U+0009-U+000D 与 U+0085 外的字符删除；\p{Z}、U+0009-U+000D、U+0085 压成单个 ASCII 空格；
+        // 长数字与编号原样保留，不做掩码或改写。
+        $raw = "  1. 请补交\x00\x08\x0E\x1F\x7F\u{0084}\u{0086}\u{009F}营业执照\t原件（编号 12345678901 / 110101199001011234）  \r\n\r\n\x1b \u{0085}  \n  2. 请补充\u{3000}\u{00A0}加盖公章的\x0B\x0C\u{0085}授权书\r（DOC-AB12345678901X）  \n";
         $cleaned = ReviewEvent::safeText([
             'type' => 'supplement_required',
             'customer_text' => $raw,
         ]);
 
         $this->assertSame(
-            "1. 请补交营业执照 原件（证件号 ********1234）\n2. 请补充 加盖公章的 授权书",
+            "1. 请补交营业执照 原件（编号 12345678901 / 110101199001011234）\n2. 请补充 加盖公章的 授权书 （DOC-AB12345678901X）",
             $cleaned
         );
 
         // 全空、空白或仅控制字符回落到固定提示
-        foreach ([null, '', "  \t\r\n \x00\x1b\x7f  "] as $empty) {
+        foreach ([null, '', "  \t\x0B\x0C\r\n \u{0085}\u{3000}\x00\x1b\x7f\u{009F}  "] as $empty) {
             $this->assertSame('请登录订单查看补件要求', ReviewEvent::safeText([
                 'type' => 'supplement_required',
                 'customer_text' => $empty,
@@ -377,6 +379,113 @@ class CertumReviewTextAndTemplateTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.items.0.customer_text', '请登录订单查看补件要求')
             ->assertJsonPath('data.items.1.customer_text', '请补交地址证明。');
+    }
+
+    #[DataProvider('timelineRoles')]
+    public function test_shared_fixture_supplement_vector_is_adopted_verbatim_and_replays_idempotently(bool $admin): void
+    {
+        $this->setReviewUpstream();
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+        Cache::put('setting:group_name:callback', ['default' => ['token' => 'demo-callback']], 60);
+
+        $fixture = json_decode(
+            file_get_contents(base_path('tests/Fixtures/Certum/review-events-r2.json')),
+            true,
+            flags: JSON_THROW_ON_ERROR
+        );
+        $vector = $fixture['supplement_customer_text'];
+        $expectedText = $vector['customer_text'];
+
+        // Gateway 已清洗与编号的合规文本，本级清洗后应与原文逐字相同且保留完整长数字与混合编号
+        $this->assertSame($expectedText, ReviewEvent::safeText([
+            'type' => 'supplement_required',
+            'customer_text' => $expectedText,
+        ]));
+        $this->assertStringContainsString('12345678901', $expectedText);
+        $this->assertStringContainsString('DOC-AB12345678901X', $expectedText);
+        $this->assertStringNotContainsString($vector['content'], $expectedText);
+        $this->assertStringNotContainsString($vector['issues'][0]['evidence'], $expectedText);
+
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Callback::create(['user_id' => $user->id, 'url' => 'https://8.8.8.8/callback', 'token' => 'demo-token', 'status' => 1]);
+        Queue::fake();
+
+        $event = CertumReviewPullTest::event($cert->refer_id, [
+            'type' => 'supplement_required',
+            'customer_text' => $expectedText,
+        ]);
+
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/review-events?*' => Http::response([
+                'code' => 1,
+                'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]],
+            ]),
+        ]);
+
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+
+        // 1. 会员端 / 管理端时间线与夹具向量完全一致
+        $actor = $admin ? $this->actingAsAdmin() : $this->actingAsUser($user);
+        $prefix = $admin ? '/api/admin' : '/api';
+        $actor->getJson($prefix.'/order/certum-review-timeline/'.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer_text', $expectedText);
+
+        // 2. 下游 V2 事件流与夹具向量完全一致
+        Auth::forgetGuards();
+        $token = ApiToken::createToken($user->id);
+        $this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->getJson('/api/v2/review-events?order_id='.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer_text', $expectedText);
+
+        // 3. 补件邮件正文逐行展示夹具内容且不掩码长数字
+        $mail = Mockery::mock(Email::class);
+        $mail->configured = true;
+        $mail->shouldReceive('isSMTP', 'isHTML')->once();
+        $mail->shouldReceive('addAddress')->once()->with($user->email)->andReturnTrue();
+        $mail->shouldReceive('setSubject')->once()->with('证书申请需要补件');
+        $mail->shouldReceive('send')->once()->andReturnTrue();
+        $this->instance(Email::class, $mail);
+
+        $mailDeliveryId = DB::table('certum_review_notifications')->where('channel', 'mail')->value('id');
+        app(ReviewDelivery::class)->run($mailDeliveryId);
+
+        $this->assertStringContainsString(
+            str_replace("\n", '<br>', $expectedText),
+            $mail->Body
+        );
+
+        // 4. D24 场景：上游重复送达同一事件（如补拉/重放）及重复回调 hint 指向已投影事件时，保持幂等、不报错、不隔离、不重复发信
+        $this->assertSame('done', $pull->page(
+            $order->id,
+            82,
+            ['2026-01-01 00:00:00.000000', '2030-01-01 00:00:00.000000'],
+            repair: true,
+        ));
+        $hintKey = str_repeat('d', 64);
+        $this->post('/callback', [
+            'kind' => 'certum_review_v1',
+            'id' => 82,
+            'token' => 'demo-callback',
+            'delivery_key' => $hintKey,
+            'origin_id' => $event['origin_id'],
+            'event_id' => $event['event_id'],
+            'application_ref' => $event['application_ref'],
+        ], ['Idempotency-Key' => $hintKey])->assertOk()->assertJsonPath('data.status', 'stored');
+
+        $this->assertDatabaseCount('certum_review_quarantine', 0);
+        $this->assertDatabaseCount('certum_review_inbox', 1);
+        $this->assertDatabaseCount('certum_review_notifications', 2);
+        $this->assertDatabaseHas('certum_review_hints', [
+            'event_id' => $event['event_id'],
+            'local_order_id' => $order->id,
+        ]);
+        $this->assertNotNull(DB::table('certum_review_hints')->where('event_id', $event['event_id'])->value('consumed_at'));
     }
 
     private function setReviewUpstream(): void
