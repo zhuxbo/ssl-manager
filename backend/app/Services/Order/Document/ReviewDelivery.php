@@ -167,8 +167,7 @@ final class ReviewDelivery
     {
         $slot = ReviewEvent::hash([$delivery->user_id, $delivery->destination_sha256, $orderId]);
         $query = DB::table('certum_review_callback_slots')->where('slot', $slot);
-        DB::table('certum_review_callback_slots')->insertOrIgnore(['slot' => $slot, 'next_at' => $now]);
-        $next = $query->lockForUpdate()->value('next_at');
+        $next = ReviewState::lockedValue('certum_review_callback_slots', ['slot' => $slot], 'next_at', ['next_at' => $now]);
         $time = Carbon::parse($now, 'UTC');
         if ($next > $now) {
             return max(1, (int) ceil($time->diffInSeconds(Carbon::parse($next, 'UTC'))));

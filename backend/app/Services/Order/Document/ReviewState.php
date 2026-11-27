@@ -39,8 +39,24 @@ final class ReviewState
 
     public static function connectedAt(string $source, string $observedAt): string
     {
-        DB::table('certum_review_sources')->insertOrIgnore(['source' => $source, 'connected_at' => $observedAt]);
+        return self::lockedValue('certum_review_sources', ['source' => $source], 'connected_at', ['connected_at' => $observedAt]);
+    }
 
-        return DB::table('certum_review_sources')->where('source', $source)->lockForUpdate()->value('connected_at');
+    /**
+     * 加排他锁读取一行的某一列，行不存在时才创建。
+     *
+     * 不能对已有的行先 insertOrIgnore 再加锁：重复键会让并发事务各自持有共享锁，
+     * 随后都要升级为排他锁而互相等待，MySQL 判为死锁。
+     */
+    public static function lockedValue(string $table, array $key, string $column, array $defaults = []): mixed
+    {
+        $query = DB::table($table)->where($key);
+        $row = (clone $query)->lockForUpdate()->first([$column]);
+        if ($row === null) {
+            DB::table($table)->insertOrIgnore($key + $defaults);
+            $row = $query->lockForUpdate()->first([$column]);
+        }
+
+        return $row->{$column};
     }
 }
