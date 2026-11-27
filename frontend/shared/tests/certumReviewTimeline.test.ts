@@ -1,6 +1,33 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { groupCertumReviews } from "../src/components/certumReviewGroups.ts";
+import { createSSRApp } from "vue";
+import { compileTemplate, parse } from "vue/compiler-sfc";
+import { renderToString } from "vue/server-renderer";
+import {
+  groupCertumReviews,
+  reviewGroupTitle
+} from "../src/components/certumReviewGroups.ts";
+
+async function compileSsr(source: string, filename: string) {
+  const result = compileTemplate({
+    source,
+    filename,
+    id: "certum-review-timeline-test",
+    ssr: true,
+    ssrCssVars: []
+  });
+  assert.deepEqual(result.errors, []);
+  const code = result.code.replace(
+    /from "(vue(?:\/server-renderer)?)"/g,
+    (_, name: string) => `from ${JSON.stringify(import.meta.resolve(name))}`
+  );
+  return (
+    await import(
+      `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`
+    )
+  ).ssrRender;
+}
 
 test("同订单重签按原申请分组，当前申请独立显示", () => {
   const original = { application_ref: "original", current: false };
@@ -11,4 +38,117 @@ test("同订单重签按原申请分组，当前申请独立显示", () => {
     ["successor", [successor]],
     ["original", [original, late]]
   ]);
+});
+
+test("分组标题区分当前申请与历史申请最早事件日期", () => {
+  assert.equal(
+    reviewGroupTitle([{ current: true, time: "2026-11-27T14:35:55Z" }]),
+    "当前申请"
+  );
+
+  // 即使事件不是按时间升序排列，也取该组最早一条事件的日期
+  const expectedDate = new Date("2026-11-20T01:00:00Z");
+  const formatted = `${expectedDate.getFullYear()}/${String(expectedDate.getMonth() + 1).padStart(2, "0")}/${String(expectedDate.getDate()).padStart(2, "0")}`;
+  assert.equal(
+    reviewGroupTitle([
+      { current: false, time: "2026-11-25T10:00:00Z" },
+      { current: false, time: "2026-11-20T01:00:00Z" },
+      { current: false, time: "2026-11-22T08:00:00Z" }
+    ]),
+    `历史申请 · ${formatted}`
+  );
+
+  assert.equal(reviewGroupTitle([{ current: false, time: null }]), "历史申请");
+});
+
+test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字符", async () => {
+  const file = new URL(
+    "../src/components/CertumReviewTimeline.vue",
+    import.meta.url
+  );
+  const { descriptor } = parse(readFileSync(file, "utf8"));
+  assert.ok(descriptor.template, "缺少模板定义");
+  assert.match(
+    descriptor.styles.map(style => style.content).join("\n"),
+    /\.review-text\s*\{[^}]*white-space:\s*pre-wrap/
+  );
+
+  const currentRef = "dc75a8ad-1a7b-485e-9b15-666439f922f6";
+  const historyRef = "11111111-2222-4333-8444-555555555555";
+  const items = [
+    {
+      event_id: "evt-history-2",
+      application_ref: historyRef,
+      current: false,
+      type: "rejected",
+      state: null,
+      time: "2026-11-21T09:00:00Z",
+      customer_text: "本次证书申请已被拒绝",
+      historical: false
+    },
+    {
+      event_id: "evt-history-1",
+      application_ref: historyRef,
+      current: false,
+      type: "supplement_required",
+      state: "resolved",
+      time: "2026-11-20T01:00:00Z",
+      customer_text: "请补交地址证明。",
+      historical: false
+    },
+    {
+      event_id: "evt-current-1",
+      application_ref: currentRef,
+      current: true,
+      type: "supplement_required",
+      state: null,
+      time: "2026-11-27T14:35:55Z",
+      customer_text: "1. 请补交营业执照\n2. 请补交 <script>alert(1)</script>",
+      historical: false
+    }
+  ];
+
+  const component = {
+    components: {
+      "el-button": { template: "<button><slot /></button>" }
+    },
+    setup: () => ({
+      groups: groupCertumReviews(items),
+      reviewGroupTitle,
+      labels: {
+        accepted: "已受理",
+        supplement_required: "要求补件",
+        supplement_resolved: "已解除补件要求",
+        rejected: "申请已拒绝",
+        retracted: "审核通知已撤回"
+      },
+      states: {
+        superseded: "已替代",
+        resolved: "已解决",
+        retracted: "已撤回"
+      },
+      error: false,
+      loading: false,
+      nextAfter: null,
+      health: null,
+      admin: false,
+      load: () => {}
+    }),
+    ssrRender: await compileSsr(descriptor.template.content, file.pathname)
+  };
+
+  const html = await renderToString(createSSRApp(component));
+  assert.ok(!html.includes(currentRef), "不应显示当前申请 UUID");
+  assert.ok(!html.includes(historyRef), "不应显示历史申请 UUID");
+  assert.ok(html.includes("当前申请"));
+
+  const earliest = new Date("2026-11-20T01:00:00Z");
+  const expectedDate = `${earliest.getFullYear()}/${String(earliest.getMonth() + 1).padStart(2, "0")}/${String(earliest.getDate()).padStart(2, "0")}`;
+  assert.ok(html.includes(`历史申请 · ${expectedDate}`));
+  assert.ok(
+    html.includes(
+      '<p class="review-text">1. 请补交营业执照\n2. 请补交 &lt;script&gt;alert(1)&lt;/script&gt;</p>'
+    )
+  );
+  assert.ok(!html.includes("<script>"));
 });

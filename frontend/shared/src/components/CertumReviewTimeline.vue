@@ -10,8 +10,7 @@
     </p>
     <details v-for="[reference, application] in groups" :key="reference" open>
       <summary>
-        {{ application[0].current ? "当前申请" : "历史申请" }}
-        <small>{{ reference }}</small>
+        {{ reviewGroupTitle(application) }}
       </summary>
       <ul>
         <li v-for="event in application" :key="event.event_id">
@@ -21,7 +20,7 @@
             {{ new Date(event.time).toLocaleString() }}
           </time>
           <span v-if="event.historical">（历史补录）</span>
-          <p>{{ event.customer_text }}</p>
+          <p class="review-text">{{ event.customer_text }}</p>
           <ul v-if="admin && event.channels?.length">
             <li v-for="channel in event.channels" :key="channel.channel">
               {{ channel.channel === "mail" ? "邮件" : "回调" }} ·
@@ -46,7 +45,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { http } from "../utils";
-import { groupCertumReviews } from "./certumReviewGroups";
+import { groupCertumReviews, reviewGroupTitle } from "./certumReviewGroups";
 
 const props = defineProps<{
   orderId: string | number;
@@ -145,9 +144,12 @@ watch(
   overflow-wrap: anywhere;
 }
 
-.review-timeline time,
-.review-timeline small {
+.review-timeline time {
   margin-left: 8px;
   color: var(--el-text-color-secondary);
+}
+
+.review-timeline .review-text {
+  white-space: pre-wrap;
 }
 </style>

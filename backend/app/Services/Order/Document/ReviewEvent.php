@@ -15,6 +15,10 @@ use stdClass;
 
 final class ReviewEvent
 {
+    private const int MAX_CUSTOMER_TEXT_LENGTH = 2000;
+
+    private const string SUPPLEMENT_FALLBACK_TEXT = '请登录订单查看补件要求';
+
     public static function fromWire(array $event, int $upstreamOrderId): array
     {
         $event = Validator::make($event, [
@@ -67,10 +71,41 @@ final class ReviewEvent
 
     private static function supplementText(string $text): string
     {
-        $material = '(?:地址证明|身份证明|营业执照|授权书|手持证件照|企业登记截图|公共事业账单)';
+        $normalized = str_replace(["\r\n", "\r"], "\n", $text);
+        $lines = [];
 
-        return preg_match('/\A(?:请补(?:交|正)'.$material.'[。]?|请补交'.$material.'(?:、'.$material.')+。)\z/u', $text) === 1
-            ? $text : '请登录订单查看补件要求';
+        foreach (explode("\n", $normalized) as $line) {
+            $clean = preg_replace('/[^\P{Cc}\t]/u', '', $line) ?? '';
+            $clean = preg_replace('/\s+/u', ' ', $clean) ?? '';
+            $clean = trim($clean);
+
+            if ($clean !== '') {
+                $lines[] = $clean;
+            }
+        }
+
+        if ($lines === []) {
+            return self::SUPPLEMENT_FALLBACK_TEXT;
+        }
+
+        $kept = [];
+        $length = 0;
+
+        foreach ($lines as $line) {
+            $lineLength = mb_strlen($line, 'UTF-8');
+            $addition = $kept === [] ? $lineLength : $lineLength + 1;
+            if ($length + $addition > self::MAX_CUSTOMER_TEXT_LENGTH) {
+                break;
+            }
+            $kept[] = $line;
+            $length += $addition;
+        }
+
+        if ($kept === []) {
+            return rtrim(mb_substr($lines[0], 0, self::MAX_CUSTOMER_TEXT_LENGTH, 'UTF-8'));
+        }
+
+        return implode("\n", $kept);
     }
 
     public static function time(string $value): string

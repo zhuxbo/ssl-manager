@@ -1,0 +1,387 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\Documents;
+
+use App\Models\ApiToken;
+use App\Models\Callback;
+use App\Models\NotificationTemplate;
+use App\Services\Notification\Builders\CertumReviewNotificationBuilder;
+use App\Services\Order\Document\ReviewDelivery;
+use App\Services\Order\Document\ReviewEvent;
+use App\Services\Order\Document\ReviewPull;
+use App\Services\Order\Document\ReviewSource;
+use App\Services\Order\Document\ReviewState;
+use App\Utils\Email;
+use Database\Seeders\CertumReviewNotificationTemplateSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+use Tests\Traits\ActsAsAdmin;
+use Tests\Traits\ActsAsUser;
+use Tests\Traits\CreatesTestData;
+
+class CertumReviewTextAndTemplateTest extends TestCase
+{
+    use ActsAsAdmin, ActsAsUser, CreatesTestData, RefreshDatabase;
+
+    public function test_supplement_text_cleaning_preserves_multiline_content_and_enforces_limit(): void
+    {
+        $raw = "  1. 请补交\x00营业执照\t原件（证件号 ********1234）  \r\n\r\n\x1b   \n  2. 请补充　　加盖公章的   授权书\x0B\x0C  \r";
+        $cleaned = ReviewEvent::safeText([
+            'type' => 'supplement_required',
+            'customer_text' => $raw,
+        ]);
+
+        $this->assertSame(
+            "1. 请补交营业执照 原件（证件号 ********1234）\n2. 请补充 加盖公章的 授权书",
+            $cleaned
+        );
+
+        // 全空、空白或仅控制字符回落到固定提示
+        foreach ([null, '', "  \t\r\n \x00\x1b\x7f  "] as $empty) {
+            $this->assertSame('请登录订单查看补件要求', ReviewEvent::safeText([
+                'type' => 'supplement_required',
+                'customer_text' => $empty,
+            ]));
+        }
+
+        // 正好 2000 字符完整保留；超出 2000 字符时在行边界截断
+        $lineA = str_repeat('甲', 1000);
+        $lineB = str_repeat('乙', 999);
+        $exact = $lineA."\n".$lineB;
+        $this->assertSame(2000, mb_strlen($exact, 'UTF-8'));
+        $this->assertSame($exact, ReviewEvent::safeText([
+            'type' => 'supplement_required',
+            'customer_text' => $exact,
+        ]));
+
+        $overflow = $lineA."\n".str_repeat('乙', 1000);
+        $this->assertSame(2001, mb_strlen($overflow, 'UTF-8'));
+        $this->assertSame($lineA, ReviewEvent::safeText([
+            'type' => 'supplement_required',
+            'customer_text' => $overflow,
+        ]));
+
+        // 单行本身超出 2000 字符时兜底截断在 2000 字符内
+        $singleOverflow = ReviewEvent::safeText([
+            'type' => 'supplement_required',
+            'customer_text' => str_repeat('丙', 2100),
+        ]);
+        $this->assertSame(2000, mb_strlen($singleOverflow, 'UTF-8'));
+
+        // 其它事件类型固定文本不变
+        $this->assertSame('已受理', ReviewEvent::safeText(['type' => 'accepted', 'customer_text' => '自定义']));
+        $this->assertSame('本次证书申请已被拒绝', ReviewEvent::safeText(['type' => 'rejected', 'customer_text' => '自定义']));
+        $this->assertSame('前次审核通知已撤回', ReviewEvent::safeText(['type' => 'retracted', 'customer_text' => '自定义']));
+        $this->assertSame('补件要求已解除', ReviewEvent::safeText(['type' => 'supplement_resolved', 'customer_text' => '自定义']));
+    }
+
+    #[DataProvider('timelineRoles')]
+    public function test_adopted_text_is_consistent_across_timeline_mail_and_downstream_feed_without_changing_callback(bool $admin): void
+    {
+        $this->setReviewUpstream();
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Callback::create(['user_id' => $user->id, 'url' => 'https://8.8.8.8/callback', 'token' => 'demo-token', 'status' => 1]);
+        Queue::fake();
+
+        $rawText = " 1. 请上传清晰的\x07营业执照扫描件 \r\n\r\n 2. 请补充   加盖公章的授权书 ";
+        $expectedText = "1. 请上传清晰的营业执照扫描件\n2. 请补充 加盖公章的授权书";
+        $event = CertumReviewPullTest::event($cert->refer_id, [
+            'type' => 'supplement_required',
+            'customer_text' => $rawText,
+        ]);
+
+        $callbackBody = null;
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/review-events?*' => Http::response([
+                'code' => 1,
+                'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]],
+            ]),
+            'https://8.8.8.8/callback' => function ($request) use (&$callbackBody) {
+                $callbackBody = $request->data();
+
+                return Http::response([
+                    'code' => 1,
+                    'data' => ['delivery_key' => $callbackBody['delivery_key'], 'status' => 'stored'],
+                ]);
+            },
+        ]);
+
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+
+        // 1. 会员端 / 管理端时间线
+        $actor = $admin ? $this->actingAsAdmin() : $this->actingAsUser($user);
+        $prefix = $admin ? '/api/admin' : '/api';
+        $actor->getJson($prefix.'/order/certum-review-timeline/'.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer_text', $expectedText);
+
+        // 2. 下游 V2 接口
+        Auth::forgetGuards();
+        $token = ApiToken::createToken($user->id);
+        $this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->getJson('/api/v2/review-events?order_id='.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer_text', $expectedText);
+
+        // 4. 邮件投递：直接列出多行补件要求、不含申请标识、不含“登录查看”
+        $mail = Mockery::mock(Email::class);
+        $mail->configured = true;
+        $mail->shouldReceive('isSMTP', 'isHTML')->once();
+        $mail->shouldReceive('addAddress')->once()->with($user->email)->andReturnTrue();
+        $mail->shouldReceive('setSubject')->once()->with('证书申请需要补件');
+        $mail->shouldReceive('send')->once()->andReturnTrue();
+        $this->instance(Email::class, $mail);
+
+        $mailDeliveryId = DB::table('certum_review_notifications')->where('channel', 'mail')->value('id');
+        $callbackDeliveryId = DB::table('certum_review_notifications')->where('channel', 'callback')->value('id');
+        app(ReviewDelivery::class)->run($mailDeliveryId);
+        app(ReviewDelivery::class)->run($callbackDeliveryId);
+
+        $this->assertStringContainsString("订单 {$order->id} 的证书申请需要补充以下材料：", $mail->Body);
+        $this->assertStringContainsString('1. 请上传清晰的营业执照扫描件<br>2. 请补充 加盖公章的授权书', $mail->Body);
+        $this->assertStringContainsString('>查看订单详情</a>', $mail->Body);
+        $this->assertStringNotContainsString('登录查看订单详情', $mail->Body);
+        $this->assertStringNotContainsString($event['application_ref'], $mail->Body);
+
+        // 5. 回调内容与结构不变，不含客户文本
+        $this->assertIsArray($callbackBody);
+        $this->assertSame('certum_review_v1', $callbackBody['kind']);
+        $this->assertArrayNotHasKey('customer_text', $callbackBody);
+        $this->assertSame(
+            ['application_ref', 'delivery_key', 'event_id', 'id', 'kind', 'origin_id', 'token'],
+            array_values(Arr::sort(array_keys($callbackBody)))
+        );
+    }
+
+    public static function timelineRoles(): array
+    {
+        return [[true], [false]];
+    }
+
+    public function test_mail_templates_escape_untrusted_html_and_blade_syntax(): void
+    {
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $builder = app(CertumReviewNotificationBuilder::class);
+
+        $maliciousText = "1. 请补交 <script>alert(1)</script> 与 <b>原件</b>\n2. 请确认 {{ 1 + 1 }} 与 @php throw new \\RuntimeException('boom'); @endphp";
+        $payload = $builder->build($order, [
+            'application_ref' => '30000000-0000-4000-8000-000000000001',
+            'customer_text' => $maliciousText,
+        ], str_repeat('a', 64));
+
+        $materialsTemplate = NotificationTemplate::where('code', 'certum_materials_required')->firstOrFail();
+        $renderedMaterials = $materialsTemplate->render($payload);
+        $this->assertStringNotContainsString('<script>', $renderedMaterials);
+        $this->assertStringNotContainsString('<b>', $renderedMaterials);
+        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt; 与 &lt;b&gt;原件&lt;/b&gt;<br>2. 请确认 {{ 1 + 1 }} 与 @php throw new \RuntimeException(&#039;boom&#039;); @endphp', $renderedMaterials);
+        $this->assertStringNotContainsString('30000000-0000-4000-8000-000000000001', $renderedMaterials);
+
+        foreach (['certum_application_rejected', 'certum_review_retracted'] as $code) {
+            $template = NotificationTemplate::where('code', $code)->firstOrFail();
+            $rendered = $template->render($payload);
+            $this->assertStringContainsString("<p>订单 {$order->id}</p>", $rendered);
+            $this->assertStringContainsString('>查看订单详情</a>', $rendered);
+            $this->assertStringNotContainsString('登录查看订单详情', $rendered);
+            $this->assertStringNotContainsString('30000000-0000-4000-8000-000000000001', $rendered);
+            $this->assertStringNotContainsString('<script>', $rendered);
+        }
+    }
+
+    public function test_template_upgrade_migration_updates_only_unmodified_defaults_and_keeps_custom_templates_compatible(): void
+    {
+        $migration = require database_path('migrations/2026_11_27_000004_update_certum_review_templates.php');
+        $this->assertFalse(method_exists($migration, 'down'));
+
+        // 模拟老版本已安装的三个模板：
+        // - certum_materials_required: 完全未改动的旧默认值
+        // - certum_application_rejected: 改过标题与状态，但正文仍是旧默认值
+        // - certum_review_retracted: 管理员自定义过正文，且仍引用了 {{ $application_ref }}
+        NotificationTemplate::whereIn('code', [
+            'certum_materials_required',
+            'certum_application_rejected',
+            'certum_review_retracted',
+        ])->delete();
+
+        NotificationTemplate::create([
+            'code' => 'certum_materials_required',
+            'name' => '证书申请需要补件',
+            'content' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_CONTENT,
+            'variables' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES,
+            'status' => 1,
+        ]);
+        NotificationTemplate::create([
+            'code' => 'certum_application_rejected',
+            'name' => '自定义拒绝标题',
+            'content' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_CONTENT,
+            'variables' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES,
+            'status' => 0,
+        ]);
+        $customContent = '<p>自定义撤回通知：订单 {{ $order_id }} / 申请 {{ $application_ref }} / {{ $review_action }}</p>';
+        NotificationTemplate::create([
+            'code' => 'certum_review_retracted',
+            'name' => '证书审核通知已撤回',
+            'content' => $customContent,
+            'variables' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES,
+            'status' => 1,
+        ]);
+
+        // 重复执行迁移保持幂等
+        $migration->up();
+        $migration->up();
+
+        $defaults = collect(app(CertumReviewNotificationTemplateSeeder::class)->notificationTemplateDefaults())
+            ->keyBy('code');
+
+        $materials = NotificationTemplate::where('code', 'certum_materials_required')->firstOrFail();
+        $this->assertSame($defaults['certum_materials_required']['content'], $materials->content);
+        $this->assertSame(['order_id', 'review_action', 'detail_url'], $materials->variables);
+
+        $rejected = NotificationTemplate::where('code', 'certum_application_rejected')->firstOrFail();
+        $this->assertSame($defaults['certum_application_rejected']['content'], $rejected->content);
+        $this->assertSame('自定义拒绝标题', $rejected->name);
+        $this->assertSame(0, $rejected->status);
+        $this->assertSame(['order_id', 'review_action', 'detail_url'], $rejected->variables);
+
+        $retracted = NotificationTemplate::where('code', 'certum_review_retracted')->firstOrFail();
+        $this->assertSame($customContent, $retracted->content);
+        $this->assertSame(CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES, $retracted->variables);
+
+        // 自定义模板仍引用 application_ref 时正常渲染不报错
+        $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $payload = app(CertumReviewNotificationBuilder::class)->build($order, [
+            'application_ref' => '30000000-0000-4000-8000-000000000099',
+            'customer_text' => '前次审核通知已撤回',
+        ], str_repeat('b', 64));
+        $renderedCustom = $retracted->render($payload);
+        $this->assertStringContainsString('30000000-0000-4000-8000-000000000099', $renderedCustom);
+    }
+
+    public function test_replay_of_pre_upgrade_fallback_event_is_not_quarantined_and_keeps_historical_text(): void
+    {
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Queue::fake();
+
+        $wireEvent = CertumReviewPullTest::event($cert->refer_id, [
+            'type' => 'supplement_required',
+            'customer_text' => "1. 请补交营业执照原件\n2. 请补交授权书",
+        ]);
+        $source = ReviewSource::identity();
+        $wireDigest = ReviewEvent::hash(Arr::except($wireEvent, ['order_seq', 'order_id', 'refer_id', 'via', 'notify']));
+
+        // 模拟升级前旧版 M 收下该事件时：payload_sha256 为线协议原文摘要，payload.customer_text 存的是旧固定提示
+        DB::table('certum_review_bindings')->insert([
+            'source' => $source,
+            'upstream_order_id' => 82,
+            'application_ref' => $wireEvent['application_ref'],
+            'origin_id' => $wireEvent['origin_id'],
+            'local_order_id' => $order->id,
+            'local_cert_id' => $cert->id,
+            'upstream_refer_id' => $cert->refer_id,
+            'downstream_refer_id' => null,
+        ]);
+        DB::table('certum_review_order_streams')->insert(['order_id' => $order->id, 'through' => 1]);
+        $storedPayload = $wireEvent;
+        $storedPayload['customer_text'] = '请登录订单查看补件要求';
+        DB::table('certum_review_inbox')->insert([
+            'origin_id' => $wireEvent['origin_id'],
+            'event_id' => $wireEvent['event_id'],
+            'application_ref' => $wireEvent['application_ref'],
+            'seq' => 1,
+            'source' => $source,
+            'upstream_order_id' => 82,
+            'local_order_id' => $order->id,
+            'local_cert_id' => $cert->id,
+            'order_seq' => 1,
+            'payload_sha256' => $wireDigest,
+            'payload' => json_encode($storedPayload, JSON_THROW_ON_ERROR),
+            'status' => 'projected',
+            'notify' => true,
+            'received_at' => now('UTC')->format('Y-m-d H:i:s.u'),
+        ]);
+
+        // 升级后上游重发同一事件（带原文）
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/review-events?*' => Http::response([
+                'code' => 1,
+                'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$wireEvent]],
+            ]),
+        ]);
+
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+
+        // 不判冲突、不隔离，且保留历史固定提示不回填
+        $this->assertDatabaseCount('certum_review_quarantine', 0);
+        $this->assertDatabaseHas('certum_review_inbox', [
+            'event_id' => $wireEvent['event_id'],
+            'status' => 'projected',
+        ]);
+        $row = DB::table('certum_review_inbox')->where('event_id', $wireEvent['event_id'])->first();
+        $this->assertSame('请登录订单查看补件要求', json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR)['customer_text']);
+    }
+
+    public function test_legacy_upstream_fallback_and_standard_phrase_still_display_normally(): void
+    {
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        Queue::fake();
+
+        $fallback = CertumReviewPullTest::event($cert->refer_id, [
+            'seq' => 1,
+            'order_seq' => 1,
+            'event_id' => '10000000-0000-4000-8000-000000000011',
+            'type' => 'supplement_required',
+            'customer_text' => '请登录订单查看补件要求',
+        ]);
+        $standard = CertumReviewPullTest::event($cert->refer_id, [
+            'seq' => 2,
+            'order_seq' => 2,
+            'event_id' => '10000000-0000-4000-8000-000000000012',
+            'type' => 'supplement_required',
+            'customer_text' => '请补交地址证明。',
+        ]);
+
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/review-events?*' => Http::response([
+                'code' => 1,
+                'data' => ['through' => 2, 'next_after' => 2, 'has_more' => false, 'items' => [$fallback, $standard]],
+            ]),
+        ]);
+
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+
+        $this->actingAsUser($user)
+            ->getJson('/api/order/certum-review-timeline/'.$order->id)
+            ->assertOk()
+            ->assertJsonPath('data.items.0.customer_text', '请登录订单查看补件要求')
+            ->assertJsonPath('data.items.1.customer_text', '请补交地址证明。');
+    }
+
+    private function setReviewUpstream(): void
+    {
+        Cache::forever('setting:group_name:ca', ['url' => 'https://upstream.example/api/v2', 'token' => 'example-test-token']);
+        ReviewState::connectedAt(ReviewSource::identity(), now('UTC')->format('Y-m-d H:i:s.u'));
+    }
+}
