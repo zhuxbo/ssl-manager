@@ -125,7 +125,7 @@ test('证书链门禁已有 issuer 且同值命中健康哈希时 O(1) 短路不
     ]);
     Chain::create([
         'common_name' => $g5['issuer'],
-        'intermediate_cert' => $disordered,
+        'intermediate_cert' => str_replace("\n", "\r\n", $disordered),
     ]);
     // 故意把乱序链标为已确证健康，用于证明命中同值快路径 1 时直接短路、不再走 inspectChain 与自愈
     ChainVerifier::markHealthy($g5['issuer'], trim($disordered));
@@ -231,10 +231,11 @@ test('证书链门禁已有 issuer 且存量链失效但新链不合法时放弃
 
 test('证书链门禁 ok 保留原数据、标记健康且不告警', function () {
     $issuer = 'Probe OK CA '.bin2hex(random_bytes(4));
+    $incoming = "ca\n";
     $verifier = Mockery::mock(ChainVerifier::class);
     $verifier->shouldReceive('verifyIssued')
         ->once()
-        ->with('leaf', 'ca', 'rsa')
+        ->with('leaf', $incoming, 'rsa')
         ->andReturn('ok');
     $verifier->shouldReceive('lastOutput')->once()->andReturn('leaf.pem: OK');
     app()->instance(ChainVerifier::class, $verifier);
@@ -243,7 +244,7 @@ test('证书链门禁 ok 保留原数据、标记健康且不告警', function (
     app()->instance(SystemAlert::class, $alert);
     $data = [
         'cert' => 'leaf',
-        'intermediate_cert' => 'ca',
+        'intermediate_cert' => $incoming,
         'issuer' => $issuer,
         'encryption_alg' => 'rsa',
     ];
@@ -253,14 +254,14 @@ test('证书链门禁 ok 保留原数据、标记健康且不告警', function (
     expect($replaceChain)->toBeFalse()
         ->and($data)->toBe([
             'cert' => 'leaf',
-            'intermediate_cert' => 'ca',
+            'intermediate_cert' => $incoming,
             'issuer' => $issuer,
             'encryption_alg' => 'rsa',
         ])
         ->and(ChainVerifier::isMarkedHealthy($issuer, 'ca'))->toBeTrue();
 });
 
-test('证书链门禁 verifyIssued 为 ok 但顺序检查为 bad 时降级拒写并告警', function () {
+test('证书链门禁 verifyIssued 为 ok 但顺序检查为 bad 时降级拒写并告警', function (string $output, string $expectedDiagnostic) {
     Log::spy();
     $sharedCn = 'Order Invalid CA '.bin2hex(random_bytes(4));
     $chain = $this->makeRsaChain('order-invalid.example.com', $sharedCn);
@@ -272,7 +273,7 @@ test('证书链门禁 verifyIssued 为 ok 但顺序检查为 bad 时降级拒写
         ->once()
         ->with($chain['leaf'], $wrongCaNormalized, 'rsa')
         ->andReturn('ok');
-    $verifier->shouldReceive('lastOutput')->once()->andReturn('leaf.pem: OK');
+    $verifier->shouldReceive('lastOutput')->once()->andReturn($output);
     app()->instance(ChainVerifier::class, $verifier);
 
     $alert = Mockery::mock(SystemAlert::class);
@@ -308,10 +309,46 @@ test('证书链门禁 verifyIssued 为 ok 但顺序检查为 bad 时降级拒写
         [
             'order_id' => 789,
             'issuer' => $sharedCn,
-            'openssl_output' => 'leaf.pem: OK (chain order invalid)',
+            'openssl_output' => $expectedDiagnostic,
         ]
     );
-});
+})->with([
+    '保留验签器已有诊断' => ['leaf.pem: OK', 'leaf.pem: OK (chain order invalid)'],
+    '没有验签器诊断时说明拒写原因' => ['', 'chain order invalid'],
+]);
+
+test('存量 SM2 链乱序时只接受经外部验签确认的替换链', function (string $verdict) {
+    Log::spy();
+    $chain = $this->makeSm2Chain('replace-sm2.example.com');
+    [, , $wrongFirstCert] = $this->makeRsaCa('Unrelated Stored CA');
+    $stored = $wrongFirstCert.$chain['ca'];
+    $row = Chain::create(['common_name' => $chain['issuer'], 'intermediate_cert' => $stored]);
+    $verifier = Mockery::mock(ChainVerifier::class);
+    $verifier->shouldReceive('verifyIssued')->once()
+        ->with($chain['leaf'], $chain['ca'], 'SM2')->andReturn($verdict);
+    app()->instance(ChainVerifier::class, $verifier);
+
+    $data = [
+        'cert' => $chain['leaf'],
+        'issuer' => $chain['issuer'],
+        'intermediate_cert' => $chain['ca'],
+        'encryption_alg' => 'SM2',
+    ];
+    $replace = invokeIntermediateChainGuard(mutationProbeOrder(), $data);
+
+    if ($verdict === 'ok') {
+        expect($replace)->toBeTrue()
+            ->and($data['intermediate_cert'])->toBe($chain['ca'])
+            ->and(ChainVerifier::isMarkedHealthy($chain['issuer'], trim($chain['ca'])))->toBeTrue();
+        Log::shouldHaveReceived('warning')->once();
+    } else {
+        expect($replace)->toBeFalse()
+            ->and($data)->not->toHaveKey('intermediate_cert')
+            ->and(ChainVerifier::isMarkedHealthy($chain['issuer'], trim($chain['ca'])))->toBeFalse();
+        Log::shouldNotHaveReceived('warning');
+    }
+    expect($row->fresh()->intermediate_cert)->toBe($stored);
+})->with(['ok', 'bad', 'unverifiable']);
 
 test('证书链门禁 bad 删除中间证书并精确记录日志和告警', function () {
     Log::spy();
