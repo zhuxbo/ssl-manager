@@ -10,7 +10,6 @@ use App\Services\Notification\Builders\CertIssuedNotificationBuilder;
 use App\Services\Notification\Builders\CertRenewCancelledNotificationBuilder;
 use App\Services\Notification\Builders\CertRenewStalledNotificationBuilder;
 use App\Services\Notification\Builders\CertRevokedNotificationBuilder;
-use App\Services\Notification\Builders\CertumReviewDispatchNotificationBuilder;
 use App\Services\Notification\Builders\DefaultNotificationBuilder;
 use App\Services\Notification\Builders\FinanceAuditNotificationBuilder;
 use App\Services\Notification\Builders\SecurityNotificationBuilder;
@@ -70,10 +69,6 @@ return [
         // 通用运维/健康告警（admin-only，E1/E3~E5 监控与 F/G/H 复用）：专用 Builder 对 details
         // 做标量化 + 敏感键 denylist + PEM 掩码/截断，携密不入库；显式不回落 DefaultNotificationBuilder
         'system_alert' => SystemAlertNotificationBuilder::class,
-        // Certum 文档审核通知（后台重发与测试发送复用渲染边界安全包装，落库仍保持原文字符串）
-        'certum_materials_required' => CertumReviewDispatchNotificationBuilder::class,
-        'certum_application_rejected' => CertumReviewDispatchNotificationBuilder::class,
-        'certum_review_retracted' => CertumReviewDispatchNotificationBuilder::class,
     ],
 
     'default_builder' => DefaultNotificationBuilder::class,

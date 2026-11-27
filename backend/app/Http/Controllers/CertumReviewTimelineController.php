@@ -79,15 +79,20 @@ final class CertumReviewTimelineController
         $earliestTimes = [];
         if ($applicationRefs->isNotEmpty()) {
             $earliestUtc = [];
+            // 只在数据库内提取 occurred_at / observed_at 标量时间并去重，不读取完整 payload 正文；
+            // 因上游时间字符串可能混用时区偏移或微秒精度，取回后再按 UTC 微秒精确比较最小值。
+            $displayTimeSql = "COALESCE(NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.occurred_at')), 'null'), ''), NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.observed_at')), 'null'), ''))";
             $applicationRows = DB::table('certum_review_inbox')
                 ->where('local_order_id', $order->id)
                 ->where('status', 'projected')
                 ->whereIn('application_ref', $applicationRefs)
-                ->get(['application_ref', 'payload']);
+                ->select('application_ref')
+                ->selectRaw($displayTimeSql.' as display_time')
+                ->distinct()
+                ->cursor();
 
             foreach ($applicationRows as $applicationRow) {
-                $event = json_decode($applicationRow->payload, true, flags: JSON_THROW_ON_ERROR);
-                $rawTime = $event['occurred_at'] ?? $event['observed_at'] ?? null;
+                $rawTime = $applicationRow->display_time;
                 if (! is_string($rawTime) || $rawTime === '') {
                     continue;
                 }

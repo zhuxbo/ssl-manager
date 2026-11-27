@@ -73,9 +73,11 @@ final class ReviewEvent
 
         foreach (explode("\n", $text) as $line) {
             // 与 Gateway ReviewEventFacts::customerText 保持同一字符类：
-            // 去除 Cc 中除 U+0009-U+000D 与 U+0085 外的控制字符，以及双向排版控制符（U+061C、U+200E、U+200F、U+202A-U+202E、U+2066-U+2069），
+            // 去除 Cc 中除 U+0009-U+000D 与 U+0085 外的控制字符，以及双向排版控制符（U+061C、U+200E、U+200F、U+202A-U+202E、U+2066-U+2069）；
+            // 将 ASCII 尖括号替换为全角形式（< -> ＜、> -> ＞），避免在任意邮件模板中形成 HTML 标签；
             // 再将 Unicode 空白折叠为单个 ASCII 空格。
             $clean = preg_replace('/[\x00-\x08\x0E-\x1F\x7F-\x{0084}\x{0086}-\x{009F}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $line) ?? '';
+            $clean = strtr($clean, ['<' => '＜', '>' => '＞']);
             $clean = trim(preg_replace('/[\p{Z}\x09-\x0D\x{0085}]+/u', ' ', $clean) ?? '');
 
             if ($clean !== '') {
