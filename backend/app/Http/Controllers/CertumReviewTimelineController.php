@@ -81,7 +81,9 @@ final class CertumReviewTimelineController
             $earliestUtc = [];
             // 只在数据库内提取 occurred_at / observed_at 标量时间并去重，不读取完整 payload 正文；
             // 因上游时间字符串可能混用时区偏移或微秒精度，取回后再按 UTC 微秒精确比较最小值。
-            $displayTimeSql = "COALESCE(NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.occurred_at')), 'null'), ''), NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.observed_at')), 'null'), ''))";
+            // 回退口径与条目的 `occurred_at ?? observed_at` 一致：仅在发生时间缺失或为 JSON null 时取观察时间；
+            // 空字符串不回退，由下方循环跳过，避免组标题出现任何条目都未展示的日期。
+            $displayTimeSql = "COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.occurred_at')), 'null'), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.observed_at')), 'null'))";
             $applicationRows = DB::table('certum_review_inbox')
                 ->where('local_order_id', $order->id)
                 ->where('status', 'projected')

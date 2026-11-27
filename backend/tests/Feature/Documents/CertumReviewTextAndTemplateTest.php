@@ -806,8 +806,9 @@ class CertumReviewTextAndTemplateTest extends TestCase
                 'event_id' => sprintf('10000000-0000-4000-8000-%012d', $seq),
                 'application_ref' => $historyRef,
                 'type' => 'supplement_required',
-                'occurred_at' => $isEarliestOnPageTwo ? '2026-11-20T01:00:00Z' : null,
-                'observed_at' => $isEarliestOnPageTwo ? '2026-11-21T09:00:00Z' : '2026-11-21T08:00:00Z',
+                // 第 2 条的发生时间为空字符串：条目展示为空，其更早的观察时间不得成为整组最早时间
+                'occurred_at' => $isEarliestOnPageTwo ? '2026-11-20T01:00:00Z' : ($seq === 2 ? '' : null),
+                'observed_at' => $isEarliestOnPageTwo ? '2026-11-21T09:00:00Z' : ($seq === 2 ? '2020-01-01T12:00:00Z' : '2026-11-21T08:00:00Z'),
                 'recorded_at' => '2026-11-21T09:01:00Z',
                 'customer_text' => '补件要求 '.$seq,
                 'historical' => $isEarliestOnPageTwo,
@@ -872,6 +873,7 @@ class CertumReviewTextAndTemplateTest extends TestCase
             ->assertJsonCount(50, 'data.items')
             ->assertJsonPath('data.next_after', 50)
             ->assertJsonPath('data.items.0.time', '2026-11-21T08:00:00Z')
+            ->assertJsonPath('data.items.1.time', '')
             ->assertJsonPath('data.application_earliest_times.'.$historyRef, '2026-11-20T01:00:00Z');
         $queries = array_column(DB::getQueryLog(), 'query');
         DB::disableQueryLog();
