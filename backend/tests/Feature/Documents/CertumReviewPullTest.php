@@ -607,6 +607,35 @@ class CertumReviewPullTest extends TestCase
         $this->assertSame(0, $user->notifications()->count());
     }
 
+    public function test_progress_upgrade_keeps_previously_projected_acceptance_silent(): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $event = self::event($cert->refer_id, ['type' => 'accepted', 'notify' => false]);
+        Queue::fake();
+        Http::fake(['*/review-events?*' => Http::response(self::progressPage([$event]))]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+
+        // 旧版会保留受理事件的 notify 标记，但不会创建投递记录。
+        $row = DB::table('certum_review_inbox')->where('event_id', $event['event_id'])->where('status', 'projected');
+        $this->assertSame(1, $row->update(['notify' => true]));
+        $this->assertDatabaseMissing('certum_review_notifications', ['event_id' => $event['event_id']]);
+
+        $migration = require database_path('migrations/2026_12_01_000001_install_certum_review_progress_templates.php');
+        $migration->up();
+
+        $token = ApiToken::createToken($user->id);
+        $this->getJson('/api/v2/review-events?order_id='.$order->id.'&limit=1', ['Authorization' => 'Bearer '.$token])
+            ->assertOk()
+            ->assertJsonPath('data.items.0.event_id', $event['event_id'])
+            ->assertJsonPath('data.items.0.notify', false);
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $event['event_id'], 'status' => 'projected', 'notify' => false]);
+        $this->assertDatabaseMissing('certum_review_notifications', ['event_id' => $event['event_id']]);
+    }
+
     #[DataProvider('inactiveReviewProgress')]
     public function test_stale_review_progress_never_notifies(string $type, string $condition): void
     {
@@ -663,8 +692,8 @@ class CertumReviewPullTest extends TestCase
     public static function reviewProgressTypes(): array
     {
         return [
-            ['accepted', 'certum_materials_accepted', 'certum_supplement_resolved', '订单材料已审核通过并提交 CA'],
-            ['supplement_resolved', 'certum_supplement_resolved', 'certum_materials_accepted', '补充材料已审核通过并提交 CA'],
+            ['accepted', 'certum_materials_accepted', 'certum_supplement_resolved', '材料已审核并提交 CA'],
+            ['supplement_resolved', 'certum_supplement_resolved', 'certum_materials_accepted', '补件要求已解除'],
         ];
     }
 

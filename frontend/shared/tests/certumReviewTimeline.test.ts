@@ -224,7 +224,7 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
       type: "accepted",
       state: null,
       time: "2026-11-27T15:00:00Z",
-      customer_text: "订单材料已审核通过并提交 CA",
+      customer_text: "材料已审核并提交 CA",
       historical: false
     },
     {
@@ -234,7 +234,7 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
       type: "supplement_resolved",
       state: null,
       time: "2026-11-27T16:00:00Z",
-      customer_text: "补充材料已审核通过并提交 CA",
+      customer_text: "补件要求已解除",
       historical: false
     }
   ];
@@ -285,10 +285,10 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
   assert.ok(!html.includes("<script>"));
   assert.match(
     html,
-    /<strong>订单材料已受理<\/strong>.*订单材料已审核通过并提交 CA/s
+    /<strong>订单材料已受理<\/strong>.*材料已审核并提交 CA/s
   );
   assert.match(
     html,
-    /<strong>补充材料已受理<\/strong>.*补充材料已审核通过并提交 CA/s
+    /<strong>补件要求已解除<\/strong>.*补件要求已解除/s
   );
 });

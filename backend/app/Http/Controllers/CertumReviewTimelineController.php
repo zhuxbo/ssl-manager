@@ -66,11 +66,7 @@ final class CertumReviewTimelineController
                 'target_event_id' => $event['target_event_id'],
                 'time' => $event['occurred_at'] ?? $event['observed_at'],
                 'historical' => $event['historical'],
-                'customer_text' => match ($event['type']) {
-                    'accepted' => '订单材料已审核通过并提交 CA',
-                    'supplement_resolved' => '补充材料已审核通过并提交 CA',
-                    default => $event['customer_text'],
-                },
+                'customer_text' => $event['type'] === 'accepted' ? '材料已审核并提交 CA' : $event['customer_text'],
             ];
             if ($admin) {
                 $view['channels'] = $delivery->get($row->id, []);

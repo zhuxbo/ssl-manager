@@ -219,8 +219,8 @@ class CertumReviewTextAndTemplateTest extends TestCase
     public function test_progress_templates_are_installed_by_migration_and_escape_variables(): void
     {
         $templates = [
-            'certum_materials_accepted' => ['订单材料已审核通过', '您的订单 &lt;123&gt; 的申请材料已审核通过并提交 CA，请留意 CA 的后续通知。'],
-            'certum_supplement_resolved' => ['补充材料已审核通过', '您为订单 &lt;123&gt; 补充的材料已审核通过并提交 CA。'],
+            'certum_materials_accepted' => ['订单材料已审核并提交 CA', '您的订单 &lt;123&gt; 的申请材料已审核通过并提交 CA，请留意 CA 的后续通知。'],
+            'certum_supplement_resolved' => ['补充材料已审核并提交 CA', '您为订单 &lt;123&gt; 补充的材料已审核通过并提交 CA。'],
         ];
 
         foreach ($templates as $code => [$title, $sentence]) {
