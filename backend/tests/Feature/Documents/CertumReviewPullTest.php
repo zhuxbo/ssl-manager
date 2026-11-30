@@ -503,7 +503,10 @@ class CertumReviewPullTest extends TestCase
         Queue::fake();
 
         $event = self::event($refer, ['type' => $type, 'customer_text' => '请补交地址证明。']);
-        $original = ['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]];
+        $items = $this->withReviewTarget($event);
+        $event = end($items);
+        $through = count($items);
+        $original = ['code' => 1, 'data' => ['through' => $through, 'next_after' => $through, 'has_more' => false, 'items' => $items]];
         $current = $original;
         $callbacks = [];
         Http::preventStrayRequests();
@@ -511,9 +514,7 @@ class CertumReviewPullTest extends TestCase
             '*/review-events?*' => function ($request) use (&$current) {
                 parse_str(parse_url($request->url(), PHP_URL_QUERY), $query);
                 $page = $current;
-                if ((int) $query['after'] === 1) {
-                    $page['data']['items'] = [];
-                }
+                $page['data']['items'] = array_slice($page['data']['items'], (int) $query['after']);
 
                 return Http::response($page);
             },
@@ -539,8 +540,12 @@ class CertumReviewPullTest extends TestCase
         $this->deliverForAccount($firstUser->id);
         $token = ApiToken::createToken($firstUser->id);
         $current = $this->getJson('/api/v2/review-events?order_id='.$first->id, ['Authorization' => 'Bearer '.$token])->assertOk()->json();
-        $this->assertTrue($current['data']['items'][0]['notify']);
-        $this->assertSame($first->id, $current['data']['items'][0]['order_id']);
+        $downstream = $current['data']['items'][$through - 1];
+        $this->assertTrue($downstream['notify']);
+        $this->assertSame($first->id, $downstream['order_id']);
+        $this->assertSame($event['seq'], $downstream['seq']);
+        $this->assertSame($event['target_event_id'], $downstream['target_event_id']);
+        $this->assertEqualsCanonicalizing(array_keys($event), array_keys($downstream));
 
         // Simulate the independent second instance installing an empty ledger from its upstream API.
         foreach (['inbox', 'bindings', 'cursors', 'order_streams', 'state', 'notifications'] as $table) {
@@ -549,7 +554,7 @@ class CertumReviewPullTest extends TestCase
         Cache::put('setting:group_name:ca', ['url' => 'https://first-manager.example/api/v2', 'token' => $token], 60);
         ReviewState::connectedAt(ReviewSource::identity(), now('UTC')->format('Y-m-d H:i:s.u'));
         $firstCert->update(['refer_id' => 'original-instance-refer']);
-        $this->createTestCert($second, ['api_id' => (string) $first->id, 'refer_id' => $refer, 'status' => 'processing']);
+        $this->createTestCert($second, ['api_id' => (string) $first->id, 'refer_id' => $refer, 'status' => 'approving']);
         $this->assertSame('done', $pull->page($second->id, $first->id));
         $this->assertSame('done', $pull->page($second->id, $first->id));
         $this->deliverForAccount($secondUser->id);
@@ -564,7 +569,136 @@ class CertumReviewPullTest extends TestCase
 
     public static function notificationTypes(): array
     {
-        return [['supplement_required'], ['rejected']];
+        return [['supplement_required'], ['rejected'], ['accepted'], ['supplement_resolved']];
+    }
+
+    #[DataProvider('reviewProgressTypes')]
+    public function test_review_progress_rechecks_current_certificate_and_email_preference(string $type, string $code, string $otherCode, string $timelineText): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $items = $this->withReviewTarget(self::event($cert->refer_id, ['type' => $type]));
+        $eventIndex = count($items) - 1;
+        $event = $items[$eventIndex];
+        Queue::fake();
+        Http::fake(['*/review-events?*' => Http::response(self::progressPage($items))]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+        $deliveryId = DB::table('certum_review_notifications')->where('event_id', $event['event_id'])->where('channel', 'mail')->value('id');
+        $this->assertNotNull($deliveryId);
+
+        $token = ApiToken::createToken($user->id);
+        $feed = fn () => $this->getJson('/api/v2/review-events?order_id='.$order->id, ['Authorization' => 'Bearer '.$token])->assertOk();
+        $cert->update(['status' => 'approving']);
+        $feed()->assertJsonPath("data.items.$eventIndex.notify", true);
+        $this->actingAsUser($user)->getJson('/api/order/certum-review-timeline/'.$order->id)
+            ->assertOk()->assertJsonPath("data.items.$eventIndex.type", $type)
+            ->assertJsonPath("data.items.$eventIndex.customer_text", $timelineText);
+
+        $this->getJson('/api/setting/notification-preferences')->assertOk()
+            ->assertJsonPath("data.$code", true)->assertJsonPath("data.$otherCode", true);
+        $this->putJson('/api/setting/notification-preferences', [$code => false])->assertOk()
+            ->assertJsonPath("data.$code", false)->assertJsonPath("data.$otherCode", true);
+        $feed()->assertJsonPath("data.items.$eventIndex.notify", true);
+        app(ReviewDelivery::class)->run($deliveryId);
+        $this->assertDatabaseHas('certum_review_notifications', ['id' => $deliveryId, 'status' => 'skipped_preference']);
+        $this->assertSame(0, $user->notifications()->count());
+    }
+
+    #[DataProvider('inactiveReviewProgress')]
+    public function test_stale_review_progress_never_notifies(string $type, string $condition): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $items = $this->withReviewTarget(self::event($cert->refer_id, ['type' => $type, 'notify' => $condition !== 'silent']));
+        $eventIndex = count($items) - 1;
+        $eventId = $items[$eventIndex]['event_id'];
+        $templateCode = $type === 'accepted' ? 'certum_materials_accepted' : 'certum_supplement_resolved';
+        if ($condition === 'silent') {
+            NotificationTemplate::where('code', $templateCode)->delete();
+        }
+        Queue::fake();
+        Http::fake([
+            '*/review-events?*' => function () use (&$items) {
+                return Http::response(self::progressPage($items));
+            },
+        ]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $eventId, 'status' => 'projected']);
+
+        if ($condition === 'active') {
+            $cert->update(['status' => 'active']);
+        } elseif ($condition === 'previous') {
+            $this->createTestCert($order, ['api_id' => '83', 'status' => 'processing', 'last_cert_id' => $cert->id]);
+        }
+
+        if ($condition === 'silent') {
+            $migration = require database_path('migrations/2026_12_01_000001_install_certum_review_progress_templates.php');
+            $migration->up();
+            $this->assertDatabaseHas('notification_templates', ['code' => $templateCode, 'status' => 1]);
+            // 即使升级后上游重放时打开 notify，原投影的静默决定也要保留。
+            $items[$eventIndex]['notify'] = true;
+            DB::table('certum_review_cursors')->where('local_order_id', $order->id)->delete();
+            $this->assertSame('done', $pull->page($order->id, 82));
+            $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $eventId, 'status' => 'projected', 'notify' => false]);
+            $this->assertDatabaseMissing('certum_review_notifications', ['event_id' => $eventId]);
+        } else {
+            $deliveryId = DB::table('certum_review_notifications')->where('event_id', $eventId)->where('channel', 'mail')->value('id');
+            $this->assertNotNull($deliveryId);
+            app(ReviewDelivery::class)->run($deliveryId);
+            $this->assertDatabaseHas('certum_review_notifications', ['id' => $deliveryId, 'status' => 'skipped_inactive']);
+        }
+        $token = ApiToken::createToken($user->id);
+        $this->getJson('/api/v2/review-events?order_id='.$order->id, ['Authorization' => 'Bearer '.$token])
+            ->assertOk()->assertJsonPath("data.items.$eventIndex.notify", false);
+        $this->assertSame(0, $user->notifications()->count());
+    }
+
+    public static function reviewProgressTypes(): array
+    {
+        return [
+            ['accepted', 'certum_materials_accepted', 'certum_supplement_resolved', '订单材料已审核通过并提交 CA'],
+            ['supplement_resolved', 'certum_supplement_resolved', 'certum_materials_accepted', '补充材料已审核通过并提交 CA'],
+        ];
+    }
+
+    public static function inactiveReviewProgress(): array
+    {
+        return [
+            ['accepted', 'active'],
+            ['accepted', 'previous'],
+            ['accepted', 'silent'],
+            ['supplement_resolved', 'active'],
+            ['supplement_resolved', 'previous'],
+            ['supplement_resolved', 'silent'],
+        ];
+    }
+
+    private static function progressPage(array $items): array
+    {
+        return ['code' => 1, 'data' => [
+            'through' => count($items), 'next_after' => count($items), 'has_more' => false, 'items' => $items,
+        ]];
+    }
+
+    private function withReviewTarget(array $event): array
+    {
+        if ($event['type'] !== 'supplement_resolved') {
+            return [$event];
+        }
+        $target = array_replace($event, [
+            'type' => 'supplement_required',
+            'event_id' => '10000000-0000-4000-8000-000000000004',
+            'notify' => false,
+        ]);
+
+        return [$target, array_replace($event, ['order_seq' => 2, 'seq' => 2, 'target_event_id' => $target['event_id']])];
     }
 
     private function deliverForAccount(int $userId): void

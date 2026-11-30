@@ -1,3 +1,11 @@
+export const reviewEventLabels = {
+  accepted: "订单材料已受理",
+  supplement_required: "要求补件",
+  supplement_resolved: "补充材料已受理",
+  rejected: "申请已拒绝",
+  retracted: "审核通知已撤回"
+};
+
 function eventTime(event: { time?: string | null }): number {
   const timestamp = event.time ? Date.parse(event.time) : Number.NaN;
   return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp;

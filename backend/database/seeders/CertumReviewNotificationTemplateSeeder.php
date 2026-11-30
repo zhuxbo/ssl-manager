@@ -27,6 +27,11 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
 
     public function notificationTemplateDefaults(): array
     {
+        return [...$this->originalTemplateDefaults(), ...$this->progressTemplateDefaults()];
+    }
+
+    private function originalTemplateDefaults(): array
+    {
         // review_action 为来自上游的纯文本：自定义模板应使用转义输出（{{ $review_action }}），不要放入 HTML 属性中。
         $materialsContent = <<<'BLADE'
             <p>订单 {{ $order_id }} 的证书申请需要补充以下材料：</p>
@@ -67,9 +72,45 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
         ];
     }
 
+    private function progressTemplateDefaults(): array
+    {
+        return [
+            [
+                'code' => 'certum_materials_accepted',
+                'name' => '订单材料已审核通过',
+                'content' => <<<'BLADE'
+                    <p>您的订单 {{ $order_id }} 的申请材料已审核通过并提交 CA，请留意 CA 的后续通知。</p>
+                    <p><a href="{{ $detail_url }}">查看订单详情</a></p>
+                    BLADE,
+                'variables' => ['order_id', 'detail_url'],
+                'status' => 1,
+            ],
+            [
+                'code' => 'certum_supplement_resolved',
+                'name' => '补充材料已审核通过',
+                'content' => <<<'BLADE'
+                    <p>您为订单 {{ $order_id }} 补充的材料已审核通过并提交 CA。</p>
+                    <p><a href="{{ $detail_url }}">查看订单详情</a></p>
+                    BLADE,
+                'variables' => ['order_id', 'detail_url'],
+                'status' => 1,
+            ],
+        ];
+    }
+
     public function run(): void
     {
-        foreach ($this->notificationTemplateDefaults() as $template) {
+        $this->install($this->notificationTemplateDefaults());
+    }
+
+    public function installProgressTemplates(): void
+    {
+        $this->install($this->progressTemplateDefaults());
+    }
+
+    private function install(array $templates): void
+    {
+        foreach ($templates as $template) {
             NotificationTemplate::firstOrCreate(['code' => $template['code']], $template);
         }
     }
@@ -80,7 +121,7 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
      */
     public function upgradeUnmodifiedLegacyDefaults(): void
     {
-        foreach ($this->notificationTemplateDefaults() as $default) {
+        foreach ($this->originalTemplateDefaults() as $default) {
             DB::transaction(function () use ($default): void {
                 $template = NotificationTemplate::query()
                     ->where('code', $default['code'])

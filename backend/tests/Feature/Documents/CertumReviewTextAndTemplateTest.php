@@ -216,6 +216,28 @@ class CertumReviewTextAndTemplateTest extends TestCase
         return [[true], [false]];
     }
 
+    public function test_progress_templates_are_installed_by_migration_and_escape_variables(): void
+    {
+        $templates = [
+            'certum_materials_accepted' => ['订单材料已审核通过', '您的订单 &lt;123&gt; 的申请材料已审核通过并提交 CA，请留意 CA 的后续通知。'],
+            'certum_supplement_resolved' => ['补充材料已审核通过', '您为订单 &lt;123&gt; 补充的材料已审核通过并提交 CA。'],
+        ];
+
+        foreach ($templates as $code => [$title, $sentence]) {
+            $template = NotificationTemplate::where('code', $code)->first();
+            $this->assertNotNull($template, $code);
+            $this->assertSame($title, $template->name);
+            $this->assertSame(1, $template->status);
+            $this->assertSame(['order_id', 'detail_url'], $template->variables);
+            $rendered = $template->render([
+                'order_id' => '<123>',
+                'detail_url' => 'https://manager.example/order/details/123?x="&y=1',
+            ]);
+            $this->assertStringContainsString($sentence, $rendered);
+            $this->assertStringContainsString('href="https://manager.example/order/details/123?x=&quot;&amp;y=1">查看订单详情</a>', $rendered);
+        }
+    }
+
     public function test_mail_templates_escape_untrusted_html_and_blade_syntax(): void
     {
         $this->seed(CertumReviewNotificationTemplateSeeder::class);

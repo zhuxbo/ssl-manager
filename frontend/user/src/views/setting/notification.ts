@@ -10,7 +10,9 @@ const typeLabels: Record<string, string> = {
   cert_issued: "证书签发通知",
   cert_expire: "证书到期提醒",
   acme_expire: "ACME 到期提醒",
-  security: "安全提醒"
+  security: "安全提醒",
+  certum_materials_accepted: "订单材料已审核通过",
+  certum_supplement_resolved: "补充材料已审核通过"
 };
 
 export const useNotificationPreference = () => {

@@ -86,5 +86,7 @@ return [
         'cert_expire' => true,
         'acme_expire' => true,
         'security' => true,
+        'certum_materials_accepted' => true,
+        'certum_supplement_resolved' => true,
     ],
 ];
