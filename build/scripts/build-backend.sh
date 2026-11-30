@@ -75,6 +75,16 @@ if [ "$NEED_INSTALL" = true ]; then
     echo "$CURRENT_HASH" >"$HASH_FILE"
 fi
 
+# 安装使用 --no-scripts，不会触发 pre-autoload-dump。这里显式裁剪 composer.json
+# extra.aws/aws-sdk-php 未列出的 AWS 服务（可重复执行），再重建 autoload 去掉已删除的类。
+log_info "裁剪 AWS SDK 未使用的服务..."
+COMPOSER_ALLOW_SUPERUSER=1 composer run-script pre-autoload-dump --no-dev --no-interaction
+COMPOSER_ALLOW_SUPERUSER=1 composer dump-autoload \
+    --no-dev \
+    --no-scripts \
+    --no-interaction \
+    --optimize
+
 # 清理开发环境的包发现缓存，避免带入生产环境
 # 部署脚本会重新生成
 rm -f bootstrap/cache/packages.php bootstrap/cache/services.php

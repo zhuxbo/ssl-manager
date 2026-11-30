@@ -102,6 +102,7 @@ bash build/build.sh --clear-cache
 - `vendor/composer/.ssl-manager-lock.sha256` 必须等于对应 `composer.lock` 的 SHA-256；
 - 安装、Shell 升级、后台升级和插件安装/更新必须在覆盖现有代码前校验该标记；
 - Composer 联网安装仅用于兼容历史上不含 vendor 的旧发布包，不是新包的正常路径。
+- 主系统构建以 `--no-scripts` 安装依赖，`build-backend.sh` 随后显式执行 `pre-autoload-dump`（AWS SDK 服务裁剪）并以 `--no-scripts` 重建 autoload，打包的 vendor 只保留 `extra.aws/aws-sdk-php` 列出的服务。
 
 ### releases.json 字段（唯一真相源）
 

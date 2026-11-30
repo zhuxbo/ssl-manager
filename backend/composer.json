@@ -21,6 +21,7 @@
         "ext-pcntl": "*",
         "ext-pdo": "*",
         "ext-zip": "*",
+        "aws/aws-sdk-php": "^3.0",
         "jeremykendall/php-domain-parser": "^6.0",
         "laravel/framework": "^13.0",
         "overtrue/easy-sms": "^2.4.2",
@@ -63,6 +64,9 @@
         }
     },
     "scripts": {
+        "pre-autoload-dump": [
+            "Aws\\Script\\Composer\\Composer::removeUnusedServices"
+        ],
         "post-autoload-dump": [
             "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",
             "@php artisan package:discover --ansi",
@@ -73,6 +77,21 @@
         "test:mutate": [
             "Composer\\Config::disableProcessTimeout",
             "bash scripts/test-mutate.sh"
+        ]
+    },
+    "extra": {
+        "aws/aws-sdk-php": [
+            "S3",
+            "Sqs",
+            "Ses",
+            "DynamoDb",
+            "Acm",
+            "Amplify",
+            "ApiGatewayV2",
+            "CloudFront",
+            "ElasticLoadBalancing",
+            "ElasticLoadBalancingV2",
+            "Iam"
         ]
     },
     "config": {

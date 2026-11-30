@@ -72,9 +72,9 @@ return [
 
     // 数据库备份
     'backup' => [
-        // 保留天数；0 表示不自动清理。仅清理新创建的 backup_ 前缀备份。
-        'keep_days' => (int) env('DB_BACKUP_KEEP_DAYS', 30),
+        // 保留天数；0 表示不自动清理。仅清理新创建的 backup_ 前缀备份。空值或非法值回退默认值。
+        'keep_days' => filter_var(env('DB_BACKUP_KEEP_DAYS'), FILTER_VALIDATE_INT, ['options' => ['default' => 30, 'min_range' => 0, 'max_range' => 36500]]),
         // 兜底最少保留份数：即使超过 keep_days，也始终保留最近 N 份 backup_，防止全部被清空
-        'min_keep' => (int) env('DB_BACKUP_MIN_KEEP', 3),
+        'min_keep' => filter_var(env('DB_BACKUP_MIN_KEEP'), FILTER_VALIDATE_INT, ['options' => ['default' => 3, 'min_range' => 0, 'max_range' => 36500]]),
     ],
 ];

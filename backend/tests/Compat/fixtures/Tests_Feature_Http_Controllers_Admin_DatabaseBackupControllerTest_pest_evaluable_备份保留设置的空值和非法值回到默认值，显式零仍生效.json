@@ -1,0 +1,27 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Admin\\DatabaseBackupControllerTest::__pest_evaluable_备份保留设置的空值和非法值回到默认值，显式零仍生效",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "GET",
+            "uri_pattern": "/api/admin/database/backup-settings",
+            "request_keys": null,
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "keep_days": "integer",
+                    "min_keep": "integer",
+                    "cos_keep_days": "integer",
+                    "cos_min_keep": "integer",
+                    "cos_keep_local": "boolean",
+                    "cos_enabled": "boolean",
+                    "cos_region": "string",
+                    "cos_bucket": "string",
+                    "cos_prefix": "string",
+                    "cos_configured": "boolean"
+                }
+            }
+        }
+    ]
+}

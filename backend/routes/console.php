@@ -125,7 +125,7 @@ Schedule::command('schedule:balance-forecast')
     ->name('balance-forecast')
     ->description('未来 30 天自动续费余额前瞻预警（预估上限）');
 
-// 数据库备份任务 - 每天凌晨2点执行，保留 7 天
+// 数据库备份任务 - 每天凌晨 2 点执行，按 .env 策略清理本地备份
 Schedule::command('schedule:backup')
     ->dailyAt('02:00')
     ->withoutOverlapping()

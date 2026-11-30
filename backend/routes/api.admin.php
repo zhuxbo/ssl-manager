@@ -285,7 +285,17 @@ Route::prefix('admin')->middleware('api.admin')->group(function () {
     // 数据库备份管理
     Route::prefix('database')->group(function () {
         Route::get('backups', [DatabaseBackupController::class, 'index']);
+        Route::get('backups/cos', [DatabaseBackupController::class, 'cosBackups']);
+        Route::post('backups/cos/{backupId}/prepare-restore', [DatabaseBackupController::class, 'prepareCosRestore'])
+            ->where('backupId', 'cos:[a-f0-9]{64}');
+        Route::post('backups/cos/{backupId}/download-token', [DatabaseBackupController::class, 'downloadCosToken'])
+            ->where('backupId', 'cos:[a-f0-9]{64}');
+        Route::delete('backups/cos/{backupId}', [DatabaseBackupController::class, 'destroyCos'])
+            ->where('backupId', 'cos:[a-f0-9]{64}');
         Route::post('backups', [DatabaseBackupController::class, 'store']);
+        Route::get('backup-settings', [DatabaseBackupController::class, 'settings']);
+        Route::patch('backup-settings', [DatabaseBackupController::class, 'updateSettings']);
+        Route::post('backup-settings/test-connection', [DatabaseBackupController::class, 'testBackupConnection']);
         Route::delete('backups/{backupId}', [DatabaseBackupController::class, 'destroy'])
             ->where('backupId', '[a-z_]+_[0-9]{8}_[0-9]{6}');
         Route::get('backups/{backupId}/restore-preflight', [DatabaseBackupController::class, 'restorePreflight'])

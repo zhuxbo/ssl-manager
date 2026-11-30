@@ -1,0 +1,48 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Admin\\DatabaseBackupControllerTest::__pest_evaluable_管理员可保存备份设置，保留其它_env_配置和已有密钥",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "GET",
+            "uri_pattern": "/api/admin/database/backup-settings",
+            "request_keys": null,
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "keep_days": "integer",
+                    "min_keep": "integer",
+                    "cos_keep_days": "integer",
+                    "cos_min_keep": "integer",
+                    "cos_keep_local": "boolean",
+                    "cos_enabled": "boolean",
+                    "cos_region": "string",
+                    "cos_bucket": "string",
+                    "cos_prefix": "string",
+                    "cos_configured": "boolean"
+                }
+            }
+        },
+        {
+            "method": "PATCH",
+            "uri_pattern": "/api/admin/database/backup-settings",
+            "request_keys": [
+                "cos_bucket",
+                "cos_enabled",
+                "cos_keep_days",
+                "cos_keep_local",
+                "cos_min_keep",
+                "cos_prefix",
+                "cos_region",
+                "cos_secret_id",
+                "cos_secret_key",
+                "keep_days",
+                "min_keep"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer"
+            }
+        }
+    ]
+}
