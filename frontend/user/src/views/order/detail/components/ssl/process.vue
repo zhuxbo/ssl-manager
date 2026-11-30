@@ -31,18 +31,19 @@
           </td>
           <td class="content">企业验证</td>
         </tr>
-        <tr
-          v-if="
-            order.product.validation_type !== 'dv' &&
-            order.product.ca?.toLowerCase() === 'certum' &&
-            cert?.status === 'processing'
-          "
-        >
+        <tr v-if="showReviewDocuments || showReviewTimeline">
           <td class="label" />
           <td class="content">
-            <OrderReviewNote :note="order.review_note" />
-            <Documents v-if="hasDocuments" />
-            <DocumentUpload />
+            <template v-if="showReviewDocuments">
+              <OrderReviewNote :note="order.review_note" />
+              <Documents v-if="hasDocuments" />
+              <DocumentUpload />
+            </template>
+            <CertumReviewTimeline
+              v-if="showReviewTimeline"
+              :order-id="order.id"
+              :cert-id="cert?.id"
+            />
           </td>
         </tr>
         <tr>
@@ -92,11 +93,6 @@
         </tr>
       </tbody>
     </table>
-    <CertumReviewTimeline
-      v-if="order.id && order.review_candidate"
-      :order-id="order.id"
-      :cert-id="cert?.id"
-    />
   </el-card>
 </template>
 <script setup lang="ts">
@@ -120,6 +116,14 @@ import { Select } from "@element-plus/icons-vue";
 
 const order = inject("order") as any;
 const cert = inject("cert") as any;
+
+const showReviewDocuments = computed(
+  () =>
+    order.product.validation_type !== "dv" &&
+    order.product.ca?.toLowerCase() === "certum" &&
+    cert.value?.status === "processing"
+);
+const showReviewTimeline = computed(() => order.id && order.review_candidate);
 // 国密(SM2)证书为双证书，不支持单证书自动部署，隐藏自动部署入口（后端 Deploy API 亦拒绝）
 const isGm = computed(() => /sm2/i.test(cert.value?.encryption_alg ?? ""));
 // 检查是否有文档

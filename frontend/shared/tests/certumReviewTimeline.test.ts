@@ -5,6 +5,7 @@ import { createSSRApp } from "vue";
 import { compileTemplate, parse } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
 import {
+  channelStatusLabel,
   groupCertumReviews,
   reviewGroupTitle
 } from "../src/components/certumReviewGroups.ts";
@@ -36,8 +37,33 @@ test("同订单重签按原申请分组，当前申请独立显示", () => {
 
   assert.deepEqual(groupCertumReviews([original, successor, late]), [
     ["successor", [successor]],
-    ["original", [original, late]]
+    ["original", [late, original]]
   ]);
+});
+
+test("事件按时间倒序，最新在上；历史组按最新事件倒序", () => {
+  const ev = (id: string, ref: string, time: string, current = false) => ({
+    event_id: id,
+    application_ref: ref,
+    current,
+    time
+  });
+  const a1 = ev("a1", "a", "2026-11-30T01:27:52Z", true);
+  const a2 = ev("a2", "a", "2026-11-30T01:39:20Z", true);
+  const b1 = ev("b1", "b", "2026-11-10T00:00:00Z");
+  const c1 = ev("c1", "c", "2026-11-20T00:00:00Z");
+  assert.deepEqual(groupCertumReviews([b1, c1, a1, a2]), [
+    ["a", [a2, a1]],
+    ["c", [c1]],
+    ["b", [b1]]
+  ]);
+});
+
+test("回调与邮件状态显示中文，未知值保留原文", () => {
+  assert.equal(channelStatusLabel("unknown"), "结果未确认");
+  assert.equal(channelStatusLabel("acknowledged"), "已送达");
+  assert.equal(channelStatusLabel("skipped_no_email"), "未发送（无邮箱）");
+  assert.equal(channelStatusLabel("brand_new"), "brand_new");
 });
 
 test("分组标题区分当前申请与历史申请最早事件日期", () => {
@@ -232,6 +258,12 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
   assert.ok(!html.includes(currentRef), "不应显示当前申请 UUID");
   assert.ok(!html.includes(historyRef), "不应显示历史申请 UUID");
   assert.ok(html.includes("当前申请"));
+  const sections = [
+    ...html.matchAll(/<details\b([^>]*)><summary>\s*([^<]+)<\/summary>/g)
+  ];
+  assert.equal(sections[0][2].trim(), "当前申请");
+  assert.doesNotMatch(sections[0][1], /\bopen\b/);
+  assert.match(sections[1][1], /\bopen\b/);
 
   const earliest = new Date("2026-11-20T01:00:00Z");
   const expectedDate = `${earliest.getFullYear()}/${String(earliest.getMonth() + 1).padStart(2, "0")}/${String(earliest.getDate()).padStart(2, "0")}`;

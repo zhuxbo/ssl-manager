@@ -1,15 +1,53 @@
+function eventTime(event: { time?: string | null }): number {
+  const timestamp = event.time ? Date.parse(event.time) : Number.NaN;
+  return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp;
+}
+
+/** 按申请分组，组内与历史组均按时间倒序（最新在上），当前申请置顶。 */
 export function groupCertumReviews<
-  Event extends { application_ref: string; current: boolean }
+  Event extends {
+    application_ref: string;
+    current: boolean;
+    time?: string | null;
+  }
 >(events: Event[]): [string, Event[]][] {
   const grouped = new Map<string, Event[]>();
-  for (const event of events) {
+  // 接口按写入顺序升序返回；倒序遍历使同一时间的后写入事件排在前面。
+  for (const event of [...events].reverse()) {
     const application = grouped.get(event.application_ref) ?? [];
     application.push(event);
     grouped.set(event.application_ref, application);
   }
+  for (const application of grouped.values()) {
+    application.sort((a, b) => {
+      const diff = eventTime(b) - eventTime(a);
+      return Number.isNaN(diff) ? 0 : diff;
+    });
+  }
   return [...grouped].sort(
-    (a, b) => Number(b[1][0].current) - Number(a[1][0].current)
+    (a, b) =>
+      Number(b[1][0].current) - Number(a[1][0].current) ||
+      eventTime(b[1][0]) - eventTime(a[1][0]) ||
+      0
   );
+}
+
+const channelStatuses: Record<string, string> = {
+  pending: "待发送",
+  sending: "发送中",
+  acknowledged: "已送达",
+  legacy_ack: "已送达（旧版确认）",
+  unknown: "结果未确认",
+  failed: "发送失败",
+  failed_unreachable: "地址不可达",
+  skipped_no_email: "未发送（无邮箱）",
+  skipped_unconfigured: "未发送（未配置回调）",
+  skipped_destination_changed: "未发送（地址已变更）",
+  skipped_inactive: "未发送（已失效）"
+};
+
+export function channelStatusLabel(status: string): string {
+  return channelStatuses[status] ?? status;
 }
 
 export function reviewGroupTitle(

@@ -8,23 +8,29 @@
     <p v-if="admin && (health?.isolated || health?.waiting)">
       已隔离 {{ health.isolated }} 条，待关联 {{ health.waiting }} 条。
     </p>
-    <details v-for="[reference, application] in groups" :key="reference" open>
+    <details
+      v-for="[reference, application] in groups"
+      :key="reference"
+      :open="!application[0].current"
+    >
       <summary>
         {{ reviewGroupTitle(application, earliestTimes[reference]) }}
       </summary>
-      <ul>
+      <ul class="review-events">
         <li v-for="event in application" :key="event.event_id">
-          <strong>{{ labels[event.type] }}</strong>
-          <span v-if="event.state">（{{ states[event.state] }}）</span>
-          <time :datetime="event.time">
-            {{ new Date(event.time).toLocaleString() }}
-          </time>
-          <span v-if="event.historical">（历史补录）</span>
+          <div class="review-event-header">
+            <strong>{{ labels[event.type] }}</strong>
+            <span v-if="event.state">{{ states[event.state] }}</span>
+            <time :datetime="event.time">
+              {{ new Date(event.time).toLocaleString() }}
+            </time>
+            <span v-if="event.historical">历史补录</span>
+          </div>
           <p class="review-text">{{ event.customer_text }}</p>
-          <ul v-if="admin && event.channels?.length">
+          <ul v-if="admin && event.channels?.length" class="review-channels">
             <li v-for="channel in event.channels" :key="channel.channel">
               {{ channel.channel === "mail" ? "邮件" : "回调" }} ·
-              {{ channel.status }}
+              {{ channelStatusLabel(channel.status) }}
             </li>
           </ul>
         </li>
@@ -45,7 +51,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { http } from "../utils";
-import { groupCertumReviews, reviewGroupTitle } from "./certumReviewGroups";
+import {
+  channelStatusLabel,
+  groupCertumReviews,
+  reviewGroupTitle
+} from "./certumReviewGroups";
 
 const props = defineProps<{
   orderId: string | number;
@@ -149,16 +159,61 @@ watch(
 
 <style scoped>
 .review-timeline {
-  margin-top: 16px;
+  margin-block: 16px;
+  font-size: var(--el-font-size-base);
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
   overflow-wrap: anywhere;
 }
 
-.review-timeline time {
-  margin-left: 8px;
+.review-timeline h3 {
+  margin: 0 0 8px;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.review-timeline summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.review-timeline details + details {
+  margin-top: 8px;
+}
+
+.review-events {
+  display: grid;
+  gap: 12px;
+  padding: 0 0 0 16px;
+  margin: 8px 0 0;
+  list-style: none;
+}
+
+.review-event-header {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  align-items: baseline;
+}
+
+.review-event-header span,
+.review-event-header time,
+.review-channels {
+  font-size: var(--el-font-size-small);
   color: var(--el-text-color-secondary);
 }
 
+.review-channels {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  padding: 0;
+  margin: 4px 0 0;
+  list-style: none;
+}
+
 .review-timeline .review-text {
+  margin: 4px 0 0;
   white-space: pre-wrap;
 }
 </style>

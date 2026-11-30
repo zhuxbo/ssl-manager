@@ -31,19 +31,21 @@
           </td>
           <td class="content">企业验证</td>
         </tr>
-        <!-- OV/EV Certum 文档上传 -->
-        <tr
-          v-if="
-            order.product.validation_type !== 'dv' &&
-            order.product.ca?.toLowerCase() === 'certum' &&
-            cert?.status === 'processing'
-          "
-        >
+        <!-- OV/EV Certum 文档与审核事件 -->
+        <tr v-if="showReviewDocuments || showReviewTimeline">
           <td class="label" />
           <td class="content">
-            <OrderReviewNote :note="order.review_note" />
-            <Documents v-if="hasDocuments" />
-            <DocumentUpload />
+            <template v-if="showReviewDocuments">
+              <OrderReviewNote :note="order.review_note" />
+              <Documents v-if="hasDocuments" />
+              <DocumentUpload />
+            </template>
+            <CertumReviewTimeline
+              v-if="showReviewTimeline"
+              :order-id="order.id"
+              :cert-id="cert?.id"
+              admin
+            />
           </td>
         </tr>
         <!-- SSL 域名验证 -->
@@ -94,12 +96,6 @@
         </tr>
       </tbody>
     </table>
-    <CertumReviewTimeline
-      v-if="order.id && order.review_candidate"
-      :order-id="order.id"
-      :cert-id="cert?.id"
-      admin
-    />
   </el-card>
 </template>
 <script setup lang="ts">
@@ -120,6 +116,14 @@ const sslActionWidgets = getPluginWidgets("admin-order-detail-ssl-actions");
 
 const order = inject("order") as any;
 const cert = inject("cert") as any;
+
+const showReviewDocuments = computed(
+  () =>
+    order.product.validation_type !== "dv" &&
+    order.product.ca?.toLowerCase() === "certum" &&
+    cert.value?.status === "processing"
+);
+const showReviewTimeline = computed(() => order.id && order.review_candidate);
 // 国密(SM2)证书为双证书，不支持单证书自动部署，隐藏自动部署入口（后端 Deploy API 亦拒绝）
 const isGm = computed(() => /sm2/i.test(cert.value?.encryption_alg ?? ""));
 // 检查是否有文档
