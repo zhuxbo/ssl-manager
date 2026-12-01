@@ -63,21 +63,6 @@ final class ReviewSourceRebind
         }, 3);
     }
 
-    public function initialize(): void
-    {
-        $legacy = ReviewSource::legacyIdentity();
-        $source = ReviewSource::identity();
-        if ($legacy === null || $source === null) {
-            return;
-        }
-
-        if (array_sum($this->counts($legacy)) > 0) {
-            $this->run($legacy, $source, 'migration', null, automatic: true);
-        }
-        // A freshly configured slot establishes its cutoff only on the first verified page.
-        ReviewState::instanceId();
-    }
-
     private function counts(string $source): array
     {
         $counts = [];

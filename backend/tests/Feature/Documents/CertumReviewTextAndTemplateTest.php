@@ -422,64 +422,18 @@ class CertumReviewTextAndTemplateTest extends TestCase
         $this->assertSame($expectedCleaned, $resentRecord->data['review_action']);
     }
 
-    public function test_template_upgrade_migration_updates_only_unmodified_defaults_and_keeps_custom_templates_compatible(): void
+    public function test_custom_template_referencing_application_ref_remains_compatible(): void
     {
-        $migration = require database_path('migrations/2026_11_27_000004_update_certum_review_templates.php');
-        $this->assertFalse(method_exists($migration, 'down'));
-
-        // 模拟老版本已安装的三个模板：
-        // - certum_materials_required: 完全未改动的旧默认值
-        // - certum_application_rejected: 改过标题与状态，但正文仍是旧默认值
-        // - certum_review_retracted: 管理员自定义过正文，且仍引用了 {{ $application_ref }}
-        NotificationTemplate::whereIn('code', [
-            'certum_materials_required',
-            'certum_application_rejected',
-            'certum_review_retracted',
-        ])->delete();
-
-        NotificationTemplate::create([
-            'code' => 'certum_materials_required',
-            'name' => '证书申请需要补件',
-            'content' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_CONTENT,
-            'variables' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES,
-            'status' => 1,
-        ]);
-        NotificationTemplate::create([
-            'code' => 'certum_application_rejected',
-            'name' => '自定义拒绝标题',
-            'content' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_CONTENT,
-            'variables' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES,
-            'status' => 0,
-        ]);
         $customContent = '<p>自定义撤回通知：订单 {{ $order_id }} / 申请 {{ $application_ref }} / {{ $review_action }}</p>';
-        NotificationTemplate::create([
-            'code' => 'certum_review_retracted',
-            'name' => '证书审核通知已撤回',
-            'content' => $customContent,
-            'variables' => CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES,
-            'status' => 1,
-        ]);
-
-        // 重复执行迁移保持幂等
-        $migration->up();
-        $migration->up();
-
-        $defaults = collect(app(CertumReviewNotificationTemplateSeeder::class)->notificationTemplateDefaults())
-            ->keyBy('code');
-
-        $materials = NotificationTemplate::where('code', 'certum_materials_required')->firstOrFail();
-        $this->assertSame($defaults['certum_materials_required']['content'], $materials->content);
-        $this->assertSame(['order_id', 'review_action', 'detail_url'], $materials->variables);
-
-        $rejected = NotificationTemplate::where('code', 'certum_application_rejected')->firstOrFail();
-        $this->assertSame($defaults['certum_application_rejected']['content'], $rejected->content);
-        $this->assertSame('自定义拒绝标题', $rejected->name);
-        $this->assertSame(0, $rejected->status);
-        $this->assertSame(['order_id', 'review_action', 'detail_url'], $rejected->variables);
-
-        $retracted = NotificationTemplate::where('code', 'certum_review_retracted')->firstOrFail();
-        $this->assertSame($customContent, $retracted->content);
-        $this->assertSame(CertumReviewNotificationTemplateSeeder::LEGACY_DEFAULT_VARIABLES, $retracted->variables);
+        $retracted = NotificationTemplate::updateOrCreate(
+            ['code' => 'certum_review_retracted'],
+            [
+                'name' => '证书审核通知已撤回',
+                'content' => $customContent,
+                'variables' => ['order_id', 'application_ref', 'review_action', 'detail_url'],
+                'status' => 1,
+            ],
+        );
 
         // 自定义模板仍引用 application_ref 时正常渲染不报错
         $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));

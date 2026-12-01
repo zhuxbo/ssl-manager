@@ -1,7 +1,7 @@
 {
     "version": "1.0",
     "mysql_version": "8.4.13",
-    "generated_at": "2026-11-27 01:39:20",
+    "generated_at": "2026-12-01 18:50:11",
     "database": {
         "name": "manager",
         "charset": "utf8mb4",
@@ -4583,7 +4583,7 @@
             "engine": "InnoDB",
             "collation": "utf8mb4_0900_ai_ci",
             "comment": "",
-            "auto_increment": 4,
+            "auto_increment": 1,
             "columns": {
                 "id": {
                     "position": 1,

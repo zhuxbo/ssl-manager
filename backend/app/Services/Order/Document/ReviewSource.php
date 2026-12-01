@@ -21,15 +21,6 @@ final class ReviewSource
         return (string) ($settings['token'] ?? '') !== '' ? self::identityForUrl((string) ($settings['url'] ?? '')) : null;
     }
 
-    public static function legacyIdentity(): ?string
-    {
-        $settings = get_system_setting('ca');
-        $url = rtrim((string) ($settings['url'] ?? ''), '/');
-        $token = (string) ($settings['token'] ?? '');
-
-        return $url !== '' && $token !== '' ? hash('sha256', json_encode([$url, $token], JSON_THROW_ON_ERROR)) : null;
-    }
-
     public static function identityForUrl(string $url): ?string
     {
         $parts = parse_url($url);

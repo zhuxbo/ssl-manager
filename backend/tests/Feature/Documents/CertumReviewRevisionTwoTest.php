@@ -17,6 +17,7 @@ use App\Services\Order\Document\ReviewSourceRebind;
 use App\Services\Order\Document\ReviewState;
 use App\Support\ApiErrorCode;
 use App\Utils\Email;
+use Database\Seeders\CertumReviewNotificationTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -266,9 +267,10 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->assertSame(31, $count);
     }
 
-    public function test_template_data_migration_retries_only_pre_smtp_missing_template(): void
+    public function test_template_seeder_retries_only_pre_smtp_missing_template(): void
     {
         $this->configureUpstream();
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
         $user = $this->createTestUser();
         $order = $this->createTestOrder($user, $this->product());
         $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
@@ -281,9 +283,8 @@ class CertumReviewRevisionTwoTest extends TestCase
         $delivery = app(ReviewDelivery::class);
         $delivery->run($id);
         $this->assertDatabaseHas('certum_review_notifications', ['id' => $id, 'status' => 'waiting_template', 'notification_id' => null]);
-        $migration = require database_path('migrations/2026_11_27_000002_install_certum_review_templates.php');
-        $migration->up();
-        $migration->up();
+        app(CertumReviewNotificationTemplateSeeder::class)->run();
+        app(CertumReviewNotificationTemplateSeeder::class)->run();
         $this->assertDatabaseHas('notification_templates', ['code' => 'certum_review_retracted', 'name' => '自定义', 'status' => 0]);
         $mail = Mockery::mock(Email::class);
         $mail->configured = true;
@@ -297,10 +298,10 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->assertDatabaseHas('certum_review_notifications', ['id' => $id, 'status' => 'acknowledged']);
     }
 
-    public function test_fixture_callback_receipt_survives_source_migration_and_old_cursor_moves(): void
+    public function test_fixture_callback_receipt_survives_source_rebind_and_old_cursor_moves(): void
     {
         $this->configureUpstream();
-        $old = ReviewSource::legacyIdentity();
+        $old = ReviewSource::identityForUrl('https://old-upstream.invalid/api/v2');
         $next = ReviewSource::identity();
         $cutoff = '2026-11-18 19:45:00.123456';
         DB::table('certum_review_sources')->insert(['source' => $old, 'connected_at' => $cutoff]);
@@ -318,7 +319,8 @@ class CertumReviewRevisionTwoTest extends TestCase
             'stream' => $oldStream, 'source' => $old, 'local_order_id' => $order->id, 'upstream_order_id' => 82,
             'after' => 3, 'through' => 9,
         ]);
-        app(ReviewSourceRebind::class)->initialize();
+        $report = app(ReviewSourceRebind::class)->run($old, $next, 'fixture-admin', null, automatic: true);
+        $this->assertSame('applied', $report['result']);
         $this->assertDatabaseHas('certum_review_sources', ['source' => $next, 'connected_at' => $cutoff]);
         $this->assertDatabaseHas('certum_review_cursors', ['stream' => $newStream, 'source' => $next, 'after' => 3, 'through' => 9]);
         $this->getJson($sample['lookup']['path'], $sample['lookup']['headers'])->assertOk()->assertExactJson($sample['response']);
@@ -451,7 +453,6 @@ class CertumReviewRevisionTwoTest extends TestCase
     {
         $this->configureUpstream();
         DB::table('certum_review_sources')->delete();
-        app(ReviewSourceRebind::class)->initialize();
         $this->assertDatabaseCount('certum_review_sources', 0);
         $order = $this->createTestOrder($this->createTestUser(), $this->product());
         $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
