@@ -6,6 +6,7 @@ namespace Tests\Support;
 
 use App\Models\Cert;
 use App\Models\Order;
+use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewOutbox;
 use App\Services\Order\Document\ReviewQuarantine;
@@ -17,6 +18,21 @@ use stdClass;
 final class LegacyReviewRecovery
 {
     public function __construct(private ReviewOutbox $outbox) {}
+
+    public static function claimableDeliveryIds(): array
+    {
+        return DB::table('certum_review_notifications')
+            ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now('UTC')))
+            ->where(function ($query) {
+                $query->whereIn('status', ['pending', 'waiting_template'])->orWhere(function ($query) {
+                    $query->where('status', 'skipped_template_missing')->whereNull('notification_id');
+                })->orWhere(function ($query) {
+                    $query->whereIn('status', ['sending', 'unknown'])->where('checked_at', '<=', now('UTC')->subMinutes(2))
+                        ->where('lookup_attempts', '<', ReviewDelivery::MAX_LOOKUPS)
+                        ->where(fn ($sub) => $sub->where('channel', 'callback')->orWhere('status', 'sending'));
+                });
+            })->pluck('id')->all();
+    }
 
     public function recover(Order $order, string $source, int $upstream, string $instance, ?array $window = null): void
     {

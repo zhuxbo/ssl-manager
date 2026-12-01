@@ -9,6 +9,7 @@ use App\Models\NotificationTemplate;
 use App\Models\Order;
 use App\Models\Task;
 use App\Services\Order\Document\ReviewDelivery;
+use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewPull;
 use App\Services\Order\Document\ReviewSource;
 use App\Services\Order\Document\ReviewState;
@@ -473,6 +474,7 @@ class CertumReviewPullTest extends TestCase
         }
         Http::fake([
             '*/review-events?*' => Http::response(['code' => 1, 'data' => [
+                ...($notices === [] ? [] : ['review_stream' => 2]),
                 'through' => count($items), 'next_after' => count($items), 'has_more' => false, 'items' => $items,
             ]]),
         ]);
@@ -529,6 +531,9 @@ class CertumReviewPullTest extends TestCase
 
         $event = self::event($refer, ['type' => $type, 'customer_text' => $text]);
         $original = ['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]];
+        if (ReviewEvent::isMailNotice($type)) {
+            $original['data']['review_stream'] = 2;
+        }
         $current = $original;
         $callbacks = [];
         Http::preventStrayRequests();

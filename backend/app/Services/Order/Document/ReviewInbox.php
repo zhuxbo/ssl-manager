@@ -80,7 +80,8 @@ final class ReviewInbox
         $inserted = DB::table('certum_review_inbox')->insertOrIgnore([
             ...$identity,
             'application_ref' => $event['application_ref'],
-            'seq' => $event['seq'], 'mail_lane' => $mail,
+            // 协议序号最多 2^53-1。邮件保留载荷原值，本地唯一键避开旧版前序查询。
+            'seq' => $event['seq'] + ($mail ? ReviewPage::MAX_INTEGER : 0), 'mail_lane' => $mail,
             'source' => $source,
             'upstream_order_id' => $upstream,
             'local_order_id' => $order->id,
@@ -98,7 +99,7 @@ final class ReviewInbox
 
     public function recover(Order $order, string $source, int $upstream, string $instance, ?array $window = null): void
     {
-        if (ReviewQuarantine::hasLegacyMailPosition($order->id)) {
+        if (ReviewQuarantine::hasLegacyMailPosition($order->id, record: true)) {
             return;
         }
         $sourceScope = DB::table('certum_review_inbox')->where('source', $source)->where('upstream_order_id', $upstream);
@@ -157,7 +158,7 @@ final class ReviewInbox
                         continue;
                     }
                 }
-                if ($row->seq > 1 && ! $application->where('mail_lane', $row->mail_lane)->where('seq', $row->seq - 1)->where('status', 'projected')->exists()) {
+                if ($event['seq'] > 1 && ! $application->where('mail_lane', $row->mail_lane)->where('seq', $row->seq - 1)->where('status', 'projected')->exists()) {
                     $gap = true;
 
                     continue;

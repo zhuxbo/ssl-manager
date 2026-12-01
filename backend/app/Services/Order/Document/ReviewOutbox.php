@@ -54,7 +54,7 @@ final class ReviewOutbox
         $status = match (true) {
             $previous !== null && $previous->destination_sha256 !== $fingerprint => 'skipped_destination_changed',
             ! $address => $channel === 'mail' ? 'skipped_no_email' : 'skipped_unconfigured',
-            default => 'pending',
+            default => $row->mail_lane ? 'mail_pending' : 'pending',
         };
         $identity = ['origin_id' => $row->origin_id, 'event_id' => $row->event_id, 'user_id' => $order->user_id, 'channel' => $channel];
         $inserted = DB::table('certum_review_notifications')->insertOrIgnore([
@@ -66,7 +66,7 @@ final class ReviewOutbox
             'status' => $status,
             'created_at' => now('UTC')->format('Y-m-d H:i:s.u'),
         ]);
-        if ($inserted === 1 && $status === 'pending') {
+        if ($inserted === 1 && in_array($status, ['pending', 'mail_pending'], true)) {
             $id = DB::table('certum_review_notifications')->where($identity)->value('id');
             DeliverCertumReviewEvent::dispatch((int) $id)->onQueue(config('queue.names.notifications'))->afterCommit();
         }

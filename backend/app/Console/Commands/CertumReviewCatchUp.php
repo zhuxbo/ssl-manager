@@ -94,7 +94,7 @@ final class CertumReviewCatchUp extends Command
         DB::table('certum_review_notifications')
             ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now('UTC')))
             ->where(function ($query) {
-                $query->whereIn('status', ['pending', 'waiting_template'])->orWhere(function ($query) {
+                $query->whereIn('status', ['pending', 'mail_pending', 'waiting_template', 'mail_wait_template'])->orWhere(function ($query) {
                     $query->where('status', 'skipped_template_missing')->whereNull('notification_id');
                 })->orWhere(function ($query) {
                     $query->whereIn('status', ['sending', 'unknown'])->where('checked_at', '<=', now('UTC')->subMinutes(2))

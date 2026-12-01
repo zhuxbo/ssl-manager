@@ -39,7 +39,8 @@ final class ReviewPull
             return $capability->status === 'unsupported' ? 'unsupported' : 'unavailable';
         }
 
-        $lock = RuntimeCache::lock('certum-review-pull:'.$source.':'.$upstream, 35);
+        // 通常最多两次读取；切流重读恰遇 409 时还需按 v1 游标回退一次。
+        $lock = RuntimeCache::lock('certum-review-pull:'.$source.':'.$upstream, 100);
         if (! $lock->get()) {
             return 'unavailable';
         }
@@ -51,11 +52,11 @@ final class ReviewPull
         }
     }
 
-    private function read(string $source, int $upstream, int $after, ?int $through): ?Response
+    private function read(string $source, int $upstream, int $after, ?int $through, bool $declare = true): ?Response
     {
         try {
             return $this->api->reviewRead(array_filter([
-                'order_id' => $upstream, 'after' => $after, 'through' => $through, 'limit' => 50, 'review_stream' => 2,
+                'order_id' => $upstream, 'after' => $after, 'through' => $through, 'limit' => 50, 'review_stream' => $declare ? 2 : null,
             ], static fn ($value) => $value !== null), $source);
         } catch (ConnectionException) {
             return null;
@@ -86,11 +87,20 @@ final class ReviewPull
             }
             $version = $other;
         }
+        if ($response?->status() === 409 && $response->json('data.reason_code') === 'merged_sequence_conflict') {
+            $version = 1;
+            [$after, $through] = $bounds($cursors->get($keys[1]));
+            $response = $this->read($source, $upstream, $after, $through, declare: false);
+        }
         $stream = $keys[$version];
         $inactive = $keys[3 - $version];
         $query = DB::table('certum_review_cursors')->where('stream', $stream);
         $data = $response?->status() === 200 && $response->json('code') === 1 ? $response->json('data') : null;
-        if (! is_array($data) || $responseVersion($response) !== $version || ! is_array($response->object()->data->items ?? null) || ! ReviewPage::valid($data, $after, $through)) {
+        if ($data !== null && $responseVersion($response) !== $version) {
+            // 两次请求落到不同版本实例时，保留游标并按暂不可用退避。
+            return $this->failed($source, $orderId, $upstream, $revision, $after, $through, null, null, $version);
+        }
+        if (! is_array($data) || ! is_array($response->object()->data->items ?? null) || ! ReviewPage::valid($data, $after, $through)) {
             return $this->failed($source, $orderId, $upstream, $revision, $after, $through, $response, $data, $version);
         }
 

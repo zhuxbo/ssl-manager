@@ -46,7 +46,13 @@ final class CertumReviewTimelineController
             ->selectRaw("inbox.*, $position AS feed_position")->whereRaw("$position > ?", [$params['after'] ?? 0])->orderByRaw($position)->limit(51)->get();
         $page = $rows->take(50);
         $delivery = $admin ? DB::table('certum_review_notifications')->whereIn('inbox_id', $page->pluck('id'))
-            ->get(['inbox_id', 'channel', 'status', 'created_at', 'checked_at'])->groupBy('inbox_id') : collect();
+            ->get(['inbox_id', 'channel', 'status', 'created_at', 'checked_at'])->each(function ($channel) {
+                $channel->status = match ($channel->status) {
+                    'mail_pending' => 'pending',
+                    'mail_wait_template' => 'waiting_template',
+                    default => $channel->status,
+                };
+            })->groupBy('inbox_id') : collect();
 
         $changes = DB::table('certum_review_inbox')->where('local_order_id', $order->id)->where('status', 'projected')
             ->whereIn('payload->target_event_id', $page->pluck('event_id'))

@@ -88,7 +88,7 @@ final class ReviewDelivery
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
             $lookup = in_array($delivery->status, ['sending', 'unknown'], true);
             $resumableMail = $delivery->channel === 'mail' && $delivery->notification_id === null
-                && in_array($delivery->status, ['waiting_template', 'skipped_template_missing'], true);
+                && in_array($delivery->status, ['waiting_template', 'mail_wait_template', 'skipped_template_missing'], true);
             $now = now('UTC');
             $checkedAt = $now->format('Y-m-d H:i:s.u');
             if ($delivery->next_check_at !== null && $delivery->next_check_at > $checkedAt) {
@@ -99,7 +99,7 @@ final class ReviewDelivery
                     || $delivery->lookup_attempts >= self::MAX_LOOKUPS) {
                     return null;
                 }
-            } elseif ($delivery->status !== 'pending' && ! $resumableMail) {
+            } elseif (! in_array($delivery->status, ['pending', 'mail_pending'], true) && ! $resumableMail) {
                 return null;
             }
 
@@ -119,13 +119,17 @@ final class ReviewDelivery
                     return null;
                 }
                 [$status, $notification, $user] = $this->mail->prepare($order, $delivery, $event);
+                $waiting = $status === 'waiting_template';
+                if ($waiting && $row->mail_lane) {
+                    $status = 'mail_wait_template';
+                }
                 $deliveryQuery->update([
                     'status' => $status, 'notification_id' => $notification?->id,
                     'checked_at' => $checkedAt,
-                    'next_check_at' => $status === 'waiting_template' ? $now->copy()->addMinutes(15)->format('Y-m-d H:i:s.u') : null,
-                    'failure_reason' => $status === 'waiting_template' ? 'template_missing' : null,
+                    'next_check_at' => $waiting ? $now->copy()->addMinutes(15)->format('Y-m-d H:i:s.u') : null,
+                    'failure_reason' => $waiting ? 'template_missing' : null,
                 ]);
-                if ($status === 'waiting_template' && $delivery->status !== 'waiting_template') {
+                if ($waiting && $delivery->status !== $status) {
                     Log::warning('Certum 审核邮件缺少专用模板', ['delivery_id' => $delivery->id, 'type' => $event['type']]);
                 }
 
