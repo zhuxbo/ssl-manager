@@ -28,6 +28,7 @@ final class ReviewEvent
             'schema_version' => ['required', Rule::in([1])],
             'order_seq' => 'required|integer|min:1|max:9007199254740991',
             'seq' => 'required|integer|min:1|max:9007199254740991',
+            'prior_legacy_seq' => ['required_if:type,validation_email_sent,verification_passed', 'prohibited_unless:type,validation_email_sent,verification_passed', 'integer', 'min:0', 'max:9007199254740991'],
             'order_id' => ['required', 'integer', Rule::in([$upstreamOrderId])],
             'refer_id' => 'present|nullable|string|max:255',
             'origin_id' => 'required|uuid',
@@ -114,6 +115,11 @@ final class ReviewEvent
         return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
+    public static function isMailNotice(string $type): bool
+    {
+        return isset(self::NOTICE_FALLBACK_TEXTS[$type]);
+    }
+
     public static function isNotifiableType(string $type): bool
     {
         return isset(self::NOTICE_FALLBACK_TEXTS[$type])
@@ -157,7 +163,9 @@ final class ReviewEvent
             return false;
         }
 
-        return ! $projected->where('seq', '>', $row->seq)->where(function ($query) use ($row, $type, $notice) {
+        $previous = $notice ? ($event['prior_legacy_seq'] ?? 0) : $row->seq;
+
+        return ! $projected->where('seq', '>', $previous)->where(function ($query) use ($row, $type, $notice) {
             $query->where('payload->target_event_id', $row->event_id);
             if ($type === 'supplement_required' || $notice) {
                 $query->orWhere('payload->type', 'rejected');

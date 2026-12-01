@@ -36,7 +36,7 @@ final class CertumReviewTimelineController
         }
         $params = $request->validate(['after' => 'sometimes|required|integer|min:0']);
         $rows = DB::table('certum_review_inbox')->where('local_order_id', $order->id)->where('status', 'projected')
-            ->where('order_seq', '>', $params['after'] ?? 0)->orderBy('order_seq')->limit(51)->get();
+            ->whereRaw('COALESCE(merged_seq, order_seq) > ?', [$params['after'] ?? 0])->orderByRaw('COALESCE(merged_seq, order_seq)')->limit(51)->get();
         $page = $rows->take(50);
         $delivery = $admin ? DB::table('certum_review_notifications')->whereIn('inbox_id', $page->pluck('id'))
             ->get(['inbox_id', 'channel', 'status', 'created_at', 'checked_at'])->groupBy('inbox_id') : collect();
@@ -121,7 +121,7 @@ final class CertumReviewTimelineController
             'items' => $items,
             'application_earliest_times' => $earliestTimes === [] ? new stdClass : $earliestTimes,
             ...($admin ? ['health' => $health] : []),
-            'next_after' => $rows->count() > 50 ? (int) $page->last()->order_seq : null,
+            'next_after' => $rows->count() > 50 ? (int) ($page->last()->merged_seq ?? $page->last()->order_seq) : null,
         ]]);
     }
 }

@@ -137,6 +137,7 @@ final class ReviewDelivery
             $status = match (true) {
                 ! $order || (int) $order->user_id !== (int) $delivery->user_id => $lookup ? 'unknown' : 'skipped_owner_changed',
                 ! $destination || hash('sha256', $destination->url) !== $delivery->destination_sha256 => $lookup ? 'unknown' : 'skipped_destination_changed',
+                ! $lookup && ReviewEvent::isMailNotice($event['type']) && ! ReviewMailReader::supports($order->user_id, $destination->url) => 'skipped_inactive',
                 ! $lookup && ! ReviewEvent::shouldNotify($order, $row, $event) => 'skipped_inactive',
                 default => $lookup ? 'unknown' : 'sending',
             };

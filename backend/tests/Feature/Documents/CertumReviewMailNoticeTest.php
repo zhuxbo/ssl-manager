@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace Tests\Feature\Documents;
 
 use App\Models\ApiToken;
+use App\Models\Callback;
 use App\Models\Notification;
 use App\Models\NotificationTemplate;
 use App\Models\Order;
 use App\Services\Notification\Builders\CertumReviewNotificationBuilder;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewEvent;
-use App\Services\Order\Document\ReviewMail;
+use App\Services\Order\Document\ReviewMailReader;
+use App\Services\Order\Document\ReviewPage;
 use App\Services\Order\Document\ReviewPull;
 use App\Services\Order\Document\ReviewSource;
 use App\Services\Order\Document\ReviewState;
@@ -79,7 +81,7 @@ class CertumReviewMailNoticeTest extends TestCase
         Cache::forever('setting:group_name:ca', ['url' => 'https://upstream.example/api/v2', 'token' => 'example-test-token']);
         $order = $this->createTestOrder($this->createTestUser(), $this->createTestProduct());
         $cert = $this->createTestCert($order, ['status' => 'processing']);
-        $event = CertumReviewPullTest::event('test-ref', ['type' => $type, 'seq' => 2]);
+        $event = CertumReviewPullTest::event('test-ref', ['type' => $type, 'seq' => 2, 'order_seq' => 2, 'prior_legacy_seq' => 2]);
         $row = (object) [
             'source' => ReviewSource::identity(), 'status' => 'projected', 'notify' => true,
             'local_cert_id' => $cert->id, 'origin_id' => $event['origin_id'],
@@ -107,7 +109,7 @@ class CertumReviewMailNoticeTest extends TestCase
             'local_order_id' => $order->id, 'local_cert_id' => $cert->id, 'upstream_order_id' => 82,
             'origin_id' => $row->origin_id, 'application_ref' => $row->application_ref,
             'event_id' => (string) Str::uuid(), 'seq' => $seq, 'payload_sha256' => str_repeat('a', 64),
-            'payload' => json_encode(['type' => $laterType], JSON_THROW_ON_ERROR), 'received_at' => now('UTC'),
+            'payload' => json_encode(['type' => $laterType, 'order_seq' => $seq], JSON_THROW_ON_ERROR), 'received_at' => now('UTC'),
             ...$overrides,
         ]);
 
@@ -229,7 +231,7 @@ class CertumReviewMailNoticeTest extends TestCase
         $this->fakeReviewPages([$passed, $email]);
         $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
 
-        $this->getJson('/api/v2/review-events?order_id='.$order->id, [
+        $this->getJson('/api/v2/review-events?review_stream=2&order_id='.$order->id, [
             'Authorization' => 'Bearer '.ApiToken::createToken($order->user_id),
         ])->assertOk()->assertJsonCount(2, 'data.items')
             ->assertJsonPath('data.items.0.notify', true)
@@ -257,10 +259,11 @@ class CertumReviewMailNoticeTest extends TestCase
     }
 
     #[DataProvider('notices')]
-    public function test_retraction_finds_original_delivery_sends_correction_and_marks_timeline(array $notice): void
+    public function test_legacy_preferences_allow_notice_and_retraction_target_is_quarantined(array $notice): void
     {
         [$type, $code, $name, $text] = $notice;
         $order = $this->createReviewApplication();
+        $order->user->update(['notification_settings' => ['mail' => ['certum_materials_required' => false]]]);
         $original = $this->reviewEvent($order, $type, 1);
         $retraction = $this->reviewEvent($order, 'retracted', 2, ['target_event_id' => $original['event_id']]);
         $this->fakeReviewPages([$original], [$retraction]);
@@ -269,12 +272,11 @@ class CertumReviewMailNoticeTest extends TestCase
 
         $mail = Mockery::mock(Email::class);
         $mail->configured = true;
-        $mail->shouldReceive('isSMTP')->twice();
-        $mail->shouldReceive('isHTML')->twice();
-        $mail->shouldReceive('addAddress')->twice()->with($order->user->email)->andReturnTrue();
-        $mail->shouldReceive('setSubject')->once()->with($name)->ordered();
-        $mail->shouldReceive('setSubject')->once()->with('证书审核通知已撤回')->ordered();
-        $mail->shouldReceive('send')->twice()->andReturnTrue();
+        $mail->shouldReceive('isSMTP')->once();
+        $mail->shouldReceive('isHTML')->once();
+        $mail->shouldReceive('addAddress')->once()->with($order->user->email)->andReturnTrue();
+        $mail->shouldReceive('setSubject')->once()->with($name);
+        $mail->shouldReceive('send')->once()->andReturnTrue();
         $this->instance(Email::class, $mail);
 
         $this->assertSame('done', $pull->page($order->id, 82));
@@ -285,23 +287,9 @@ class CertumReviewMailNoticeTest extends TestCase
         $this->assertSame($code, Notification::findOrFail($this->mailDelivery($original['event_id'])->notification_id)->template->code);
 
         $this->assertSame('done', $pull->page($order->id, 82));
-        $correctionMail = $this->mailDelivery($retraction['event_id']);
-        $this->assertNotNull($correctionMail);
-        $this->assertSame($originalMail->destination_sha256, $correctionMail->destination_sha256);
-        $this->assertNotSame($originalMail->delivery_key, $correctionMail->delivery_key);
-        $delivery->run($correctionMail->id);
-        $delivery->run($correctionMail->id);
-        $this->assertStringContainsString('前次审核通知已撤回', $mail->Body);
-        $this->assertDatabaseHas('certum_review_notifications', ['id' => $correctionMail->id, 'status' => 'acknowledged']);
-        $this->assertSame('certum_review_retracted', Notification::findOrFail($this->mailDelivery($retraction['event_id'])->notification_id)->template->code);
-        $this->assertSame(2, $order->user->notifications()->count());
-
-        $this->actingAsUser($order->user)->getJson('/api/order/certum-review-timeline/'.$order->id)
-            ->assertOk()->assertJsonCount(2, 'data.items')
-            ->assertJsonPath('data.items.0.event_id', $original['event_id'])
-            ->assertJsonPath('data.items.0.state', 'retracted')
-            ->assertJsonPath('data.items.1.type', 'retracted')
-            ->assertJsonPath('data.items.1.target_event_id', $original['event_id']);
+        $this->assertNull($this->mailDelivery($retraction['event_id']));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $retraction['event_id'], 'status' => 'quarantined']);
+        $this->assertSame(1, $order->user->notifications()->count());
     }
 
     #[DataProvider('notices')]
@@ -390,23 +378,69 @@ class CertumReviewMailNoticeTest extends TestCase
         $this->assertSame(1, $order->user->notifications()->count());
     }
 
-    #[DataProvider('notices')]
-    public function test_user_can_disable_each_notice_independently(array $notice): void
+    public function test_legacy_and_declared_feeds_resume_with_contiguous_sequences(): void
     {
-        [$type, $code] = $notice;
-        $user = $this->createTestUser();
-        $order = $this->createTestOrder($user, $this->createTestProduct());
-        $otherCode = $code === 'certum_validation_email_sent' ? 'certum_verification_passed' : 'certum_validation_email_sent';
-        $this->actingAsUser($user)->getJson('/api/setting/notification-preferences')
-            ->assertOk()->assertJsonPath("data.$code", true)->assertJsonPath("data.$otherCode", true);
-        $this->putJson('/api/setting/notification-preferences', [$code => false])
-            ->assertOk()->assertJsonPath("data.$code", false)->assertJsonPath("data.$otherCode", true);
+        $order = $this->createReviewApplication();
+        Callback::create(['user_id' => $order->user_id, 'url' => 'https://8.8.8.8/callback', 'token' => 'demo', 'status' => 1]);
+        $first = $this->reviewEvent($order, 'accepted', 1);
+        $mail = $this->reviewEvent($order, 'verification_passed', 1, ['order_seq' => 2]);
+        $last = $this->reviewEvent($order, 'supplement_required', 2, ['order_seq' => 3]);
+        $resolved = $this->reviewEvent($order, 'supplement_resolved', 3, ['order_seq' => 4, 'target_event_id' => $last['event_id']]);
+        $rejected = $this->reviewEvent($order, 'rejected', 4, ['order_seq' => 5]);
+        $retracted = $this->reviewEvent($order, 'retracted', 5, ['order_seq' => 6, 'target_event_id' => $rejected['event_id']]);
+        $this->fakeReviewPages([$first, $mail, $last, $resolved, $rejected, $retracted]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+        Http::assertSent(fn ($request) => (string) $request['review_stream'] === '2');
+        $headers = ['Authorization' => 'Bearer '.ApiToken::createToken($order->user_id)];
+        $url = '/api/v2/review-events?order_id='.$order->id.'&limit=1';
+        foreach ([false, true] as $declared) {
+            $items = $declared ? [$first, $mail, $last, $resolved, $rejected, $retracted] : [$first, $last, $resolved, $rejected, $retracted];
+            $urlWithVersion = $url.($declared ? '&review_stream=2' : '');
+            foreach ($items as $offset => $event) {
+                $page = $this->getJson($urlWithVersion.'&after='.$offset.'&through='.count($items), $headers)
+                    ->assertOk()->json('data');
+                $this->assertTrue(ReviewPage::valid($page, $offset, count($items)));
+                $this->assertSame($offset + 1, $page['next_after']);
+                $item = $page['items'][0];
+                $this->assertSame($event['event_id'], $item['event_id']);
+                $this->assertSame($event['seq'], $item['seq']);
+                if (! $declared) {
+                    $this->assertContains($item['type'], ['accepted', 'supplement_required', 'supplement_resolved', 'rejected', 'retracted']);
+                    $this->assertSame($offset + 1, $item['seq']);
+                }
+            }
+        }
+        $this->getJson($url, $headers)->assertOk();
+        $this->assertFalse(ReviewMailReader::supports($order->user_id, 'https://8.8.8.8/callback'));
+        $callbackId = DB::table('certum_review_notifications')->where('event_id', $mail['event_id'])->where('channel', 'callback')->value('id');
+        app(ReviewDelivery::class)->run($callbackId);
+        $this->assertDatabaseHas('certum_review_notifications', ['id' => $callbackId, 'status' => 'skipped_inactive']);
+        Http::assertNotSent(fn ($request) => $request->url() === 'https://8.8.8.8/callback');
+        $this->assertDatabaseCount('certum_review_quarantine', 0);
+        $this->assertDatabaseHas('certum_review_notifications', ['event_id' => $last['event_id'], 'channel' => 'mail']);
+    }
 
-        $result = app(ReviewMail::class)->prepare($order, (object) [
-            'user_id' => $user->id,
-            'destination_sha256' => hash('sha256', $user->email),
-        ], ['type' => $type]);
-        $this->assertSame(['skipped_preference', null, null], $result);
+    public function test_lanes_recover_independently_and_upgrade_replays_a_legacy_checkpoint(): void
+    {
+        $order = $this->createReviewApplication();
+        $source = ReviewSource::identity();
+        DB::table('certum_review_cursors')->insert([
+            'stream' => ReviewEvent::hash([$source, $order->id, 82, null]), 'source' => $source,
+            'local_order_id' => $order->id, 'upstream_order_id' => 82, 'after' => 5, 'through' => 9,
+        ]);
+        $waiting = $this->reviewEvent($order, 'verification_passed', 2);
+        $old = $this->reviewEvent($order, 'supplement_required', 1, ['order_seq' => 3]);
+        $first = $this->reviewEvent($order, 'validation_email_sent', 1, ['order_seq' => 4]);
+        $this->fakeReviewPages([$waiting, $old], [$first]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $waiting['event_id'], 'status' => 'waiting']);
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $old['event_id'], 'order_seq' => 1]);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $waiting['event_id'], 'status' => 'projected']);
+        $this->assertDatabaseCount('certum_review_inbox', 3);
+        Http::assertSent(fn ($request) => (string) $request['after'] === '0' && ! isset($request['through']));
+        Http::assertSent(fn ($request) => (string) $request['after'] === '3');
     }
 
     private function createReviewApplication(): Order

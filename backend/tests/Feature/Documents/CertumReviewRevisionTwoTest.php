@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -400,6 +401,29 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->assertDatabaseHas('certum_review_bindings', ['source' => $next, 'local_cert_id' => $cert->id]);
         $this->assertDatabaseHas('certum_review_source_changes', ['actor' => 'fixture-admin', 'result' => 'applied', 'old_source' => $old]);
         $this->assertDatabaseCount('certum_review_notifications', 2);
+    }
+
+    public function test_repair_of_merged_mail_position_cannot_clear_legacy_quarantine(): void
+    {
+        $this->configureUpstream();
+        $order = $this->createTestOrder($this->createTestUser(), $this->product());
+        $cert = $this->createTestCert($order, ['api_id' => '82']);
+        $event = CertumReviewPullTest::event($cert->refer_id);
+        $mail = array_replace($event, ['type' => 'verification_passed', 'prior_legacy_seq' => 0, 'event_id' => (string) Str::uuid()]);
+        $bad = array_replace($event, ['type' => 'unknown']);
+        $merged = $this->page([$mail], 1);
+        $merged['data']['review_stream'] = 2;
+        $repaired = $this->page([$mail, array_replace($event, ['order_seq' => 2, 'legacy_order_seq' => 1])], 2);
+        $repaired['data']['review_stream'] = 2;
+        Http::fake(['*/review-events?*' => Http::sequence()->push($this->page([$bad], 1))->push($merged)->push($repaired)]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $window = ['2000-01-01', '2099-01-01'];
+        $this->assertSame('done', $pull->page($order->id, 82, $window, repair: true));
+        $this->assertDatabaseHas('certum_review_quarantine', ['review_stream' => 1, 'resolved_at' => null]);
+        $this->assertSame('done', $pull->page($order->id, 82, $window, repair: true));
+        $this->assertDatabaseMissing('certum_review_quarantine', ['review_stream' => 1, 'resolved_at' => null]);
+        $this->assertDatabaseCount('certum_review_inbox', 2);
     }
 
     public function test_historical_repair_corrects_bad_item_without_lowering_live_cursor(): void

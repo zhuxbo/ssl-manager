@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Services\Order\Document;
 
 use App\Jobs\PullCertumReviewEvents;
+use App\Models\Callback;
 use App\Models\Order;
+use App\Models\Scopes\UserScope;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +19,7 @@ final class ReviewFeed
     {
         $validator = Validator::make($request->query(), [
             'order_id' => 'required|integer|min:1|max:9007199254740991',
+            'review_stream' => 'sometimes|in:2',
             'after' => 'sometimes|required|integer|min:0|max:9007199254740991',
             'through' => 'sometimes|required|integer|min:0|max:9007199254740991',
             'limit' => 'sometimes|required|integer|min:1|max:100',
@@ -59,27 +62,35 @@ final class ReviewFeed
         $instance = ReviewState::instanceId();
         $after = (int) ($query['after'] ?? 0);
         $limit = (int) ($query['limit'] ?? 50);
-        $top = (int) DB::table('certum_review_order_streams')->useWritePdo()->where('order_id', $order->id)->value('through');
+        $merged = isset($query['review_stream']);
+        $position = $merged ? DB::raw('COALESCE(inbox.merged_seq, inbox.order_seq)') : 'inbox.order_seq';
+        $stream = DB::table('certum_review_order_streams')->useWritePdo()->where('order_id', $order->id)->first();
+        $top = (int) ($stream->through ?? 0) + ($merged ? (int) ($stream->mail_count ?? 0) : 0);
         $through = (int) ($query['through'] ?? $top);
         if ($through > $top || $after > $through) {
             return response()->json(['code' => 0, 'errors' => ['through' => ['水位超出订单流范围']]], 422);
         }
 
+        $endpoint = Callback::withoutGlobalScope(UserScope::class)->where('user_id', $userId)->where('status', 1)->value('url');
+        ReviewMailReader::remember($userId, $endpoint, $merged);
         $rows = DB::table('certum_review_inbox as inbox')->useWritePdo()
             ->join('certum_review_bindings as binding', function ($join) {
                 $join->on('binding.local_cert_id', '=', 'inbox.local_cert_id')
                     ->on('binding.source', '=', 'inbox.source')->on('binding.application_ref', '=', 'inbox.application_ref');
             })
             ->where('inbox.local_order_id', $order->id)->where('inbox.status', 'projected')
-            ->where('inbox.order_seq', '>', $after)->where('inbox.order_seq', '<=', $through)
+            ->where($position, '>', $after)->where($position, '<=', $through)
             ->when($application !== null, fn ($q) => $q->where('inbox.application_ref', $application))
-            ->orderBy('inbox.order_seq')->limit($limit + 1)
+            ->orderBy($position)->limit($limit + 1)
             ->get(['inbox.*', 'binding.downstream_refer_id']);
         $hasMore = $rows->count() > $limit;
-        $items = $rows->take($limit)->map(function ($row) use ($order, $instance) {
+        $items = $rows->take($limit)->map(function ($row) use ($order, $instance, $merged) {
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
             $event['order_id'] = $order->id;
-            $event['order_seq'] = (int) $row->order_seq;
+            $event['order_seq'] = (int) ($merged ? ($row->merged_seq ?? $row->order_seq) : $row->order_seq);
+            if ($merged && ! $row->mail_lane) {
+                $event['legacy_order_seq'] = (int) $row->order_seq;
+            }
             $event['refer_id'] = $row->downstream_refer_id;
             $event['via'][] = $instance;
             $event['notify'] = ReviewEvent::shouldNotify($order, $row, $event);
@@ -88,6 +99,7 @@ final class ReviewFeed
         });
 
         return response()->json(['code' => 1, 'data' => [
+            ...($merged ? ['review_stream' => 2] : []),
             'through' => $through,
             'next_after' => $hasMore ? $items->last()['order_seq'] : $through,
             'has_more' => $hasMore,

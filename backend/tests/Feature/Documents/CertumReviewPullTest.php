@@ -6,6 +6,7 @@ use App\Jobs\PullCertumReviewEvents;
 use App\Models\ApiToken;
 use App\Models\Callback;
 use App\Models\NotificationTemplate;
+use App\Models\Order;
 use App\Models\Task;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewPull;
@@ -467,7 +468,7 @@ class CertumReviewPullTest extends TestCase
             $seq = count($items) + 1;
             $items[] = self::event($cert->refer_id, [
                 'type' => $type, 'customer_text' => $text,
-                'seq' => $seq, 'order_seq' => $seq, 'event_id' => (string) Str::uuid(),
+                'seq' => $seq - 1, 'order_seq' => $seq, 'event_id' => (string) Str::uuid(),
             ]);
         }
         Http::fake([
@@ -560,9 +561,9 @@ class CertumReviewPullTest extends TestCase
         $pull = app(ReviewPull::class);
         $this->assertSame('done', $pull->page($first->id, 82));
         $this->assertSame('done', $pull->page($first->id, 82));
-        $this->deliverForAccount($firstUser->id);
         $token = ApiToken::createToken($firstUser->id);
-        $current = $this->getJson('/api/v2/review-events?order_id='.$first->id, ['Authorization' => 'Bearer '.$token])->assertOk()->json();
+        $current = $this->getJson('/api/v2/review-events?review_stream=2&order_id='.$first->id, ['Authorization' => 'Bearer '.$token])->assertOk()->json();
+        $this->deliverForAccount($firstUser->id);
         $this->assertTrue($current['data']['items'][0]['notify']);
         $this->assertSame($first->id, $current['data']['items'][0]['order_id']);
         $this->assertSame($type, $current['data']['items'][0]['type']);
@@ -574,12 +575,16 @@ class CertumReviewPullTest extends TestCase
         foreach (['inbox', 'bindings', 'cursors', 'order_streams', 'state', 'notifications'] as $table) {
             DB::table('certum_review_'.$table)->delete();
         }
+        auth()->forgetGuards();
+        Order::clearBootedModels();
         Cache::put('setting:group_name:ca', ['url' => 'https://first-manager.example/api/v2', 'token' => $token], 60);
         ReviewState::connectedAt(ReviewSource::identity(), now('UTC')->format('Y-m-d H:i:s.u'));
         $firstCert->update(['refer_id' => 'original-instance-refer']);
         $this->createTestCert($second, ['api_id' => (string) $first->id, 'refer_id' => $refer, 'status' => 'processing']);
         $this->assertSame('done', $pull->page($second->id, $first->id));
         $this->assertSame('done', $pull->page($second->id, $first->id));
+        $this->getJson('/api/v2/review-events?review_stream=2&order_id='.$second->id,
+            ['Authorization' => 'Bearer '.ApiToken::createToken($secondUser->id)])->assertOk();
         $this->deliverForAccount($secondUser->id);
 
         $this->assertSame([$firstUrl, $secondUrl], array_column($callbacks, 'url'));
@@ -621,6 +626,10 @@ class CertumReviewPullTest extends TestCase
 
     public static function event(string $referId, array $overrides = []): array
     {
+        if (in_array($overrides['type'] ?? '', ['validation_email_sent', 'verification_passed'], true)) {
+            $overrides += ['prior_legacy_seq' => 0];
+        }
+
         return array_replace([
             'schema_version' => 1,
             'order_seq' => 1,

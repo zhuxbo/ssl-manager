@@ -33,6 +33,7 @@ final class ReviewPull
         $stream = ReviewEvent::hash($repair ? [...$scope, 'repair'] : $scope);
         $query = DB::table('certum_review_cursors')->where('stream', $stream);
         $cursor = (clone $query)->first();
+        $cursor = ($cursor->review_stream ?? 1) === 2 ? $cursor : null;
         $after = (int) ($cursor->after ?? 0);
         $through = isset($cursor->through) ? (int) $cursor->through : null;
 
@@ -63,7 +64,7 @@ final class ReviewPull
         $query = DB::table('certum_review_cursors')->where('stream', $stream);
         try {
             $response = $this->api->reviewRead(array_filter([
-                'order_id' => $upstream, 'after' => $after, 'through' => $through, 'limit' => 50,
+                'order_id' => $upstream, 'after' => $after, 'through' => $through, 'limit' => 50, 'review_stream' => 2,
             ], static fn ($value) => $value !== null), $source);
         } catch (ConnectionException) {
             $response = null;
@@ -86,21 +87,23 @@ final class ReviewPull
                 return 'unavailable';
             }
             $current = (clone $query)->lockForUpdate()->first();
+            $current = ($current->review_stream ?? 1) === 2 ? $current : null;
             if ((int) ($current->after ?? 0) !== $after || (isset($current->through) ? (int) $current->through : null) !== $through) {
                 return 'more';
             }
             $connectedAt = ReviewState::connectedAt($source, $observedAt);
+            $version = ($data['review_stream'] ?? 1) === 2 ? 2 : 1;
             $rechecked = [];
             foreach ($data['items'] as $index => $item) {
                 try {
                     if (! is_array($item) || ReviewPage::position($item['order_seq'] ?? null) === null) {
-                        ReviewQuarantine::record($source, $orderId, $upstream, $after, $data['through'], $index, $item, 'invalid_item');
+                        ReviewQuarantine::record($source, $orderId, $upstream, $after, $data['through'], $index, $item, 'invalid_item', $version);
 
                         continue;
                     }
                     $event = ReviewEvent::fromWire($item, $upstream);
                 } catch (ValidationException) {
-                    ReviewQuarantine::record($source, $orderId, $upstream, $after, $data['through'], $index, $item, 'invalid_item');
+                    ReviewQuarantine::record($source, $orderId, $upstream, $after, $data['through'], $index, $item, 'invalid_item', $version);
 
                     continue;
                 }
@@ -108,14 +111,15 @@ final class ReviewPull
                 if ($window === null || ($eventTime >= $window[0] && $eventTime < $window[1])) {
                     $this->inbox->store($order, $source, $upstream, $event, $instance, $connectedAt, $window !== null);
                     if ($repair) {
-                        $rechecked[] = $event;
+                        $legacyPosition = $version === 1 ? $event['order_seq'] : ReviewPage::position($item['legacy_order_seq'] ?? null);
+                        $rechecked[] = [$event, ReviewEvent::isMailNotice($event['type']) ? null : $legacyPosition];
                     }
                 }
             }
             ReviewCapability::confirm($source, $upstream);
             $this->inbox->recover($order, $source, $upstream, $instance, $window);
-            foreach ($rechecked as $event) {
-                ReviewQuarantine::confirmProjection($source, $orderId, $upstream, $event);
+            foreach ($rechecked as [$event, $legacyPosition]) {
+                ReviewQuarantine::confirmProjection($source, $orderId, $upstream, $event, $version, $legacyPosition);
             }
             DB::table('certum_review_hints')->where('source', $source)->where('upstream_order_id', $upstream)
                 ->whereNull('consumed_at')->whereExists(fn ($query) => $query->selectRaw('1')->from('certum_review_inbox as inbox')
@@ -133,7 +137,7 @@ final class ReviewPull
                 'source' => $source,
                 'upstream_order_id' => $upstream,
                 'local_order_id' => $orderId,
-                'after' => $data['next_after'],
+                'after' => $data['next_after'], 'review_stream' => 2,
                 'through' => $data['has_more'] ? $data['through'] : null,
                 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u'),
             ]);
