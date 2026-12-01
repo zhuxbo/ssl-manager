@@ -63,9 +63,17 @@ final class ReviewFeed
         $after = (int) ($query['after'] ?? 0);
         $limit = (int) ($query['limit'] ?? 50);
         $merged = isset($query['review_stream']);
-        $position = $merged ? DB::raw('COALESCE(inbox.merged_seq, inbox.order_seq)') : 'inbox.order_seq';
         $stream = DB::table('certum_review_order_streams')->useWritePdo()->where('order_id', $order->id)->first();
         $top = (int) ($stream->through ?? 0) + ($merged ? (int) ($stream->mail_count ?? 0) : 0);
+        $position = 'inbox.order_seq';
+        if ($merged && ($stream->mail_count ?? 0) > 0) {
+            $firstMail = DB::table('certum_review_inbox')->useWritePdo()->where('local_order_id', $order->id)
+                ->where('mail_lane', true)->min('merged_seq');
+            $fallback = $firstMail === null ? 'inbox.order_seq' : sprintf(
+                'IF(inbox.order_seq >= %d, inbox.order_seq + %d, inbox.order_seq)', $firstMail, $stream->mail_count,
+            );
+            $position = "COALESCE(inbox.merged_seq, $fallback)";
+        }
         $through = (int) ($query['through'] ?? $top);
         if ($through > $top || $after > $through) {
             return response()->json(['code' => 0, 'errors' => ['through' => ['水位超出订单流范围']]], 422);
@@ -79,15 +87,15 @@ final class ReviewFeed
                     ->on('binding.source', '=', 'inbox.source')->on('binding.application_ref', '=', 'inbox.application_ref');
             })
             ->where('inbox.local_order_id', $order->id)->where('inbox.status', 'projected')
-            ->where($position, '>', $after)->where($position, '<=', $through)
+            ->whereBetween(DB::raw($position), [$after + 1, $through])
             ->when($application !== null, fn ($q) => $q->where('inbox.application_ref', $application))
-            ->orderBy($position)->limit($limit + 1)
-            ->get(['inbox.*', 'binding.downstream_refer_id']);
+            ->orderByRaw($position)->limit($limit + 1)
+            ->select(['inbox.*', 'binding.downstream_refer_id'])->selectRaw("$position AS feed_position")->get();
         $hasMore = $rows->count() > $limit;
         $items = $rows->take($limit)->map(function ($row) use ($order, $instance, $merged) {
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
             $event['order_id'] = $order->id;
-            $event['order_seq'] = (int) ($merged ? ($row->merged_seq ?? $row->order_seq) : $row->order_seq);
+            $event['order_seq'] = (int) $row->feed_position;
             if ($merged && ! $row->mail_lane) {
                 $event['legacy_order_seq'] = (int) $row->order_seq;
             }

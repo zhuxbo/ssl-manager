@@ -15,6 +15,8 @@ use stdClass;
 
 final class ReviewEvent
 {
+    private const int MAIL_NOTICE_MAX_AGE_HOURS = 48;
+
     private const string SUPPLEMENT_FALLBACK_TEXT = '请登录订单查看补件要求';
 
     private const array NOTICE_FALLBACK_TEXTS = [
@@ -120,6 +122,12 @@ final class ReviewEvent
         return isset(self::NOTICE_FALLBACK_TEXTS[$type]);
     }
 
+    public static function withinNotificationWindow(array $event): bool
+    {
+        return ! self::isMailNotice($event['type'])
+            || Carbon::parse($event['occurred_at'] ?? $event['observed_at'])->gte(now('UTC')->subHours(self::MAIL_NOTICE_MAX_AGE_HOURS));
+    }
+
     public static function isNotifiableType(string $type): bool
     {
         return isset(self::NOTICE_FALLBACK_TEXTS[$type])
@@ -132,7 +140,7 @@ final class ReviewEvent
             return false;
         }
         $type = $event['type'];
-        if (! self::isNotifiableType($type)) {
+        if (! self::isNotifiableType($type) || ! self::withinNotificationWindow($event)) {
             return false;
         }
         if ($type === 'retracted') {

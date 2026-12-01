@@ -9,14 +9,21 @@ return new class extends Migration
 {
     public function up(): void
     {
+        $changes = [];
         if (! Schema::hasColumn('certum_review_inbox', 'mail_lane')) {
-            DB::statement(<<<'SQL'
-                ALTER TABLE certum_review_inbox
-                    ADD mail_lane TINYINT(1) NOT NULL DEFAULT 0,
-                    ADD merged_seq BIGINT UNSIGNED NULL,
-                    DROP INDEX certum_review_application_seq,
-                    ADD UNIQUE KEY certum_review_lane_seq (origin_id, application_ref, mail_lane, seq)
-                SQL);
+            $changes[] = 'ADD mail_lane TINYINT(1) NOT NULL DEFAULT 0';
+        }
+        if (! Schema::hasColumn('certum_review_inbox', 'merged_seq')) {
+            $changes[] = 'ADD merged_seq BIGINT UNSIGNED NULL';
+        }
+        if (Schema::hasIndex('certum_review_inbox', 'certum_review_application_seq')) {
+            $changes[] = 'DROP INDEX certum_review_application_seq';
+        }
+        if (! Schema::hasIndex('certum_review_inbox', 'certum_review_lane_seq', 'unique')) {
+            $changes[] = 'ADD UNIQUE KEY certum_review_lane_seq (origin_id, application_ref, mail_lane, seq)';
+        }
+        if ($changes !== []) {
+            DB::statement('ALTER TABLE certum_review_inbox '.implode(', ', $changes));
         }
         if (! Schema::hasColumn('certum_review_order_streams', 'mail_count')) {
             Schema::table('certum_review_order_streams', function (Blueprint $table) {

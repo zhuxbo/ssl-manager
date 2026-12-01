@@ -19,7 +19,7 @@ final class ReviewOutbox
         if (! $row->notify || $event['historical'] || ! ReviewEvent::isNotifiableType($event['type'])) {
             return;
         }
-        if ($event['type'] === 'validation_email_sent' && ! ReviewEvent::shouldNotify($order, $row, $event)) {
+        if (ReviewEvent::isMailNotice($event['type']) && ! ReviewEvent::shouldNotify($order, $row, $event)) {
             return;
         }
         $correction = $event['type'] === 'retracted';

@@ -17,6 +17,7 @@ final class ReviewInbox
     // Called with the order row locked. Replays preserve the existing mapping and projection.
     public function store(Order $order, string $source, int $upstream, array $event, string $instance, string $connectedAt, bool $historical): void
     {
+        $event['notify'] = $event['notify'] && ReviewEvent::withinNotificationWindow($event);
         $identity = Arr::only($event, ['origin_id', 'event_id']);
         $via = $event['via'];
         $validRoute = $via[0] === $event['origin_id']
@@ -106,6 +107,14 @@ final class ReviewInbox
         }
 
         $scope = $sourceScope->where('local_order_id', $order->id);
+        // 旧版回滚期间只推进 through。新投影前先固定这段旧事件的合并编号。
+        $numbered = DB::table('certum_review_inbox')->where('local_order_id', $order->id);
+        $firstMail = (clone $numbered)->where('mail_lane', true)->min('merged_seq');
+        if ($firstMail !== null) {
+            $mailCount = (int) DB::table('certum_review_order_streams')->where('order_id', $order->id)->value('mail_count');
+            $numbered->whereNull('merged_seq')->where('order_seq', '>=', $firstMail)
+                ->update(['merged_seq' => DB::raw('order_seq + '.$mailCount)]);
+        }
         $waiting = (clone $scope)->where('status', 'waiting');
         $pending = (clone $waiting)->where('mail_lane', true)->exists()
             ? $waiting->orderByRaw("CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.order_seq')) AS UNSIGNED)")

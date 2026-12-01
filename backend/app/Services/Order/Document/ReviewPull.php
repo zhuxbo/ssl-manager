@@ -29,11 +29,10 @@ final class ReviewPull
             return 'unavailable';
         }
         $repair = $repair && $window !== null;
-        $scope = [$source, $orderId, $upstream, $window];
+        $scope = ['review_stream_2', $source, $orderId, $upstream, $window];
         $stream = ReviewEvent::hash($repair ? [...$scope, 'repair'] : $scope);
         $query = DB::table('certum_review_cursors')->where('stream', $stream);
         $cursor = (clone $query)->first();
-        $cursor = ($cursor->review_stream ?? 1) === 2 ? $cursor : null;
         $after = (int) ($cursor->after ?? 0);
         $through = isset($cursor->through) ? (int) $cursor->through : null;
 
@@ -87,7 +86,6 @@ final class ReviewPull
                 return 'unavailable';
             }
             $current = (clone $query)->lockForUpdate()->first();
-            $current = ($current->review_stream ?? 1) === 2 ? $current : null;
             if ((int) ($current->after ?? 0) !== $after || (isset($current->through) ? (int) $current->through : null) !== $through) {
                 return 'more';
             }

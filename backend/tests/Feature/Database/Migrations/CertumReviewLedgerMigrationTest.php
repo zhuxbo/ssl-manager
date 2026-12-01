@@ -49,3 +49,15 @@ test('certum review ledger migrations resume after an interrupted run', function
     expect(Schema::hasTable('certum_review_capabilities'))->toBeTrue();
     expect(Schema::hasColumns('certum_review_notifications', ['next_check_at', 'lookup_attempts', 'failure_reason']))->toBeTrue();
 });
+
+test('邮件分流列与新唯一索引已存在时仍会清除旧唯一索引', function () {
+    $inbox = 'certum_review_inbox';
+    Schema::table($inbox, function (Blueprint $table) {
+        $table->unique(['origin_id', 'application_ref', 'seq'], 'certum_review_application_seq');
+    });
+    $migration = require database_path('migrations/2026_12_03_000001_separate_certum_review_mail_sequences.php');
+    $migration->up();
+    $migration->up();
+    expect(Schema::hasIndex($inbox, 'certum_review_application_seq'))->toBeFalse()
+        ->and(Schema::hasIndex($inbox, 'certum_review_lane_seq', 'unique'))->toBeTrue();
+});

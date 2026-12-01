@@ -12,6 +12,7 @@ use App\Models\Order;
 use App\Services\Notification\Builders\CertumReviewNotificationBuilder;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewEvent;
+use App\Services\Order\Document\ReviewInbox;
 use App\Services\Order\Document\ReviewMailReader;
 use App\Services\Order\Document\ReviewPage;
 use App\Services\Order\Document\ReviewPull;
@@ -27,6 +28,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\LegacyReviewConsumer;
 use Tests\TestCase;
 use Tests\Traits\ActsAsUser;
 use Tests\Traits\CreatesTestData;
@@ -393,6 +395,7 @@ class CertumReviewMailNoticeTest extends TestCase
         Http::assertSent(fn ($request) => (string) $request['review_stream'] === '2');
         $headers = ['Authorization' => 'Bearer '.ApiToken::createToken($order->user_id)];
         $url = '/api/v2/review-events?order_id='.$order->id.'&limit=1';
+        $consumer = new LegacyReviewConsumer;
         foreach ([false, true] as $declared) {
             $items = $declared ? [$first, $mail, $last, $resolved, $rejected, $retracted] : [$first, $last, $resolved, $rejected, $retracted];
             $urlWithVersion = $url.($declared ? '&review_stream=2' : '');
@@ -405,6 +408,7 @@ class CertumReviewMailNoticeTest extends TestCase
                 $this->assertSame($event['event_id'], $item['event_id']);
                 $this->assertSame($event['seq'], $item['seq']);
                 if (! $declared) {
+                    $consumer->consume($page, $offset, count($items), $order->id);
                     $this->assertContains($item['type'], ['accepted', 'supplement_required', 'supplement_resolved', 'rejected', 'retracted']);
                     $this->assertSame($offset + 1, $item['seq']);
                 }
@@ -441,6 +445,114 @@ class CertumReviewMailNoticeTest extends TestCase
         $this->assertDatabaseCount('certum_review_inbox', 3);
         Http::assertSent(fn ($request) => (string) $request['after'] === '0' && ! isset($request['through']));
         Http::assertSent(fn ($request) => (string) $request['after'] === '3');
+    }
+
+    public function test_rollback_uses_legacy_checkpoint_and_upgrade_resumes_merged_checkpoint(): void
+    {
+        $order = $this->createReviewApplication();
+        $source = ReviewSource::identity();
+        $legacyKey = ['stream' => ReviewEvent::hash([$source, $order->id, 82, null])];
+        $first = $this->reviewEvent($order, 'accepted', 1);
+        $email = $this->reviewEvent($order, 'validation_email_sent', 1, ['order_seq' => 2]);
+        $later = $this->reviewEvent($order, 'supplement_required', 2);
+        $passed = $this->reviewEvent($order, 'verification_passed', 2, ['order_seq' => 4]);
+        $consumer = new LegacyReviewConsumer;
+        // 旧版按原 stream 读页，只写 through 和 order_seq。
+        $consumeLegacy = function (array $event) use ($consumer, $legacyKey, $order, $source) {
+            $cursor = DB::table('certum_review_cursors')->where($legacyKey)->first();
+            $after = (int) ($cursor->after ?? 0);
+            $next = $event['order_seq'];
+            $items = $next > $after ? [$event] : [];
+            $consumer->consume(['items' => $items, 'next_after' => $next, 'through' => $next, 'has_more' => false], $after, $cursor->through ?? null, 82);
+            foreach ($items as $item) {
+                app(ReviewInbox::class)->store($order, $source, 82, $item, ReviewState::instanceId(), now('UTC')->toDateTimeString(), false);
+                $position = ReviewState::lockedValue('certum_review_order_streams', ['order_id' => $order->id], 'through') + 1;
+                DB::table('certum_review_order_streams')->where('order_id', $order->id)->update(['through' => $position]);
+                DB::table('certum_review_inbox')->where('event_id', $item['event_id'])->where('status', 'waiting')
+                    ->update(['order_seq' => $position, 'status' => 'projected']);
+            }
+            DB::table('certum_review_cursors')->updateOrInsert($legacyKey, [
+                'source' => $source, 'upstream_order_id' => 82, 'local_order_id' => $order->id, 'after' => $next, 'through' => null,
+            ]);
+        };
+        $consumeLegacy($first);
+        $this->fakeReviewPages([$first, $email], [[...$later, 'order_seq' => 3], $passed]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_cursors', $legacyKey + ['after' => 1]);
+        $consumeLegacy($later);
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $later['event_id'], 'status' => 'projected', 'merged_seq' => null]);
+        $url = '/api/v2/review-events?review_stream=2&order_id='.$order->id;
+        $headers = ['Authorization' => 'Bearer '.ApiToken::createToken($order->user_id)];
+        $this->getJson($url.'&after=2', $headers)->assertOk()->assertJsonPath('data.items.0.event_id', $later['event_id']);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        Http::assertSent(fn ($request) => (string) $request['after'] === '2');
+        $items = $this->getJson($url, $headers)->assertOk()->json('data.items');
+        $this->assertSame(array_column([$first, $email, $later, $passed], 'event_id'), array_column($items, 'event_id'));
+        $this->assertSame([1, 2, 3, 4], array_column($items, 'order_seq'));
+        $this->assertDatabaseCount('certum_review_quarantine', 0);
+        $this->assertDatabaseHas('certum_review_cursors', $legacyKey + ['after' => 2]);
+    }
+
+    public function test_window_and_repair_keep_separate_frozen_pages_on_upgrade(): void
+    {
+        $order = $this->createReviewApplication();
+        $window = [now()->subDay()->toDateTimeString(), now()->addDay()->toDateTimeString()];
+        $scope = [ReviewSource::identity(), $order->id, 82, $window];
+        $first = $this->reviewEvent($order, 'accepted', 1);
+        $second = $this->reviewEvent($order, 'verification_passed', 1, ['order_seq' => 2]);
+        $responses = Http::sequence();
+        foreach ([false, true] as $repair) {
+            DB::table('certum_review_cursors')->insert([
+                'stream' => ReviewEvent::hash($repair ? [...$scope, 'repair'] : $scope), 'source' => $scope[0],
+                'upstream_order_id' => 82, 'local_order_id' => $order->id, 'after' => 7, 'through' => 9,
+            ]);
+            $responses->push(['code' => 1, 'data' => ['items' => [$first], 'review_stream' => 2, 'through' => 2, 'next_after' => 1, 'has_more' => true]])
+                ->push(['code' => 1, 'data' => ['items' => [$second], 'review_stream' => 2, 'through' => 2, 'next_after' => 2, 'has_more' => false]]);
+        }
+        Http::fake(['*/review-events?*' => $responses]);
+        foreach ([false, true] as $repair) {
+            $pull = app(ReviewPull::class);
+            $this->assertSame('more', $pull->page($order->id, 82, $window, repair: $repair));
+            $this->assertSame('done', $pull->page($order->id, 82, $window, repair: $repair));
+        }
+        $requests = Http::recorded()->map(fn ($pair) => [(int) $pair[0]['after'], $pair[0]['through'] ?? null])->all();
+        $this->assertSame([[0, null], [1, 2], [0, null], [1, 2]], $requests);
+        $this->assertSame(2, DB::table('certum_review_cursors')->where('after', 7)->where('through', 9)->count());
+        $this->assertSame(1, DB::table('certum_review_cursors')->where('review_stream', 2)->where('after', 2)->whereNull('through')->count());
+    }
+
+    #[DataProvider('notices')]
+    public function test_replay_records_old_mail_and_expires_pending_delivery(array $notice): void
+    {
+        $order = $this->createReviewApplication();
+        DB::table('certum_review_sources')->where('source', ReviewSource::identity())->update(['connected_at' => now()->subWeek()]);
+        $old = $this->reviewEvent($order, $notice[0], 1, ['occurred_at' => now()->subDays(3)->toISOString()]);
+        $fresh = $this->reviewEvent($order, $notice[0], 2, ['observed_at' => now()->subHours(48)->toISOString()]);
+        $recent = $this->reviewEvent($order, $notice[0], 3, ['occurred_at' => now()->subHours(24)->toISOString()]);
+        $this->fakeReviewPages([$old, $fresh, $recent]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $old['event_id'], 'notify' => false]);
+        $this->assertDatabaseMissing('certum_review_notifications', ['event_id' => $old['event_id']]);
+        $delivery = $this->mailDelivery($fresh['event_id']);
+        $this->assertSame('pending', $delivery->status);
+        $headers = ['Authorization' => 'Bearer '.ApiToken::createToken($order->user_id)];
+        $url = '/api/v2/review-events?review_stream=2&order_id='.$order->id;
+        $this->getJson($url, $headers)->assertOk()->assertJsonPath('data.items.0.notify', false)->assertJsonPath('data.items.1.notify', true);
+        $mail = Mockery::mock(Email::class);
+        $mail->configured = true;
+        $mail->shouldReceive('isSMTP', 'isHTML', 'setSubject')->once();
+        $mail->shouldReceive('addAddress', 'send')->once()->andReturnTrue();
+        $this->instance(Email::class, $mail);
+        $deliver = app(ReviewDelivery::class);
+        $id = $this->mailDelivery($recent['event_id'])->id;
+        $deliver->run($id);
+        $deliver->run($id);
+        $this->assertDatabaseHas('certum_review_notifications', ['id' => $id, 'status' => 'acknowledged']);
+        $this->travel(1)->seconds();
+        $this->getJson($url, $headers)->assertOk()->assertJsonPath('data.items.1.notify', false);
+        app(ReviewDelivery::class)->run($delivery->id);
+        $this->assertDatabaseHas('certum_review_notifications', ['id' => $delivery->id, 'status' => 'skipped_inactive']);
     }
 
     private function createReviewApplication(): Order
