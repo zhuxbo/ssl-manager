@@ -1,7 +1,9 @@
 <?php
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 /**
  * 回归测试：Certum 审核账本的两个结构迁移必须能重复执行，并能从中途中断处续跑。
@@ -16,6 +18,60 @@ function certumReviewLedgerMigrations(): array
         require database_path('migrations/2026_11_27_000001_extend_certum_review_ledger.php'),
     ];
 }
+
+test('邮件回退保护补齐旧序号和待发投递且可重复执行', function () {
+    $offset = 9007199254740991;
+    $origin = (string) Str::uuid();
+    $application = (string) Str::uuid();
+    $now = now();
+    $cases = [
+        [true, 1, $offset + 1, 'mail', 'pending', 'mail_pending'],
+        [true, $offset, 2 * $offset, 'mail', 'waiting_template', 'mail_wait_template'],
+        [true, 2, $offset + 2, 'callback', 'pending', 'mail_pending'],
+        [true, $offset + 3, $offset + 3, 'mail', 'mail_pending', 'mail_pending'],
+        [true, $offset + 4, $offset + 4, 'mail', 'unknown', 'unknown'],
+        [false, 1, 1, 'mail', 'pending', 'pending'],
+        [false, 2, 2, 'mail', 'waiting_template', 'waiting_template'],
+    ];
+    $expected = [];
+    foreach ($cases as [$mailLane, $seq, $expectedSeq, $channel, $status, $expectedStatus]) {
+        $event = (string) Str::uuid();
+        $inboxId = DB::table('certum_review_inbox')->insertGetId([
+            'origin_id' => $origin,
+            'event_id' => $event,
+            'application_ref' => $application,
+            'seq' => $seq,
+            'mail_lane' => $mailLane,
+            'source' => str_repeat('a', 64),
+            'upstream_order_id' => 1,
+            'local_order_id' => 1,
+            'payload_sha256' => hash('sha256', '{}'),
+            'payload' => '{}',
+            'status' => 'projected',
+            'notify' => true,
+            'received_at' => $now,
+        ]);
+        $deliveryId = DB::table('certum_review_notifications')->insertGetId([
+            'inbox_id' => $inboxId,
+            'origin_id' => $origin,
+            'event_id' => $event,
+            'user_id' => 1,
+            'channel' => $channel,
+            'status' => $status,
+            'created_at' => $now,
+        ]);
+        $expected[] = [$inboxId, $expectedSeq, $deliveryId, $expectedStatus];
+    }
+
+    $migration = require database_path('migrations/2026_12_04_000001_protect_certum_review_mail_rollback.php');
+    for ($run = 0; $run < 2; $run++) {
+        $migration->up();
+        foreach ($expected as [$inboxId, $seq, $deliveryId, $status]) {
+            expect((string) DB::table('certum_review_inbox')->where('id', $inboxId)->value('seq'))->toBe((string) $seq);
+            $this->assertDatabaseHas('certum_review_notifications', ['id' => $deliveryId, 'status' => $status]);
+        }
+    }
+});
 
 test('certum review ledger migrations can run again on a complete schema', function () {
     foreach (certumReviewLedgerMigrations() as $migration) {

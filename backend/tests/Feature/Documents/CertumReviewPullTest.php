@@ -34,6 +34,11 @@ class CertumReviewPullTest extends TestCase
 {
     use ActsAsAdmin, ActsAsUser, CreatesTestData, RefreshDatabase;
 
+    public function test_pull_job_has_time_for_three_reads_before_the_lock_expires(): void
+    {
+        $this->assertSame(95, (new PullCertumReviewEvents(1, 82))->timeout ?? null);
+    }
+
     public function test_late_rejection_keeps_its_original_application_after_rollback(): void
     {
         $this->setReviewUpstream();
