@@ -19,6 +19,9 @@ final class ReviewOutbox
         if (! $row->notify || $event['historical'] || ! ReviewEvent::isNotifiableType($event['type'])) {
             return;
         }
+        if ($event['type'] === 'validation_email_sent' && ! ReviewEvent::shouldNotify($order, $row, $event)) {
+            return;
+        }
         $correction = $event['type'] === 'retracted';
         $callback = Callback::withoutGlobalScope(UserScope::class)->where('user_id', $order->user_id)->where('status', 1)->first();
         $user = User::find($order->user_id);

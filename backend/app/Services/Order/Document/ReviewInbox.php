@@ -142,6 +142,7 @@ final class ReviewInbox
                 'order_seq' => $next, 'status' => 'projected', 'notify' => $window === null && $row->notify,
             ]);
             if ($window === null) {
+                $row->status = 'projected';
                 $this->outbox->record($order, $row, $event, $instance);
             }
         }

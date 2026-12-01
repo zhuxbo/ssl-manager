@@ -145,23 +145,22 @@ final class ReviewEvent
         }
 
         $notice = isset(self::NOTICE_FALLBACK_TEXTS[$type]);
-        $laterEvents = DB::table('certum_review_inbox')->where('local_cert_id', $cert->id)->where('status', 'projected')
-            ->where('seq', '>', $row->seq);
+        $projected = DB::table('certum_review_inbox')->where('local_cert_id', $cert->id)->where('status', 'projected');
         if ($notice) {
-            $laterEvents->where([
+            $projected->where([
                 'source' => $row->source,
                 'origin_id' => $row->origin_id,
                 'application_ref' => $row->application_ref,
             ]);
         }
+        if ($type === 'validation_email_sent' && (clone $projected)->where('payload->type', 'verification_passed')->exists()) {
+            return false;
+        }
 
-        return ! $laterEvents->where(function ($query) use ($row, $type, $notice) {
+        return ! $projected->where('seq', '>', $row->seq)->where(function ($query) use ($row, $type, $notice) {
             $query->where('payload->target_event_id', $row->event_id);
             if ($type === 'supplement_required' || $notice) {
                 $query->orWhere('payload->type', 'rejected');
-            }
-            if ($type === 'validation_email_sent') {
-                $query->orWhere('payload->type', 'verification_passed');
             }
         })->exists();
     }
