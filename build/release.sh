@@ -635,7 +635,7 @@ main() {
         if [ "$channel" = "main" ] && [ -n "$GITHUB_MAIN_PUSH_URL" ]; then
             log_step "同步正式版提交到 GitHub main..."
             if ! git push --no-follow-tags "$GITHUB_MAIN_PUSH_URL" "$local_head:refs/heads/main"; then
-                log_error "发布站已通过验收，GitHub main 同步失败（发布提交: $local_head）"
+                log_error "发布站已通过验收，GitHub main 同步失败（发布提交: ${local_head}）"
                 return 1
             fi
             log_success "GitHub main 已同步"
