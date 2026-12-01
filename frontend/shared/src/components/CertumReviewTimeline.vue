@@ -19,7 +19,7 @@
       <ul class="review-events">
         <li v-for="event in application" :key="event.event_id">
           <div class="review-event-header">
-            <strong>{{ labels[event.type] }}</strong>
+            <strong>{{ event.label ?? labels[event.type] }}</strong>
             <span v-if="event.state">{{ states[event.state] }}</span>
             <time :datetime="event.time">
               {{ new Date(event.time).toLocaleString() }}
@@ -68,7 +68,9 @@ const labels = {
   supplement_required: "要求补件",
   supplement_resolved: "已解除补件要求",
   rejected: "申请已拒绝",
-  retracted: "审核通知已撤回"
+  retracted: "审核通知已撤回",
+  validation_email_sent: "验证邮件已发送",
+  verification_passed: "验证已通过"
 };
 
 const states = {
@@ -87,6 +89,7 @@ interface ReviewEvent {
   application_ref: string;
   current: boolean;
   type: keyof typeof labels;
+  label?: string;
   state?: keyof typeof states | null;
   time: string;
   customer_text: string;

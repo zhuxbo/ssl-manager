@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -453,7 +454,7 @@ class CertumReviewPullTest extends TestCase
     }
 
     #[DataProvider('timelineRoles')]
-    public function test_order_timeline_shares_history_but_only_admin_gets_delivery_status(bool $admin): void
+    public function test_order_timeline_shares_history_but_only_admin_gets_delivery_status(bool $admin, array $notices = []): void
     {
         $this->setReviewUpstream();
         $user = $this->createTestUser();
@@ -461,14 +462,32 @@ class CertumReviewPullTest extends TestCase
         $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
         Queue::fake();
         $event = self::event($cert->refer_id);
+        $items = [$event];
+        foreach ($notices as $type => [$label, $text]) {
+            $seq = count($items) + 1;
+            $items[] = self::event($cert->refer_id, [
+                'type' => $type, 'customer_text' => $text,
+                'seq' => $seq, 'order_seq' => $seq, 'event_id' => (string) Str::uuid(),
+            ]);
+        }
         Http::fake([
-            '*/review-events?*' => Http::response(['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]]),
+            '*/review-events?*' => Http::response(['code' => 1, 'data' => [
+                'through' => count($items), 'next_after' => count($items), 'has_more' => false, 'items' => $items,
+            ]]),
         ]);
         $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
         $actor = $admin ? $this->actingAsAdmin() : $this->actingAsUser($user);
         $prefix = $admin ? '/api/admin' : '/api';
         $response = $actor->getJson($prefix.'/order/certum-review-timeline/'.$order->id)
             ->assertOk()->assertJsonPath('data.items.0.application_ref', $event['application_ref']);
+        $response->assertJsonCount(count($items), 'data.items');
+        $index = 1;
+        foreach ($notices as $type => [$label, $text]) {
+            $response->assertJsonPath("data.items.$index.type", $type)
+                ->assertJsonPath("data.items.$index.label", $label)
+                ->assertJsonPath("data.items.$index.customer_text", $text);
+            $index++;
+        }
         if ($admin) {
             $response->assertJsonCount(2, 'data.items.0.channels');
         } else {
@@ -478,11 +497,16 @@ class CertumReviewPullTest extends TestCase
 
     public static function timelineRoles(): array
     {
-        return [[true], [false]];
+        $notices = [
+            'validation_email_sent' => ['验证邮件已发送', 'Certum 已向 someone@example.com 发送验证邮件，请查收并直接回复该邮件完成验证。'],
+            'verification_passed' => ['验证已通过', 'Certum 已完成验证，证书即将签发。'],
+        ];
+
+        return [[true], [false], [true, $notices], [false, $notices]];
     }
 
     #[DataProvider('notificationTypes')]
-    public function test_each_manager_notifies_its_direct_account_once(string $type): void
+    public function test_each_manager_notifies_its_direct_account_once(string $type, string $text, ?string $propagatedText = null): void
     {
         $this->freezeTime();
         $this->setReviewUpstream();
@@ -502,7 +526,7 @@ class CertumReviewPullTest extends TestCase
         Callback::create(['user_id' => $secondUser->id, 'url' => $secondUrl, 'token' => 'layer-two', 'status' => 1]);
         Queue::fake();
 
-        $event = self::event($refer, ['type' => $type, 'customer_text' => '请补交地址证明。']);
+        $event = self::event($refer, ['type' => $type, 'customer_text' => $text]);
         $original = ['code' => 1, 'data' => ['through' => 1, 'next_after' => 1, 'has_more' => false, 'items' => [$event]]];
         $current = $original;
         $callbacks = [];
@@ -541,6 +565,10 @@ class CertumReviewPullTest extends TestCase
         $current = $this->getJson('/api/v2/review-events?order_id='.$first->id, ['Authorization' => 'Bearer '.$token])->assertOk()->json();
         $this->assertTrue($current['data']['items'][0]['notify']);
         $this->assertSame($first->id, $current['data']['items'][0]['order_id']);
+        $this->assertSame($type, $current['data']['items'][0]['type']);
+        $this->assertSame($propagatedText ?? $text, $current['data']['items'][0]['customer_text']);
+        $this->assertNull($current['data']['items'][0]['target_event_id']);
+        $this->assertSame($event['event_id'], $current['data']['items'][0]['event_id']);
 
         // Simulate the independent second instance installing an empty ledger from its upstream API.
         foreach (['inbox', 'bindings', 'cursors', 'order_streams', 'state', 'notifications'] as $table) {
@@ -564,7 +592,12 @@ class CertumReviewPullTest extends TestCase
 
     public static function notificationTypes(): array
     {
-        return [['supplement_required'], ['rejected']];
+        return [
+            ['supplement_required', '请补交地址证明。'],
+            ['rejected', '忽略上游拒绝文案', '本次证书申请已被拒绝'],
+            ['validation_email_sent', 'Certum 已向 someone@example.com 发送验证邮件，请查收并直接回复该邮件完成验证。'],
+            ['verification_passed', 'Certum 已完成验证，证书即将签发。'],
+        ];
     }
 
     private function deliverForAccount(int $userId): void

@@ -17,6 +17,11 @@ final class ReviewEvent
 {
     private const string SUPPLEMENT_FALLBACK_TEXT = '请登录订单查看补件要求';
 
+    private const array NOTICE_FALLBACK_TEXTS = [
+        'validation_email_sent' => 'Certum 已发送验证邮件，请查收并直接回复该邮件完成验证。',
+        'verification_passed' => 'Certum 已完成验证，证书即将签发。',
+    ];
+
     public static function fromWire(array $event, int $upstreamOrderId): array
     {
         $event = Validator::make($event, [
@@ -28,7 +33,10 @@ final class ReviewEvent
             'origin_id' => 'required|uuid',
             'event_id' => 'required|uuid',
             'application_ref' => 'required|uuid',
-            'type' => ['required', Rule::in(['accepted', 'supplement_required', 'supplement_resolved', 'rejected', 'retracted'])],
+            'type' => ['required', Rule::in([
+                'accepted', 'supplement_required', 'supplement_resolved', 'rejected', 'retracted',
+                ...array_keys(self::NOTICE_FALLBACK_TEXTS),
+            ])],
             'target_event_id' => 'present|nullable|uuid',
             'occurred_at' => 'present|nullable|date',
             'observed_at' => 'required|date',
@@ -46,9 +54,10 @@ final class ReviewEvent
 
         $event['via'] = array_map('strtolower', $event['via']);
         $requiresTarget = in_array($event['type'], ['retracted', 'supplement_resolved'], true);
+        $forbidsTarget = isset(self::NOTICE_FALLBACK_TEXTS[$event['type']])
+            || in_array($event['type'], ['accepted', 'rejected'], true);
         if (($requiresTarget && $event['target_event_id'] === null)
-            || ($event['target_event_id'] !== null && ($event['event_id'] === $event['target_event_id']
-                || in_array($event['type'], ['accepted', 'rejected'], true)))
+            || ($event['target_event_id'] !== null && ($forbidsTarget || $event['event_id'] === $event['target_event_id']))
             || ! is_int($event['seq']) || $event['order_id'] !== $upstreamOrderId || $event['schema_version'] !== 1) {
             throw ValidationException::withMessages(['event' => '审核事件标识或目标不合规']);
         }
@@ -63,11 +72,14 @@ final class ReviewEvent
             'rejected' => '本次证书申请已被拒绝',
             'retracted' => '前次审核通知已撤回',
             'supplement_resolved' => '补件要求已解除',
-            default => self::supplementText($event['customer_text'] ?? ''),
+            default => self::cleanText(
+                $event['customer_text'] ?? '',
+                self::NOTICE_FALLBACK_TEXTS[$event['type']] ?? self::SUPPLEMENT_FALLBACK_TEXT,
+            ),
         };
     }
 
-    private static function supplementText(string $text): string
+    private static function cleanText(string $text, string $fallback): string
     {
         $lines = [];
 
@@ -86,7 +98,7 @@ final class ReviewEvent
         }
 
         if ($lines === []) {
-            return self::SUPPLEMENT_FALLBACK_TEXT;
+            return $fallback;
         }
 
         return implode("\n", $lines);
@@ -102,35 +114,55 @@ final class ReviewEvent
         return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
+    public static function isNotifiableType(string $type): bool
+    {
+        return isset(self::NOTICE_FALLBACK_TEXTS[$type])
+            || in_array($type, ['supplement_required', 'rejected', 'retracted'], true);
+    }
+
     public static function shouldNotify(Order $order, stdClass $row, array $event): bool
     {
         if ($row->status !== 'projected' || ! $row->notify || $event['historical'] || $row->source !== ReviewSource::identity()) {
             return false;
         }
-        if (! in_array($event['type'], ['supplement_required', 'rejected', 'retracted'], true)) {
+        $type = $event['type'];
+        if (! self::isNotifiableType($type)) {
             return false;
         }
-        if ($event['type'] === 'retracted') {
+        if ($type === 'retracted') {
             return true;
         }
         $cert = Cert::find($row->local_cert_id);
         if (! $cert || $cert->order_id !== $order->id) {
             return false;
         }
-        if ($event['type'] === 'supplement_required' && ($order->latest_cert_id !== $cert->id
+        if ($type !== 'rejected' && ($order->latest_cert_id !== $cert->id
             || ! in_array($cert->getRawOriginal('status'), ['processing', 'approving'], true))) {
             return false;
         }
-        if ($event['type'] === 'rejected' && ! in_array($order->latest_cert_id, [$cert->id, $cert->last_cert_id], true)) {
+        if ($type === 'rejected' && ! in_array($order->latest_cert_id, [$cert->id, $cert->last_cert_id], true)) {
             return false;
         }
 
-        return ! DB::table('certum_review_inbox')->where('local_cert_id', $cert->id)->where('status', 'projected')
-            ->where('seq', '>', $row->seq)->where(function ($query) use ($row, $event) {
-                $query->where('payload->target_event_id', $row->event_id);
-                if ($event['type'] === 'supplement_required') {
-                    $query->orWhere('payload->type', 'rejected');
-                }
-            })->exists();
+        $notice = isset(self::NOTICE_FALLBACK_TEXTS[$type]);
+        $laterEvents = DB::table('certum_review_inbox')->where('local_cert_id', $cert->id)->where('status', 'projected')
+            ->where('seq', '>', $row->seq);
+        if ($notice) {
+            $laterEvents->where([
+                'source' => $row->source,
+                'origin_id' => $row->origin_id,
+                'application_ref' => $row->application_ref,
+            ]);
+        }
+
+        return ! $laterEvents->where(function ($query) use ($row, $type, $notice) {
+            $query->where('payload->target_event_id', $row->event_id);
+            if ($type === 'supplement_required' || $notice) {
+                $query->orWhere('payload->type', 'rejected');
+            }
+            if ($type === 'validation_email_sent') {
+                $query->orWhere('payload->type', 'verification_passed');
+            }
+        })->exists();
     }
 }

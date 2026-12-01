@@ -8,6 +8,8 @@ import { message } from "@shared/utils";
 
 const typeLabels: Record<string, string> = {
   cert_issued: "证书签发通知",
+  certum_validation_email_sent: "证书验证邮件已发送",
+  certum_verification_passed: "证书验证已通过",
   cert_expire: "证书到期提醒",
   acme_expire: "ACME 到期提醒",
   security: "安全提醒"

@@ -16,7 +16,7 @@ final class ReviewOutbox
 {
     public function record(Order $order, stdClass $row, array $event, string $instance): void
     {
-        if (! $row->notify || $event['historical'] || ! in_array($event['type'], ['supplement_required', 'rejected', 'retracted'], true)) {
+        if (! $row->notify || $event['historical'] || ! ReviewEvent::isNotifiableType($event['type'])) {
             return;
         }
         $correction = $event['type'] === 'retracted';

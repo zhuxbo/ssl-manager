@@ -83,6 +83,8 @@ return [
     */
     'user_default_preferences' => [
         'cert_issued' => true,
+        'certum_validation_email_sent' => true,
+        'certum_verification_passed' => true,
         'cert_expire' => true,
         'acme_expire' => true,
         'security' => true,

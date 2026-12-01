@@ -25,6 +25,12 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
         'detail_url',
     ];
 
+    private const array LEGACY_TEMPLATE_CODES = [
+        'certum_materials_required',
+        'certum_application_rejected',
+        'certum_review_retracted',
+    ];
+
     public function notificationTemplateDefaults(): array
     {
         // review_action 为来自上游的纯文本：自定义模板应使用转义输出（{{ $review_action }}），不要放入 HTML 属性中。
@@ -64,13 +70,29 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
                 'variables' => $variables,
                 'status' => 1,
             ],
+            [
+                'code' => 'certum_validation_email_sent',
+                'name' => '证书验证邮件已发送',
+                'content' => $noticeContent,
+                'variables' => $variables,
+                'status' => 1,
+            ],
+            [
+                'code' => 'certum_verification_passed',
+                'name' => '证书验证已通过',
+                'content' => $noticeContent,
+                'variables' => $variables,
+                'status' => 1,
+            ],
         ];
     }
 
-    public function run(): void
+    public function run(?array $codes = null): void
     {
         foreach ($this->notificationTemplateDefaults() as $template) {
-            NotificationTemplate::firstOrCreate(['code' => $template['code']], $template);
+            if ($codes === null || in_array($template['code'], $codes, true)) {
+                NotificationTemplate::firstOrCreate(['code' => $template['code']], $template);
+            }
         }
     }
 
@@ -81,6 +103,9 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
     public function upgradeUnmodifiedLegacyDefaults(): void
     {
         foreach ($this->notificationTemplateDefaults() as $default) {
+            if (! in_array($default['code'], self::LEGACY_TEMPLATE_CODES, true)) {
+                continue;
+            }
             DB::transaction(function () use ($default): void {
                 $template = NotificationTemplate::query()
                     ->where('code', $default['code'])

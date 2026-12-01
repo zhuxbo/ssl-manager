@@ -213,6 +213,27 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
       historical: false
     },
     {
+      event_id: "evt-current-3",
+      application_ref: currentRef,
+      current: true,
+      type: "verification_passed",
+      label: "验证已通过",
+      time: "2026-11-27T16:00:00Z",
+      customer_text: "Certum 已完成验证，证书即将签发。",
+      historical: false
+    },
+    {
+      event_id: "evt-current-2",
+      application_ref: currentRef,
+      current: true,
+      type: "validation_email_sent",
+      label: "验证邮件已发送",
+      time: "2026-11-27T15:00:00Z",
+      customer_text:
+        "Certum 已向 someone@example.com 发送验证邮件，请查收并直接回复该邮件完成验证。",
+      historical: false
+    },
+    {
       event_id: "evt-current-1",
       application_ref: currentRef,
       current: true,
@@ -274,4 +295,9 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
     )
   );
   assert.ok(!html.includes("<script>"));
+  assert.match(
+    html,
+    /<strong>验证邮件已发送<\/strong>[\s\S]*?直接回复该邮件完成验证。/
+  );
+  assert.match(html, /<strong>验证已通过<\/strong>[\s\S]*?证书即将签发。/);
 });

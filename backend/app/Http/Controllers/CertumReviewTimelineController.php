@@ -62,6 +62,11 @@ final class CertumReviewTimelineController
                 'application_ref' => $row->application_ref,
                 'current' => (int) $row->local_cert_id === $order->latest_cert_id,
                 'type' => $event['type'],
+                ...match ($event['type']) {
+                    'validation_email_sent' => ['label' => '验证邮件已发送'],
+                    'verification_passed' => ['label' => '验证已通过'],
+                    default => [],
+                },
                 'state' => $state,
                 'target_event_id' => $event['target_event_id'],
                 'time' => $event['occurred_at'] ?? $event['observed_at'],
