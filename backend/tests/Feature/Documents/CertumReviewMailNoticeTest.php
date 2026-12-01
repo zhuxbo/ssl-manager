@@ -122,6 +122,10 @@ class CertumReviewMailNoticeTest extends TestCase
             $anotherEmail = $insertLater('validation_email_sent', 7);
             $this->assertTrue(ReviewEvent::shouldNotify($order, $row, $event));
             DB::table('certum_review_inbox')->where('id', $anotherEmail)->delete();
+            $insertLater('verification_passed', 3, ['application_ref' => (string) Str::uuid()]);
+            $this->assertTrue(ReviewEvent::shouldNotify($order, $row, $event));
+            $insertLater('verification_passed', 4, ['source' => str_repeat('f', 64)]);
+            $this->assertTrue(ReviewEvent::shouldNotify($order, $row, $event));
             $passed = $insertLater('verification_passed', 7);
             $this->assertFalse(ReviewEvent::shouldNotify($order, $row, $event));
             DB::table('certum_review_inbox')->where('id', $passed)->delete();
@@ -197,6 +201,23 @@ class CertumReviewMailNoticeTest extends TestCase
 
         $migration->down();
         $this->assertDatabaseMissing('notification_templates', ['code' => $code]);
+        $this->assertDatabaseMissing('notification_templates', ['code' => $otherCode]);
+    }
+
+    #[DataProvider('notices')]
+    public function test_template_rollback_preserves_default_referenced_by_a_notification(array $notice): void
+    {
+        [, $code] = $notice;
+        $otherCode = $code === 'certum_validation_email_sent' ? 'certum_verification_passed' : 'certum_validation_email_sent';
+        $migration = require database_path('migrations/2026_12_01_000001_install_certum_review_mail_notice_templates.php');
+        $migration->up();
+        $template = NotificationTemplate::where('code', $code)->firstOrFail();
+        $notification = Notification::factory()->sent()->create(['template_id' => $template->id]);
+
+        $migration->down();
+
+        $this->assertDatabaseHas('notification_templates', ['id' => $template->id, 'code' => $code]);
+        $this->assertDatabaseHas('notifications', ['id' => $notification->id, 'template_id' => $template->id]);
         $this->assertDatabaseMissing('notification_templates', ['code' => $otherCode]);
     }
 

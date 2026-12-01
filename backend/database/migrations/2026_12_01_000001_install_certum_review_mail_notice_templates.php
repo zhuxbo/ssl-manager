@@ -32,7 +32,8 @@ return new class extends Migration
                     && $template->name === $default['name']
                     && $template->variables === $default['variables']
                     && $template->status === $default['status']
-                    && $template->getAttribute('example') === null) {
+                    && $template->getAttribute('example') === null
+                    && ! $template->notifications()->exists()) {
                     $template->delete();
                 }
             }, 3);
