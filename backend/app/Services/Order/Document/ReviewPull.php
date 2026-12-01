@@ -29,13 +29,6 @@ final class ReviewPull
             return 'unavailable';
         }
         $repair = $repair && $window !== null;
-        $scope = ['review_stream_2', $source, $orderId, $upstream, $window];
-        $stream = ReviewEvent::hash($repair ? [...$scope, 'repair'] : $scope);
-        $query = DB::table('certum_review_cursors')->where('stream', $stream);
-        $cursor = (clone $query)->first();
-        $after = (int) ($cursor->after ?? 0);
-        $through = isset($cursor->through) ? (int) $cursor->through : null;
-
         $revision = ReviewState::sourceRevision();
         if (($confirmedSource !== null && $confirmedSource !== $source)
             || ($confirmedRevision !== null && $confirmedRevision !== $revision)) {
@@ -52,32 +45,59 @@ final class ReviewPull
         }
 
         try {
-            return $this->fetch($orderId, $upstream, $source, $window, $stream, $after, $through, $revision, $repair);
+            return $this->fetch($orderId, $upstream, $source, $window, $revision, $repair);
         } finally {
             $lock->release();
         }
     }
 
-    private function fetch(int $orderId, int $upstream, string $source, ?array $window, string $stream, int $after, ?int $through, int $revision, bool $repair): string
+    private function read(string $source, int $upstream, int $after, ?int $through): ?Response
     {
-        $query = DB::table('certum_review_cursors')->where('stream', $stream);
         try {
-            $response = $this->api->reviewRead(array_filter([
+            return $this->api->reviewRead(array_filter([
                 'order_id' => $upstream, 'after' => $after, 'through' => $through, 'limit' => 50, 'review_stream' => 2,
             ], static fn ($value) => $value !== null), $source);
         } catch (ConnectionException) {
-            $response = null;
+            return null;
         }
+    }
 
+    private function fetch(int $orderId, int $upstream, string $source, ?array $window, int $revision, bool $repair): string
+    {
+        $scope = [$source, $orderId, $upstream, $window];
+        if ($repair) {
+            $scope[] = 'repair';
+        }
+        $keys = [1 => ReviewEvent::hash($scope), 2 => ReviewEvent::hash(['review_stream_2', ...$scope])];
+        $cursors = DB::table('certum_review_cursors')->useWritePdo()->whereIn('stream', $keys)->get()->keyBy('stream');
+        $version = isset($cursors[$keys[1]]->checked_at) && ! isset($cursors[$keys[2]]->checked_at) ? 1 : 2;
+        $bounds = static fn ($cursor) => [(int) ($cursor->after ?? 0), isset($cursor->through) ? (int) $cursor->through : null];
+        [$after, $through] = $bounds($cursors->get($keys[$version]));
+        $response = $this->read($source, $upstream, $after, $through);
+        $responseVersion = static fn (?Response $page) => $page?->json('data.review_stream') === 2 ? 2 : 1;
+        $other = 3 - $version;
+        $otherBounds = $bounds($cursors->get($keys[$other]));
+        // 版本切换后，之前冻结的边界可能超过另一条流的上限。
+        if (($response?->successful() && $response->json('code') === 1 && $responseVersion($response) === $other)
+            || ($response?->status() === 422 && $otherBounds !== [$after, $through])) {
+            if ($otherBounds !== [$after, $through]) {
+                [$after, $through] = $otherBounds;
+                $response = $this->read($source, $upstream, $after, $through);
+            }
+            $version = $other;
+        }
+        $stream = $keys[$version];
+        $inactive = $keys[3 - $version];
+        $query = DB::table('certum_review_cursors')->where('stream', $stream);
         $data = $response?->status() === 200 && $response->json('code') === 1 ? $response->json('data') : null;
-        if (! is_array($data) || ! is_array($response->object()->data->items ?? null) || ! ReviewPage::valid($data, $after, $through)) {
-            return $this->failed($source, $orderId, $upstream, $revision, $after, $through, $response, $data);
+        if (! is_array($data) || $responseVersion($response) !== $version || ! is_array($response->object()->data->items ?? null) || ! ReviewPage::valid($data, $after, $through)) {
+            return $this->failed($source, $orderId, $upstream, $revision, $after, $through, $response, $data, $version);
         }
 
         $instance = ReviewState::instanceId();
         $observedAt = now('UTC')->format('Y-m-d H:i:s.u');
 
-        return DB::transaction(function () use ($orderId, $source, $instance, $observedAt, $upstream, $stream, $query, $after, $through, $data, $window, $revision, $repair) {
+        return DB::transaction(function () use ($orderId, $source, $instance, $observedAt, $upstream, $stream, $query, $after, $through, $data, $window, $revision, $repair, $version, $inactive) {
             if (! ReviewState::sourceCurrent($source, $revision)) {
                 return 'unavailable';
             }
@@ -90,7 +110,6 @@ final class ReviewPull
                 return 'more';
             }
             $connectedAt = ReviewState::connectedAt($source, $observedAt);
-            $version = ($data['review_stream'] ?? 1) === 2 ? 2 : 1;
             $rechecked = [];
             foreach ($data['items'] as $index => $item) {
                 try {
@@ -126,6 +145,15 @@ final class ReviewPull
                 ->whereColumn('inbox.event_id', 'certum_review_hints.event_id')
                 ->whereColumn('inbox.application_ref', 'certum_review_hints.application_ref'))
                 ->update(['consumed_at' => now('UTC')->format('Y-m-d H:i:s.u'), 'local_order_id' => $orderId]);
+            // 实时拉取确认当前版本后，旧版本遗留的冻结窗口也应退出优先调度。
+            $inactiveCursors = DB::table('certum_review_cursors')->whereNotNull('checked_at');
+            if ($window === null) {
+                $inactiveCursors->where(['source' => $source, 'local_order_id' => $orderId,
+                    'upstream_order_id' => $upstream, 'review_stream' => 3 - $version]);
+            } else {
+                $inactiveCursors->where('stream', $inactive);
+            }
+            $inactiveCursors->update(['checked_at' => null]);
             if ($repair && ! $data['has_more']) {
                 $query->delete();
 
@@ -135,7 +163,7 @@ final class ReviewPull
                 'source' => $source,
                 'upstream_order_id' => $upstream,
                 'local_order_id' => $orderId,
-                'after' => $data['next_after'], 'review_stream' => 2,
+                'after' => $data['next_after'], 'review_stream' => $version,
                 'through' => $data['has_more'] ? $data['through'] : null,
                 'checked_at' => now('UTC')->format('Y-m-d H:i:s.u'),
             ]);
@@ -144,7 +172,7 @@ final class ReviewPull
         }, 3);
     }
 
-    private function failed(string $source, int $orderId, int $upstream, int $revision, int $after, ?int $through, ?Response $response, mixed $data): string
+    private function failed(string $source, int $orderId, int $upstream, int $revision, int $after, ?int $through, ?Response $response, mixed $data, int $version): string
     {
         $code = $response?->json('code');
         $legacy = $response?->status() === 200 && in_array($code, [false, 0, 0.0, '0'], true);
@@ -152,6 +180,7 @@ final class ReviewPull
             404, 405 => 'unsupported',
             401 => 'unauthorized',
             403 => 'forbidden',
+            409 => $response->json('data.reason_code') === 'merged_sequence_conflict' ? 'merged_sequence_conflict' : 'unavailable',
             429 => 'rate_limited',
             200 => $code === 1 ? 'invalid_page' : 'unavailable',
             default => 'unavailable',
@@ -162,13 +191,13 @@ final class ReviewPull
             $retryAfter = is_int($seconds) || is_string($seconds) ? (string) $seconds : null;
         }
 
-        return DB::transaction(function () use ($source, $orderId, $upstream, $revision, $after, $through, $retryAfter, $data, $status) {
+        return DB::transaction(function () use ($source, $orderId, $upstream, $revision, $after, $through, $retryAfter, $data, $status, $version) {
             if (! ReviewState::sourceCurrent($source, $revision)) {
                 return 'unavailable';
             }
             ReviewCapability::fail($source, $upstream, $status, $retryAfter);
-            if ($status === 'invalid_page') {
-                ReviewQuarantine::record($source, $orderId, $upstream, $after, $through, null, $data, 'invalid_page');
+            if (in_array($status, ['invalid_page', 'merged_sequence_conflict'], true)) {
+                ReviewQuarantine::record($source, $orderId, $upstream, $after, $through, null, $data, $status, $version);
             }
 
             return $status === 'unsupported' ? 'unsupported' : 'unavailable';

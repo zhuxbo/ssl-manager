@@ -18,6 +18,9 @@ final class ReviewInbox
     public function store(Order $order, string $source, int $upstream, array $event, string $instance, string $connectedAt, bool $historical): void
     {
         $event['notify'] = $event['notify'] && ReviewEvent::withinNotificationWindow($event);
+        $mail = ReviewEvent::isMailNotice($event['type']);
+        $unbound = $mail ? 'mail_unbound' : 'unbound';
+        $waiting = $mail ? 'mail_waiting' : 'waiting';
         $identity = Arr::only($event, ['origin_id', 'event_id']);
         $via = $event['via'];
         $validRoute = $via[0] === $event['origin_id']
@@ -36,7 +39,7 @@ final class ReviewInbox
             && ($existing === null || $existing->payload_sha256 === $digest));
         if ($existing !== null) {
             $sameOrder = (int) $existing->local_order_id === $order->id;
-            $canBind = $existing->status === 'unbound' && $binding !== null && $validRoute && $existing->payload_sha256 === $digest;
+            $canBind = $existing->status === $unbound && $binding !== null && $validRoute && $existing->payload_sha256 === $digest;
             if (! $sameOrder && ! $canBind) {
                 return;
             }
@@ -46,7 +49,7 @@ final class ReviewInbox
                 $row->update(['status' => 'quarantined', 'notify' => false]);
             } elseif ($canBind) {
                 $row->update([
-                    'local_order_id' => $order->id, 'local_cert_id' => $binding->local_cert_id, 'status' => 'waiting',
+                    'local_order_id' => $order->id, 'local_cert_id' => $binding->local_cert_id, 'status' => $waiting,
                 ]);
             }
             if (! $event['notify']) {
@@ -77,14 +80,14 @@ final class ReviewInbox
         $inserted = DB::table('certum_review_inbox')->insertOrIgnore([
             ...$identity,
             'application_ref' => $event['application_ref'],
-            'seq' => $event['seq'], 'mail_lane' => ReviewEvent::isMailNotice($event['type']),
+            'seq' => $event['seq'], 'mail_lane' => $mail,
             'source' => $source,
             'upstream_order_id' => $upstream,
             'local_order_id' => $order->id,
             'local_cert_id' => $binding->local_cert_id ?? null,
             'payload_sha256' => $digest,
             'payload' => json_encode($payload, JSON_THROW_ON_ERROR),
-            'status' => $binding === null ? 'unbound' : 'waiting',
+            'status' => $binding === null ? $unbound : $waiting,
             'notify' => $notify,
             'received_at' => now('UTC')->format('Y-m-d H:i:s.u'),
         ]);
@@ -95,14 +98,17 @@ final class ReviewInbox
 
     public function recover(Order $order, string $source, int $upstream, string $instance, ?array $window = null): void
     {
+        if (ReviewQuarantine::hasLegacyMailPosition($order->id)) {
+            return;
+        }
         $sourceScope = DB::table('certum_review_inbox')->where('source', $source)->where('upstream_order_id', $upstream);
 
-        foreach ((clone $sourceScope)->where('status', 'unbound')->cursor() as $row) {
+        foreach ((clone $sourceScope)->whereIn('status', ['unbound', 'mail_unbound'])->cursor() as $row) {
             $event = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
             $binding = $this->binding($order, $source, $upstream, $event, true);
             if ($binding !== null) {
-                DB::table('certum_review_inbox')->where('id', $row->id)->where('status', 'unbound')
-                    ->update(['status' => 'waiting', 'local_order_id' => $order->id, 'local_cert_id' => $binding->local_cert_id]);
+                DB::table('certum_review_inbox')->where('id', $row->id)->where('status', $row->status)
+                    ->update(['status' => $row->mail_lane ? 'mail_waiting' : 'waiting', 'local_order_id' => $order->id, 'local_cert_id' => $binding->local_cert_id]);
             }
         }
 
@@ -112,10 +118,10 @@ final class ReviewInbox
         $firstMail = (clone $numbered)->where('mail_lane', true)->min('merged_seq');
         if ($firstMail !== null) {
             $mailCount = (int) DB::table('certum_review_order_streams')->where('order_id', $order->id)->value('mail_count');
-            $numbered->whereNull('merged_seq')->where('order_seq', '>=', $firstMail)
+            $numbered->where('mail_lane', false)->whereNull('merged_seq')->where('order_seq', '>=', $firstMail)
                 ->update(['merged_seq' => DB::raw('order_seq + '.$mailCount)]);
         }
-        $waiting = (clone $scope)->where('status', 'waiting');
+        $waiting = (clone $scope)->whereIn('status', ['waiting', 'mail_waiting']);
         $pending = (clone $waiting)->where('mail_lane', true)->exists()
             ? $waiting->orderByRaw("CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.order_seq')) AS UNSIGNED)")
             : $waiting;

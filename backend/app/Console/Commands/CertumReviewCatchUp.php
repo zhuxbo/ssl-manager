@@ -75,11 +75,11 @@ final class CertumReviewCatchUp extends Command
             $query->whereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_hints')
                 ->where('source', $source)->whereNull('consumed_at')->whereColumn('upstream_order_id', 'certs.api_id'))
                 ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_cursors')
-                    ->where('source', $source)->whereNotNull('through')->whereColumn('local_order_id', 'certs.order_id')
+                    ->where('source', $source)->whereNotNull('checked_at')->whereNotNull('through')->whereColumn('local_order_id', 'certs.order_id')
                     ->whereColumn('upstream_order_id', 'certs.api_id'))
                 ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_inbox')
                     ->where('source', $source)->whereColumn('upstream_order_id', 'certs.api_id')
-                    ->whereIn('status', ['unbound', 'waiting']));
+                    ->whereIn('status', ['unbound', 'waiting', 'mail_unbound', 'mail_waiting']));
         });
         $selected = $this->schedule($priority, $source, 'periodic-priority', 40, []);
         $this->schedule($certs, $source, 'periodic', 100, $selected);

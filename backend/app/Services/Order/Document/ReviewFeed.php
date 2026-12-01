@@ -65,15 +65,10 @@ final class ReviewFeed
         $merged = isset($query['review_stream']);
         $stream = DB::table('certum_review_order_streams')->useWritePdo()->where('order_id', $order->id)->first();
         $top = (int) ($stream->through ?? 0) + ($merged ? (int) ($stream->mail_count ?? 0) : 0);
-        $position = 'inbox.order_seq';
-        if ($merged && ($stream->mail_count ?? 0) > 0) {
-            $firstMail = DB::table('certum_review_inbox')->useWritePdo()->where('local_order_id', $order->id)
-                ->where('mail_lane', true)->min('merged_seq');
-            $fallback = $firstMail === null ? 'inbox.order_seq' : sprintf(
-                'IF(inbox.order_seq >= %d, inbox.order_seq + %d, inbox.order_seq)', $firstMail, $stream->mail_count,
-            );
-            $position = "COALESCE(inbox.merged_seq, $fallback)";
+        if (ReviewQuarantine::hasLegacyMailPosition($order->id)) {
+            return response()->json(['code' => 0, 'data' => ['reason_code' => 'merged_sequence_conflict']], 409);
         }
+        $position = $merged ? self::mergedPosition($order->id, (int) ($stream->mail_count ?? 0)) : 'inbox.order_seq';
         $through = (int) ($query['through'] ?? $top);
         if ($through > $top || $after > $through) {
             return response()->json(['code' => 0, 'errors' => ['through' => ['水位超出订单流范围']]], 422);
@@ -113,6 +108,21 @@ final class ReviewFeed
             'has_more' => $hasMore,
             'items' => $items->all(),
         ]]);
+    }
+
+    public static function mergedPosition(int $orderId, int $mailCount): string
+    {
+        $position = 'inbox.order_seq';
+        if ($mailCount > 0) {
+            $firstMail = DB::table('certum_review_inbox')->useWritePdo()->where('local_order_id', $orderId)
+                ->where('mail_lane', true)->min('merged_seq');
+            $fallback = $firstMail === null ? 'inbox.order_seq' : sprintf(
+                'IF(inbox.order_seq >= %d, inbox.order_seq + %d, inbox.order_seq)', $firstMail, $mailCount,
+            );
+            $position = "COALESCE(inbox.merged_seq, $fallback)";
+        }
+
+        return $position;
     }
 
     private function notFound(): JsonResponse

@@ -29,6 +29,20 @@ final class ReviewQuarantine
         ]);
     }
 
+    public static function hasLegacyMailPosition(int $orderId): bool
+    {
+        $found = false;
+        foreach (DB::table('certum_review_inbox')->useWritePdo()->where('local_order_id', $orderId)
+            ->where('mail_lane', true)->whereNotNull('order_seq')->cursor() as $dirty) {
+            self::record($dirty->source, $orderId, (int) $dirty->upstream_order_id, null, null, null,
+                json_decode($dirty->payload, true, flags: JSON_THROW_ON_ERROR), 'merged_sequence_conflict', 2);
+
+            $found = true;
+        }
+
+        return $found;
+    }
+
     public static function confirmProjection(string $source, int $orderId, int $upstream, array $event, int $version, ?int $legacyPosition): void
     {
         $scope = ['source' => $source, 'local_order_id' => $orderId, 'upstream_order_id' => $upstream];

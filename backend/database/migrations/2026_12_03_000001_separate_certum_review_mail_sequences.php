@@ -49,17 +49,24 @@ return new class extends Migration
 
     public function down(): void
     {
-        if (Schema::hasColumn('certum_review_inbox', 'mail_lane')) {
-            if (DB::table('certum_review_inbox')->where('mail_lane', true)->exists()) {
-                throw new RuntimeException('仍有邮件审核事件，无法恢复旧版申请序号约束。');
+        $table = 'certum_review_inbox';
+        if (Schema::hasColumn($table, 'mail_lane') && DB::table($table)->where('mail_lane', true)->exists()) {
+            throw new RuntimeException('仍有邮件审核事件，无法恢复旧版申请序号约束。');
+        }
+        $changes = [];
+        if (Schema::hasIndex($table, 'certum_review_lane_seq')) {
+            $changes[] = 'DROP INDEX certum_review_lane_seq';
+        }
+        if (! Schema::hasIndex($table, 'certum_review_application_seq')) {
+            $changes[] = 'ADD UNIQUE KEY certum_review_application_seq (origin_id, application_ref, seq)';
+        }
+        foreach (['mail_lane', 'merged_seq'] as $column) {
+            if (Schema::hasColumn($table, $column)) {
+                $changes[] = "DROP COLUMN $column";
             }
-            DB::statement(<<<'SQL'
-                ALTER TABLE certum_review_inbox
-                    DROP INDEX certum_review_lane_seq,
-                    ADD UNIQUE KEY certum_review_application_seq (origin_id, application_ref, seq),
-                    DROP COLUMN mail_lane,
-                    DROP COLUMN merged_seq
-                SQL);
+        }
+        if ($changes !== []) {
+            DB::statement('ALTER TABLE certum_review_inbox '.implode(', ', $changes));
         }
         if (Schema::hasColumn('certum_review_order_streams', 'mail_count')) {
             Schema::table('certum_review_order_streams', function (Blueprint $table) {

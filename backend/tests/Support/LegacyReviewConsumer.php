@@ -47,18 +47,73 @@ final class LegacyReviewConsumer
         return ! $more || (is_array($last) && self::position($last['order_seq'] ?? null) === $next);
     }
 
-    private array $projected = [];
+    private array $applications = [];
 
-    public function consume(array $page, int $after, ?int $through, int $orderId): void
+    private array $events = [];
+
+    public function __construct(private string $instance = 'cb914420-966b-4474-bfc9-59d32cabf30e') {}
+
+    public function consume(string $json, int $after, ?int $through, int $orderId): array
     {
+        Assert::assertIsArray(json_decode($json, flags: JSON_THROW_ON_ERROR)->data->items);
+        $page = json_decode($json, true, flags: JSON_THROW_ON_ERROR)['data'];
         Assert::assertTrue(self::valid($page, $after, $through));
+        $issues = [];
         foreach ($page['items'] as $raw) {
             $event = self::fromWire($raw, $orderId);
-            $application = &$this->projected[$event['origin_id']][$event['application_ref']];
+            $origin = $event['origin_id'];
+            $via = $event['via'];
+            if ($via[0] !== $origin || count($via) >= 32 || count($via) !== count(array_unique($via)) || in_array($this->instance, $via, true)) {
+                $issues[] = 'invalid_route';
+
+                continue;
+            }
+            $application = &$this->applications[$origin][$event['application_ref']];
             $seq = $event['seq'];
-            Assert::assertTrue($seq === 1 || isset($application[$seq - 1]));
+            if (isset($application[$seq]) && $application[$seq] !== $event['event_id']) {
+                $issues[] = 'sequence_conflict';
+
+                continue;
+            }
             $application[$seq] = $event['event_id'];
+            $this->events[$origin][$event['event_id']] ??= $event + ['status' => 'waiting'];
         }
+        foreach ($this->events as $origin => &$events) {
+            uasort($events, static fn ($a, $b) => $a['seq'] <=> $b['seq']);
+            foreach ($events as &$event) {
+                if ($event['status'] !== 'waiting') {
+                    continue;
+                }
+                if ($event['target_event_id'] !== null) {
+                    $target = $events[$event['target_event_id']] ?? null;
+                    if ($target === null) {
+                        continue;
+                    }
+                    if ($target['application_ref'] !== $event['application_ref'] || $target['seq'] >= $event['seq']
+                        || ($event['type'] !== 'retracted' && $target['type'] !== 'supplement_required')) {
+                        $issues[] = 'invalid_target';
+                        $event['status'] = 'quarantined';
+
+                        continue;
+                    }
+                    if ($target['status'] !== 'projected') {
+                        continue;
+                    }
+                }
+                $previous = $this->applications[$origin][$event['application_ref']][$event['seq'] - 1] ?? null;
+                if ($event['seq'] === 1 || ($events[$previous]['status'] ?? null) === 'projected') {
+                    $event['status'] = 'projected';
+                }
+            }
+            unset($event);
+        }
+
+        return $issues;
+    }
+
+    public function projected(array $event): bool
+    {
+        return ($this->events[$event['origin_id']][$event['event_id']]['status'] ?? null) === 'projected';
     }
 
     private static function fromWire(array $event, int $upstreamOrderId): array
