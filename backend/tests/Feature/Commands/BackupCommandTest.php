@@ -702,7 +702,7 @@ test('SQL 最终 rename 失败时 schema 孤儿不会被列表识别为完整新
         ->and(glob($this->testDir.'/*.part') ?: [])->toBeEmpty();
 });
 
-test('COS 确认两个对象后才清理本次本地备份', function (int $status, bool $multipart, bool $confirmed, bool $cleanupSyncFails = false, ?string $badHead = null, bool $keepLocal = false, int $cosMinKeep = 1, bool $denyMultipartList = false, bool $disableCloudRotation = false, bool $failOrphanDelete = false) {
+test('COS 确认两个对象后才清理本次本地备份', function (int $status, bool $multipart, bool $confirmed, bool $cleanupSyncFails = false, ?string $badHead = null, bool $keepLocal = false, int $cosMinKeep = 1, bool $denyMultipartList = false, bool $disableCloudRotation = false, bool $failOrphanDelete = false, string $crcHeader = 'x-cos-hash-crc64ecma') {
     app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
     file_put_contents(app()->environmentFilePath(), implode("\n", [
         'DB_BACKUP_COS_ENABLED=true',
@@ -756,11 +756,11 @@ test('COS 确认两个对象后才清理本次本地备份', function (int $stat
     foreach (['sql' => '.sql.gz', 'schema' => '.schema.json'] as $type => $suffix) {
         $oldHeaders[$oldCloud.$suffix] = [
             'Content-Length' => (string) filesize($existing[$type]),
-            'x-cos-hash-crc64ecma' => CosCrc64::file($existing[$type]),
+            $crcHeader => CosCrc64::file($existing[$type]),
         ];
     }
 
-    $handler = function (RequestInterface $request) use (&$uploads, &$heads, &$deletes, &$aborts, &$cloudStem, $oldCloud, $oldHeaders, $status, $confirmed, $multipart, $badHead, $denyMultipartList, $disableCloudRotation, $failOrphanDelete): Response|PromiseInterface {
+    $handler = function (RequestInterface $request) use (&$uploads, &$heads, &$deletes, &$aborts, &$cloudStem, $oldCloud, $oldHeaders, $status, $confirmed, $multipart, $badHead, $denyMultipartList, $disableCloudRotation, $failOrphanDelete, $crcHeader): Response|PromiseInterface {
         $uri = $request->getUri();
         $key = ltrim($uri->getPath(), '/');
         parse_str($uri->getQuery(), $query);
@@ -824,7 +824,7 @@ test('COS 确认两个对象后才清理本次本地备份', function (int $stat
                 'ETag' => $isSql && $multipart ? '"complete"' : '"fake-etag"',
             ];
             if (! $isSql || $badHead !== 'missing') {
-                $headers['x-cos-hash-crc64ecma'] = $isSql && $badHead === 'crc' ? '0' : CosCrc64::file($path);
+                $headers[$crcHeader] = $isSql && $badHead === 'crc' ? '0' : CosCrc64::file($path);
             }
 
             return new Response(200, $headers);
@@ -907,10 +907,12 @@ test('COS 确认两个对象后才清理本次本地备份', function (int $stat
     'COS 最少保留份数保护已过期云端备份' => [200, false, true, false, null, false, 3],
     '云端拒绝' => [403, false, false],
     '分块上传成功' => [200, true, true],
+    '分块上传校验 S3 兼容响应头并轮换旧备份' => [200, true, true, false, null, true, 1, false, false, false, 'x-amz-hash-crc64ecma'],
     '分块完成请求失败后中止上传' => [403, true, false],
     '分块上传缺少最终 ETag' => [200, true, false],
     '云端大小不一致' => [200, false, true, false, 'size'],
     '云端 CRC64 不一致' => [200, false, true, false, 'crc'],
+    'S3 兼容响应头 CRC64 不一致' => [200, false, true, false, 'crc', false, 1, false, false, false, 'x-amz-hash-crc64ecma'],
     '云端缺少 CRC64' => [200, false, true, false, 'missing'],
     '本地清理后未确认目录同步' => [200, false, true, true],
     '无法列出分块不影响已成功的备份' => [200, false, true, false, null, false, 1, true],

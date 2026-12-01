@@ -6,6 +6,7 @@ namespace App\Services\Backup;
 
 use Aws\Exception\AwsException;
 use Aws\Exception\MultipartUploadException;
+use Aws\ResultInterface;
 use Aws\S3\ObjectUploader;
 use Aws\S3\S3Client;
 use DateTimeInterface;
@@ -135,7 +136,14 @@ final class CosBackupUploader
 
         return ($object['@metadata']['statusCode'] ?? null) === 200 && $object['ContentLength'] === $size
             && ($etag === null || trim((string) $object['ETag'], '"') === trim($etag, '"'))
-            && ($object['@metadata']['headers']['x-cos-hash-crc64ecma'] ?? null) === CosCrc64::file($path);
+            && $this->responseCrc64($object) === CosCrc64::file($path);
+    }
+
+    private function responseCrc64(ResultInterface $result): ?string
+    {
+        $headers = $result['@metadata']['headers'] ?? [];
+
+        return $headers['x-cos-hash-crc64ecma'] ?? $headers['x-amz-hash-crc64ecma'] ?? null;
     }
 
     public function testConnection(#[\SensitiveParameter] array $settings): void
@@ -396,7 +404,7 @@ final class CosBackupUploader
                 || filesize($path) !== $length || ! @chmod($path, 0600)) {
                 throw new RuntimeException('COS 备份文件未完整下载');
             }
-            $crc = $result['@metadata']['headers']['x-cos-hash-crc64ecma'] ?? null;
+            $crc = $this->responseCrc64($result);
             if ($crc !== null && $crc !== CosCrc64::file($path)) {
                 throw new RuntimeException('COS 下载文件 CRC64 校验未通过');
             }

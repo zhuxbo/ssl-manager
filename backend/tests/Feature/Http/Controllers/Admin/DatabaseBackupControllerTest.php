@@ -6,6 +6,7 @@ use App\Jobs\RestoreBackupJob;
 use App\Models\Admin;
 use App\Models\AdminLog;
 use App\Services\Backup\BackupService;
+use App\Services\Backup\CosBackupUploader;
 use App\Services\Backup\CosCrc64;
 use App\Services\Backup\CosRestorePreparation;
 use App\Services\Backup\Restore\RestorePreflight;
@@ -519,13 +520,14 @@ test('COS 下载先核对本地副本，缺失或不匹配时后台准备', func
     $contents = gzencode("-- 备份 A\n");
     file_put_contents($sql, $contents);
     $crc = CosCrc64::file($sql);
+    $downloadCrc = $crc;
     $requests = [];
-    app()->bind(S3Client::class, function ($app, array $parameters) use (&$requests, $contents, $crc): S3Client {
+    app()->bind(S3Client::class, function ($app, array $parameters) use (&$requests, $contents, $crc, &$downloadCrc): S3Client {
         return new S3Client($parameters['args'] + [
-            'http_handler' => function (RequestInterface $request, array $options) use (&$requests, $contents, $crc): Response {
+            'http_handler' => function (RequestInterface $request, array $options) use (&$requests, $contents, $crc, &$downloadCrc): Response {
                 $method = $request->getMethod();
                 $requests[] = $method;
-                $headers = ['Content-Length' => (string) strlen($contents), 'x-cos-hash-crc64ecma' => $crc];
+                $headers = ['Content-Length' => (string) strlen($contents), 'x-amz-hash-crc64ecma' => $method === 'HEAD' ? $crc : $downloadCrc];
                 if ($method === 'HEAD') {
                     return new Response(200, $headers);
                 }
@@ -578,6 +580,10 @@ test('COS 下载先核对本地副本，缺失或不匹配时后台准备', func
         ->assertJsonPath('msg', 'COS 备份位置已变更，请刷新列表');
     expect($requests)->toHaveCount($requestCount);
     Queue::assertPushed(PrepareCosRestoreJob::class, 1);
+
+    $downloadCrc = '0';
+    expect(fn () => app(CosBackupUploader::class)->downloadBackup($cloudId, $key, $this->testDir, allowMissingSchema: true))
+        ->toThrow(RuntimeException::class, 'COS 下载文件 CRC64 校验未通过');
 });
 
 test('非法/过期下载 token 返回 404', function () {
