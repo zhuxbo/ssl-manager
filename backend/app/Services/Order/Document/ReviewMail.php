@@ -34,7 +34,7 @@ final class ReviewMail
         $code = CertumReviewNotificationBuilder::template($event['type']);
         $stored = json_decode($user->getRawOriginal('notification_settings') ?? '[]', true);
         $preferences = $stored['mail'] ?? $stored;
-        if (! $user->allowsNotification($code) || ! ($preferences[$code] ?? true)) {
+        if (! ReviewEvent::isMailNotice($event['type']) && (! $user->allowsNotification($code) || ! ($preferences[$code] ?? true))) {
             return ['skipped_preference', null, null];
         }
 

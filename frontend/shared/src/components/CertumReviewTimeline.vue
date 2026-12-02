@@ -19,7 +19,7 @@
       <ul class="review-events">
         <li v-for="event in application" :key="event.event_id">
           <div class="review-event-header">
-            <strong>{{ reviewEventLabels[event.type] }}</strong>
+            <strong>{{ event.label ?? reviewEventLabels[event.type] }}</strong>
             <span v-if="event.state">{{ states[event.state] }}</span>
             <time :datetime="event.time">
               {{ new Date(event.time).toLocaleString() }}
@@ -80,6 +80,7 @@ interface ReviewEvent {
   application_ref: string;
   current: boolean;
   type: keyof typeof reviewEventLabels;
+  label?: string;
   state?: keyof typeof states | null;
   time: string;
   customer_text: string;

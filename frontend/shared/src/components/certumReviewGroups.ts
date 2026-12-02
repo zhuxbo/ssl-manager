@@ -3,7 +3,9 @@ export const reviewEventLabels = {
   supplement_required: "要求补件",
   supplement_resolved: "补件要求已解除",
   rejected: "申请已拒绝",
-  retracted: "审核通知已撤回"
+  retracted: "审核通知已撤回",
+  validation_email_sent: "验证邮件已发送",
+  verification_passed: "验证已通过"
 };
 
 function eventTime(event: { time?: string | null }): number {

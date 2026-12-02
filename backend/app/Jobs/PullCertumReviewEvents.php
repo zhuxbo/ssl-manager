@@ -16,6 +16,8 @@ class PullCertumReviewEvents implements ShouldBeUniqueUntilProcessing, ShouldQue
 {
     use HasUpgradeFreezeMiddleware, Queueable;
 
+    public int $timeout = 95;
+
     public int $pagesLeft = 3;
 
     public ?int $sourceRevision = null;

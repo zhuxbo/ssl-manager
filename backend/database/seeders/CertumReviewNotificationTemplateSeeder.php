@@ -12,10 +12,10 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
 {
     public function notificationTemplateDefaults(): array
     {
-        return [...$this->originalTemplateDefaults(), ...$this->progressTemplateDefaults()];
+        return [...$this->reviewTemplateDefaults(), ...$this->progressTemplateDefaults()];
     }
 
-    private function originalTemplateDefaults(): array
+    private function reviewTemplateDefaults(): array
     {
         // review_action 为来自上游的纯文本：自定义模板应使用转义输出（{{ $review_action }}），不要放入 HTML 属性中。
         $materialsContent = <<<'BLADE'
@@ -54,6 +54,20 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
                 'variables' => $variables,
                 'status' => 1,
             ],
+            [
+                'code' => 'certum_validation_email_sent',
+                'name' => '证书验证邮件已发送',
+                'content' => $noticeContent,
+                'variables' => $variables,
+                'status' => 1,
+            ],
+            [
+                'code' => 'certum_verification_passed',
+                'name' => '证书验证已通过',
+                'content' => $noticeContent,
+                'variables' => $variables,
+                'status' => 1,
+            ],
         ];
     }
 
@@ -83,10 +97,13 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
         ];
     }
 
-    public function run(): void
+    public function run(?array $codes = null): void
     {
-        // DatabaseSeeder 调用此方法时也会安装进度模板，重复执行不会覆盖已有模板。
-        $this->install($this->notificationTemplateDefaults());
+        // DatabaseSeeder 调用此方法时安装全部审核模板，重复执行不会覆盖已有模板。
+        $this->install(array_filter(
+            $this->notificationTemplateDefaults(),
+            static fn (array $template): bool => $codes === null || in_array($template['code'], $codes, true),
+        ));
     }
 
     public function installProgressTemplates(): void

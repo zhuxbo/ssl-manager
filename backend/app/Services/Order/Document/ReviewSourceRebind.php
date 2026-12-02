@@ -100,6 +100,7 @@ final class ReviewSourceRebind
             $upstream = (int) $cursor->upstream_order_id;
             $regular = ReviewEvent::hash([$from, $order, $upstream, null]);
             $next = match ($cursor->stream) {
+                ReviewEvent::hash(['review_stream_2', $from, $order, $upstream, null]) => ReviewEvent::hash(['review_stream_2', $to, $order, $upstream, null]),
                 $regular => ReviewEvent::hash([$to, $order, $upstream, null]),
                 ReviewEvent::hash(['periodic-older', $from]) => ReviewEvent::hash(['periodic-older', $to]),
                 ReviewEvent::hash(['periodic', $from]) => ReviewEvent::hash(['periodic', $to]),
