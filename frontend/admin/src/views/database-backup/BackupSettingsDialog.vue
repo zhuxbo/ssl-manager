@@ -314,8 +314,8 @@ async function testConnection() {
             </el-form-item>
           </div>
           <p class="text-xs text-gray-500">
-            备份成功后按份数滚动清理。清理超额的本地备份前，会校验对应的 COS
-            副本。
+            备份成功后按天数与最少保留份数滚动清理。清理超期本地备份前，会校验对应的
+            COS 副本，或确认云端已有不少于最少保留份数的更新完整备份。
           </p>
           <el-alert
             v-if="testResult"

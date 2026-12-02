@@ -875,8 +875,8 @@ test('COS 确认两个对象后才清理本次本地备份', function (int $stat
         ->and(basename($uploads[1][3]))->toEndWith('.sql.gz')
         ->and(is_file($this->testDir.'/'.basename($uploads[0][3])))->toBe(! $verified || $keepLocal)
         ->and(is_file($this->testDir.'/'.basename($uploads[1][3])))->toBe(! $verified || $keepLocal)
-        ->and(is_file($existing['sql']))->toBe(! $keepLocal || $disableCloudRotation)
-        ->and(is_file($existing['schema']))->toBe(! $keepLocal || $disableCloudRotation)
+        ->and(is_file($existing['sql']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation || (! $keepLocal && $cosMinKeep > 1))
+        ->and(is_file($existing['schema']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation || (! $keepLocal && $cosMinKeep > 1))
         ->and(is_file($cloudExpiredLocal['sql']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation)
         ->and(is_file($cloudExpiredLocal['schema']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation)
         ->and(dirname($uploads[0][3]))->toBe(dirname($uploads[1][3]))->toStartWith('/database/backup_')
@@ -890,8 +890,8 @@ test('COS 确认两个对象后才清理本次本地备份', function (int $stat
     if ($keepLocal) {
         expect(is_file($matchedCopy.'.sql.gz'))->toBe($disableCloudRotation)
             ->and(is_file($matchedCopy.'.schema.json'))->toBe($disableCloudRotation)
-            ->and(is_file($unmatchedCopy.'.sql.gz'))->toBeTrue()
-            ->and(is_file($unmatchedCopy.'.schema.json'))->toBeTrue()
+            ->and(is_file($unmatchedCopy.'.sql.gz'))->toBe($disableCloudRotation)
+            ->and(is_file($unmatchedCopy.'.schema.json'))->toBe($disableCloudRotation)
             ->and(is_file($cloudExpiredCopy.'.sql.gz'))->toBe($disableCloudRotation)
             ->and(is_file($cloudExpiredCopy.'.schema.json'))->toBe($disableCloudRotation);
     }
@@ -1008,3 +1008,93 @@ test('清理本地过期备份并跳过有锁的 COS 恢复暂存目录', functi
         rmdir($active);
     }
 });
+
+test('云端已有不少于最少保留份数的更新完整备份时清理超期无 COS 副本本地备份', function (int $newerCloudCount, bool $expectOldUnmatchedDeleted) {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    file_put_contents(app()->environmentFilePath(), implode("\n", [
+        'DB_BACKUP_COS_ENABLED=true',
+        'DB_BACKUP_KEEP_DAYS=3',
+        'DB_BACKUP_MIN_KEEP=1',
+        'DB_BACKUP_COS_KEEP_DAYS=30',
+        'DB_BACKUP_COS_MIN_KEEP=3',
+        'DB_BACKUP_COS_KEEP_LOCAL=true',
+        'DB_BACKUP_COS_BUCKET=archive-1250000000',
+        'DB_BACKUP_COS_REGION=ap-guangzhou',
+        'DB_BACKUP_COS_PREFIX=database',
+        'DB_BACKUP_COS_SECRET_ID=testid',
+        'DB_BACKUP_COS_SECRET_KEY=testkey',
+    ]));
+    bindBackupDatabaseMutex();
+    bindSupportedBackupToolchain();
+    bindAtomicBackupService($this->testDir);
+    bindEmptyBackupStructure();
+    bkSpySystemAlert();
+
+    $oldUnmatched = makeBackup($this->testDir, date('Ymd_His', time() - 5 * 86400), 5);
+    $recentUnmatched = makeBackup($this->testDir, date('Ymd_His', time() - 1 * 86400), 1);
+    $corruptedSameNameStamp = date('Ymd_His', time() - 6 * 86400);
+    $corruptedSameName = makeBackup($this->testDir, $corruptedSameNameStamp, 6);
+    $corruptedCloudKey = 'database/backup_'.$corruptedSameNameStamp;
+
+    $cloudStem = null;
+    $handler = function (RequestInterface $request) use (&$cloudStem, $newerCloudCount, $corruptedCloudKey): Response {
+        $uri = $request->getUri();
+        $key = ltrim($uri->getPath(), '/');
+        parse_str($uri->getQuery(), $query);
+
+        if ($request->getMethod() === 'GET') {
+            if (array_key_exists('uploads', $query)) {
+                return new Response(200, [], '<ListMultipartUploadsResult><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>');
+            }
+            $stems = [
+                $cloudStem => time(),
+                $corruptedCloudKey => time() - 6 * 86400,
+            ];
+            for ($i = 1; $i < $newerCloudCount; $i++) {
+                $ts = time() - $i * 3600;
+                $stems['database/backup_'.date('Ymd_His', $ts)] = $ts;
+            }
+            $objects = '';
+            foreach ($stems as $stem => $timestamp) {
+                $date = gmdate('Y-m-d\TH:i:s\Z', $timestamp);
+                foreach (['.schema.json', '.sql.gz'] as $suffix) {
+                    $objects .= "<Contents><Key>$stem$suffix</Key><LastModified>$date</LastModified><Size>64</Size></Contents>";
+                }
+            }
+
+            return new Response(200, [], "<ListBucketResult><IsTruncated>false</IsTruncated>$objects</ListBucketResult>");
+        }
+        if ($request->getMethod() === 'HEAD') {
+            if (str_starts_with($key, $corruptedCloudKey)) {
+                return new Response(200, [
+                    'Content-Length' => '999999',
+                    'x-cos-hash-crc64ecma' => '0',
+                ]);
+            }
+            $path = $this->testDir.'/'.basename($key);
+
+            return new Response(200, [
+                'Content-Length' => (string) filesize($path),
+                'ETag' => '"fake-etag"',
+                'x-cos-hash-crc64ecma' => CosCrc64::file($path),
+            ]);
+        }
+        if ($cloudStem === null && str_ends_with($key, '.schema.json')) {
+            $cloudStem = substr($key, 0, -strlen('.schema.json'));
+        }
+
+        return new Response(200, ['ETag' => '"fake-etag"']);
+    };
+    app()->bind(S3Client::class, fn ($app, array $parameters): S3Client => new S3Client($parameters['args'] + ['http_handler' => $handler]));
+
+    $exit = Artisan::call('schedule:backup', ['--path' => $this->testDir]);
+
+    expect($exit)->toBe(0)
+        ->and(is_file($oldUnmatched['sql']))->toBe(! $expectOldUnmatchedDeleted)
+        ->and(is_file($oldUnmatched['schema']))->toBe(! $expectOldUnmatchedDeleted)
+        ->and(is_file($recentUnmatched['sql']))->toBeTrue()
+        ->and(is_file($corruptedSameName['sql']))->toBeTrue();
+})->with([
+    '云端更新完整备份不足 3 份时保留无 COS 副本旧本地备份' => [2, false],
+    '云端更新完整备份满 3 份时清理超期无 COS 副本旧本地备份' => [3, true],
+]);

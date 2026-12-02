@@ -423,13 +423,20 @@ class BackupCommand extends Command
         foreach ($cloud as $item) {
             $byFilename[$item['filename']][] = $item;
         }
+        $completeCloud = array_values(array_filter(
+            $cloud,
+            fn (array $item): bool => ($item['prefix'] ?? null) === 'backup' && ! empty($item['has_schema']),
+        ));
         $cloudCutoff = time() - $settings['cos_keep_days'] * 86400;
+        $requiredNewerCloud = max(1, $settings['cos_min_keep']);
 
         $removed = $preserved = 0;
         foreach ($expired as $file) {
             $schema = substr($file, 0, -strlen('.sql.gz')).'.schema.json';
-            if ($cos !== null && ! $cos->hasMatchingCopy($settings, $byFilename, $file, $schema)
-                && ! ($rotateCloud && $this->expiredInCloud($cos, $byFilename, $file, $cloudCutoff))) {
+            if ($cos !== null
+                && ! $cos->hasMatchingCopy($settings, $byFilename, $file, $schema)
+                && ! ($rotateCloud && $this->expiredInCloud($cos, $byFilename, $file, $cloudCutoff))
+                && ! $this->supersededInCloud($cos, $byFilename, $completeCloud, $file, $requiredNewerCloud)) {
                 $preserved++;
 
                 continue;
@@ -439,12 +446,19 @@ class BackupCommand extends Command
         }
         if ($removed > 0 || $preserved > 0) {
             $this->info("本地滚动清理: 删除 $removed 份，未找到通过校验的 COS 副本而保留 $preserved 份");
+            if ($preserved > 0) {
+                Log::info('本地数据库备份滚动清理保留部分超期备份（缺少通过校验的 COS 副本且云端更新完整备份不足）', [
+                    'removed' => $removed,
+                    'preserved' => $preserved,
+                    'keep_days' => $keepDays,
+                    'cos_min_keep' => $settings['cos_min_keep'],
+                ]);
+            }
         }
 
         if ($cos !== null && $rotateCloud) {
             try {
-                $complete = array_values(array_filter($cloud, fn (array $item): bool => $item['prefix'] === 'backup' && $item['has_schema']));
-                foreach (array_slice($complete, $settings['cos_min_keep']) as $item) {
+                foreach (array_slice($completeCloud, $settings['cos_min_keep']) as $item) {
                     $uploadedAt = strtotime($item['created_at']);
                     if ($uploadedAt === false || $uploadedAt >= $cloudCutoff) {
                         continue;
@@ -473,12 +487,54 @@ class BackupCommand extends Command
                 return false;
             }
         }
-        if (! preg_match('/_(\d{8}_\d{6})\.sql\.gz\z/', basename($sqlPath), $match)) {
+        $createdAt = $this->backupTimestamp($sqlPath);
+
+        return $createdAt !== null && $createdAt < $cloudCutoff;
+    }
+
+    /**
+     * 云端没有同名对象、但已存在至少 requiredNewer 份更新的完整云端备份时，
+     * 允许清理超过本地保留期的历史无云端副本文件，避免长期占满本地磁盘。
+     */
+    private function supersededInCloud(
+        CosBackupUploader $cos,
+        array $byFilename,
+        array $completeCloud,
+        string $sqlPath,
+        int $requiredNewer,
+    ): bool {
+        foreach ($cos->cloudFilenames($sqlPath) as $name) {
+            if (isset($byFilename[$name])) {
+                return false;
+            }
+        }
+        $localTimestamp = $this->backupTimestamp($sqlPath);
+        if ($localTimestamp === null) {
             return false;
+        }
+
+        $newerCount = 0;
+        foreach ($completeCloud as $item) {
+            $cloudTimestamp = $this->backupTimestamp((string) ($item['filename'] ?? ''));
+            if ($cloudTimestamp !== null && $cloudTimestamp > $localTimestamp) {
+                $newerCount++;
+                if ($newerCount >= $requiredNewer) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function backupTimestamp(string $path): ?int
+    {
+        if (! preg_match('/_(\d{8}_\d{6})\.sql\.gz\z/', basename($path), $match)) {
+            return null;
         }
         $createdAt = Carbon::createFromFormat('Ymd_His', $match[1]);
 
-        return $createdAt !== null && $createdAt->getTimestamp() < $cloudCutoff;
+        return $createdAt?->getTimestamp();
     }
 
     private function formatSize(int $bytes): string
