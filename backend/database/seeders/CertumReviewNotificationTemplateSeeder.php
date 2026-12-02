@@ -49,6 +49,40 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
                 'variables' => $variables,
                 'status' => 1,
             ],
+            [
+                'code' => 'certum_materials_accepted',
+                'name' => '订单材料已审核并提交 CA',
+                'content' => <<<'BLADE'
+                    <p>您的订单 {{ $order_id }} 的申请材料已审核通过并提交 CA，请留意 CA 的后续通知。</p>
+                    <p><a href="{{ $detail_url }}">查看订单详情</a></p>
+                    BLADE,
+                'variables' => ['order_id', 'detail_url'],
+                'status' => 1,
+            ],
+            [
+                'code' => 'certum_supplement_resolved',
+                'name' => '补充材料已审核并提交 CA',
+                'content' => <<<'BLADE'
+                    <p>您为订单 {{ $order_id }} 补充的材料已审核通过并提交 CA。</p>
+                    <p><a href="{{ $detail_url }}">查看订单详情</a></p>
+                    BLADE,
+                'variables' => ['order_id', 'detail_url'],
+                'status' => 1,
+            ],
+            [
+                'code' => 'certum_validation_email_sent',
+                'name' => '证书验证邮件已发送',
+                'content' => $noticeContent,
+                'variables' => $variables,
+                'status' => 1,
+            ],
+            [
+                'code' => 'certum_verification_passed',
+                'name' => '证书验证已通过',
+                'content' => $noticeContent,
+                'variables' => $variables,
+                'status' => 1,
+            ],
         ];
     }
 

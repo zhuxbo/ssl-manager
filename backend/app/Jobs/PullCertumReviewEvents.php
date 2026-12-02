@@ -7,6 +7,7 @@ namespace App\Jobs;
 use App\Jobs\Concerns\HasUpgradeFreezeMiddleware;
 use App\Services\Order\Document\ReviewPull;
 use App\Services\Order\Document\ReviewState;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -15,6 +16,8 @@ use Illuminate\Support\Facades\Cache;
 class PullCertumReviewEvents implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
     use HasUpgradeFreezeMiddleware, Queueable;
+
+    public int $timeout = 95;
 
     public int $pagesLeft = 3;
 
@@ -26,7 +29,7 @@ class PullCertumReviewEvents implements ShouldBeUniqueUntilProcessing, ShouldQue
         $this->sourceRevision = $sourceRevision;
     }
 
-    public int $uniqueFor = 300;
+    public int $uniqueFor = 3600;
 
     public static function probe(int $orderId, int $upstream, string $source): void
     {
@@ -41,6 +44,11 @@ class PullCertumReviewEvents implements ShouldBeUniqueUntilProcessing, ShouldQue
     public function uniqueId(): string
     {
         return $this->orderId.':'.$this->upstreamOrderId;
+    }
+
+    public function uniqueVia(): Repository
+    {
+        return Cache::store('runtime');
     }
 
     public function handle(ReviewPull $pull): void

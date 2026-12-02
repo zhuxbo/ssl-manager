@@ -20,7 +20,13 @@ test('certum review ledger migration can run again on a complete schema', functi
     expect(method_exists($migration, 'down'))->toBeFalse();
     expect(Schema::hasTable('certum_review_inbox'))->toBeTrue();
     expect(Schema::hasTable('certum_review_capabilities'))->toBeTrue();
+    expect(Schema::hasTable('certum_review_mail_readers'))->toBeTrue();
     expect(Schema::hasColumn('certum_review_state', 'source_revision'))->toBeTrue();
+    expect(Schema::hasColumns('certum_review_inbox', ['mail_lane', 'merged_seq']))->toBeTrue();
+    expect(Schema::hasIndex('certum_review_inbox', 'certum_review_lane_seq', 'unique'))->toBeTrue();
+    expect(Schema::hasColumn('certum_review_order_streams', 'mail_count'))->toBeTrue();
+    expect(Schema::hasColumn('certum_review_cursors', 'review_stream'))->toBeTrue();
+    expect(Schema::hasColumn('certum_review_quarantine', 'review_stream'))->toBeTrue();
     expect(Schema::hasColumns('certum_review_notifications', ['next_check_at', 'lookup_attempts', 'failure_reason']))->toBeTrue();
 });
 
@@ -28,6 +34,7 @@ test('certum review ledger migration resumes after an interrupted run', function
     $migration = certumReviewLedgerMigration();
     Schema::drop('certum_review_order_streams');
     Schema::drop('certum_review_capabilities');
+    Schema::drop('certum_review_mail_readers');
 
     try {
         $migration->up();
@@ -37,5 +44,7 @@ test('certum review ledger migration resumes after an interrupted run', function
     }
 
     expect(Schema::hasTable('certum_review_order_streams'))->toBeTrue();
+    expect(Schema::hasColumn('certum_review_order_streams', 'mail_count'))->toBeTrue();
     expect(Schema::hasTable('certum_review_capabilities'))->toBeTrue();
+    expect(Schema::hasTable('certum_review_mail_readers'))->toBeTrue();
 });

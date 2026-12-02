@@ -16,10 +16,14 @@ use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Redis;
 use Throwable;
 
 final class CertumReviewCatchUp extends Command
 {
+    public const int MAX_READY_QUEUE_DEPTH = 200;
+
     protected $signature = 'certum:review-events-catch-up {--from=} {--until=} {--historical} {--repair-order=}';
 
     protected $description = '补拉 Certum 审核事件及核对未决投递';
@@ -71,18 +75,28 @@ final class CertumReviewCatchUp extends Command
 
             return self::SUCCESS;
         }
-        $priority = (clone $certs)->where(function ($query) use ($source) {
-            $query->whereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_hints')
-                ->where('source', $source)->whereNull('consumed_at')->whereColumn('upstream_order_id', 'certs.api_id'))
-                ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_cursors')
-                    ->where('source', $source)->whereNotNull('through')->whereColumn('local_order_id', 'certs.order_id')
-                    ->whereColumn('upstream_order_id', 'certs.api_id'))
-                ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_inbox')
-                    ->where('source', $source)->whereColumn('upstream_order_id', 'certs.api_id')
-                    ->whereIn('status', ['unbound', 'waiting']));
-        });
-        $selected = $this->schedule($priority, $source, 'periodic-priority', 40, []);
-        $this->schedule($certs, $source, 'periodic', 100, $selected);
+        $tasksQueue = (string) config('queue.names.tasks', 'tasks');
+        $tasksDepth = $this->readyQueueDepth($tasksQueue);
+        if ($tasksDepth >= self::MAX_READY_QUEUE_DEPTH) {
+            Log::warning('[certum:review-events-catch-up] tasks 队列积压超限，跳过本轮审核事件周期拉取', [
+                'queue' => $tasksQueue,
+                'depth' => $tasksDepth,
+                'limit' => self::MAX_READY_QUEUE_DEPTH,
+            ]);
+        } else {
+            $priority = (clone $certs)->where(function ($query) use ($source) {
+                $query->whereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_hints')
+                    ->where('source', $source)->whereNull('consumed_at')->whereColumn('upstream_order_id', 'certs.api_id'))
+                    ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_cursors')
+                        ->where('source', $source)->whereNotNull('checked_at')->whereNotNull('through')->whereColumn('local_order_id', 'certs.order_id')
+                        ->whereColumn('upstream_order_id', 'certs.api_id'))
+                    ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('certum_review_inbox')
+                        ->where('source', $source)->whereColumn('upstream_order_id', 'certs.api_id')
+                        ->whereIn('status', ['unbound', 'waiting', 'mail_unbound', 'mail_waiting']));
+            });
+            $selected = $this->schedule($priority, $source, 'periodic-priority', 40, []);
+            $this->schedule($certs, $source, 'periodic', 100, $selected);
+        }
 
         $this->queueDeliveries();
 
@@ -91,10 +105,22 @@ final class CertumReviewCatchUp extends Command
 
     private function queueDeliveries(): void
     {
+        $notificationsQueue = (string) config('queue.names.notifications', 'notifications');
+        $notificationsDepth = $this->readyQueueDepth($notificationsQueue);
+        if ($notificationsDepth >= self::MAX_READY_QUEUE_DEPTH) {
+            Log::warning('[certum:review-events-catch-up] notifications 队列积压超限，跳过本轮审核通知补派', [
+                'queue' => $notificationsQueue,
+                'depth' => $notificationsDepth,
+                'limit' => self::MAX_READY_QUEUE_DEPTH,
+            ]);
+
+            return;
+        }
+
         DB::table('certum_review_notifications')
             ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now('UTC')))
             ->where(function ($query) {
-                $query->whereIn('status', ['pending', 'waiting_template'])->orWhere(function ($query) {
+                $query->whereIn('status', ['pending', 'mail_pending', 'waiting_template', 'mail_wait_template'])->orWhere(function ($query) {
                     $query->where('status', 'skipped_template_missing')->whereNull('notification_id');
                 })->orWhere(function ($query) {
                     $query->whereIn('status', ['sending', 'unknown'])->where('checked_at', '<=', now('UTC')->subMinutes(2))
@@ -106,6 +132,40 @@ final class CertumReviewCatchUp extends Command
                     DeliverCertumReviewEvent::dispatch((int) $delivery->id)->onQueue(config('queue.names.notifications'))->afterCommit();
                 }
             });
+    }
+
+    private function readyQueueDepth(string $queue): int
+    {
+        $connection = (string) config('queue.default', 'database');
+        if ($connection === 'sync') {
+            $connection = 'database';
+        }
+        $driver = (string) config("queue.connections.{$connection}.driver", '');
+
+        try {
+            if ($driver === 'redis') {
+                $redisConnection = (string) config("queue.connections.{$connection}.connection", 'default');
+                $redis = Redis::connection($redisConnection);
+                $ready = (int) $redis->command('llen', ["queues:{$queue}"]);
+                $dueDelayed = (int) $redis->command('zcount', ["queues:{$queue}:delayed", '-inf', (string) now()->timestamp]);
+
+                return max(0, $ready + $dueDelayed);
+            }
+
+            if ($driver === 'database') {
+                $table = (string) config("queue.connections.{$connection}.table", 'jobs');
+
+                return (int) DB::table($table)
+                    ->where('queue', $queue)
+                    ->whereNull('reserved_at')
+                    ->where('available_at', '<=', now()->timestamp)
+                    ->count();
+            }
+        } catch (Throwable) {
+            return 0;
+        }
+
+        return 0;
     }
 
     /** @param Builder<Cert> $certs */

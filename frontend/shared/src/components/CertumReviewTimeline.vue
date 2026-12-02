@@ -19,7 +19,7 @@
       <ul class="review-events">
         <li v-for="event in application" :key="event.event_id">
           <div class="review-event-header">
-            <strong>{{ labels[event.type] }}</strong>
+            <strong>{{ event.label ?? reviewEventLabels[event.type] }}</strong>
             <span v-if="event.state">{{ states[event.state] }}</span>
             <time :datetime="event.time">
               {{ new Date(event.time).toLocaleString() }}
@@ -54,6 +54,7 @@ import { http } from "../utils";
 import {
   channelStatusLabel,
   groupCertumReviews,
+  reviewEventLabels,
   reviewGroupTitle
 } from "./certumReviewGroups";
 
@@ -62,14 +63,6 @@ const props = defineProps<{
   certId?: string | number;
   admin?: boolean;
 }>();
-
-const labels = {
-  accepted: "已受理",
-  supplement_required: "要求补件",
-  supplement_resolved: "已解除补件要求",
-  rejected: "申请已拒绝",
-  retracted: "审核通知已撤回"
-};
 
 const states = {
   superseded: "已替代",
@@ -86,7 +79,8 @@ interface ReviewEvent {
   event_id: string;
   application_ref: string;
   current: boolean;
-  type: keyof typeof labels;
+  type: keyof typeof reviewEventLabels;
+  label?: string;
   state?: keyof typeof states | null;
   time: string;
   customer_text: string;

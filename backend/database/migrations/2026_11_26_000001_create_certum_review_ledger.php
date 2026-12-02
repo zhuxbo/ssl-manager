@@ -55,8 +55,10 @@ return new class extends Migration
                 $table->string('status', 24);
                 $table->boolean('notify');
                 $table->dateTime('received_at', 6);
+                $table->boolean('mail_lane')->default(false);
+                $table->unsignedBigInteger('merged_seq')->nullable();
                 $table->unique(['origin_id', 'event_id']);
-                $table->unique(['origin_id', 'application_ref', 'seq'], 'certum_review_application_seq');
+                $table->unique(['origin_id', 'application_ref', 'mail_lane', 'seq'], 'certum_review_lane_seq');
                 $table->unique(['local_order_id', 'order_seq']);
                 $table->index(['source', 'upstream_order_id', 'status'], 'certum_review_pending_inbox');
             });
@@ -71,6 +73,7 @@ return new class extends Migration
                 $table->unsignedBigInteger('after')->default(0);
                 $table->unsignedBigInteger('through')->nullable();
                 $table->dateTime('checked_at', 6)->nullable();
+                $table->unsignedTinyInteger('review_stream')->default(1);
                 $table->index(['source', 'through']);
             });
         }
@@ -122,6 +125,7 @@ return new class extends Migration
             Schema::create('certum_review_order_streams', function (Blueprint $table) {
                 $table->unsignedBigInteger('order_id')->primary();
                 $table->unsignedBigInteger('through')->default(0);
+                $table->unsignedBigInteger('mail_count')->default(0);
             });
         }
 
@@ -139,6 +143,7 @@ return new class extends Migration
                 $table->string('reason', 32);
                 $table->dateTime('recorded_at', 6);
                 $table->dateTime('resolved_at', 6)->nullable();
+                $table->unsignedTinyInteger('review_stream')->default(1);
             });
         }
 
@@ -178,6 +183,12 @@ return new class extends Migration
                 $table->string('result', 32);
                 $table->json('counts');
                 $table->dateTime('recorded_at', 6);
+            });
+        }
+
+        if (! Schema::hasTable('certum_review_mail_readers')) {
+            Schema::create('certum_review_mail_readers', function (Blueprint $table) {
+                $table->char('reader', 64)->charset('ascii')->primary();
             });
         }
     }

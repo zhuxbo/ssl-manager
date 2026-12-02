@@ -6,7 +6,7 @@ namespace App\Services\Order\Document;
 
 final class ReviewPage
 {
-    private const int MAX_INTEGER = 9007199254740991;
+    public const int MAX_INTEGER = 9007199254740991;
 
     public static function position(mixed $value): ?int
     {
@@ -27,6 +27,11 @@ final class ReviewPage
 
         $position = $after;
         foreach ($items as $item) {
+            if (($data['review_stream'] ?? 1) !== 2 && is_array($item)
+                && (array_key_exists('legacy_order_seq', $item) || array_key_exists('prior_legacy_seq', $item)
+                    || (is_string($item['type'] ?? null) && ReviewEvent::isMailNotice($item['type'])))) {
+                return false;
+            }
             $candidate = self::position(is_array($item) ? ($item['order_seq'] ?? null) : null);
             if ($candidate === null) {
                 continue;

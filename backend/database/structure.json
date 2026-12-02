@@ -1,7 +1,7 @@
 {
     "version": "1.0",
     "mysql_version": "8.4.13",
-    "generated_at": "2026-12-01 18:50:11",
+    "generated_at": "2026-12-02 08:44:04",
     "database": {
         "name": "manager",
         "charset": "utf8mb4",
@@ -2439,6 +2439,14 @@
                     "default": null,
                     "extra": "",
                     "comment": ""
+                },
+                "review_stream": {
+                    "position": 8,
+                    "type": "tinyint unsigned",
+                    "nullable": false,
+                    "default": "1",
+                    "extra": "",
+                    "comment": ""
                 }
             },
             "indexes": {
@@ -2765,23 +2773,25 @@
                     "default": null,
                     "extra": "",
                     "comment": ""
+                },
+                "mail_lane": {
+                    "position": 16,
+                    "type": "tinyint(1)",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "merged_seq": {
+                    "position": 17,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
                 }
             },
             "indexes": {
-                "certum_review_application_seq": {
-                    "unique": true,
-                    "type": "BTREE",
-                    "columns": [
-                        "origin_id",
-                        "application_ref",
-                        "seq"
-                    ],
-                    "sub_parts": [
-                        null,
-                        null,
-                        null
-                    ]
-                },
                 "certum_review_inbox_local_cert_id_index": {
                     "unique": false,
                     "type": "BTREE",
@@ -2816,6 +2826,22 @@
                         null
                     ]
                 },
+                "certum_review_lane_seq": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "origin_id",
+                        "application_ref",
+                        "mail_lane",
+                        "seq"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null,
+                        null,
+                        null
+                    ]
+                },
                 "certum_review_pending_inbox": {
                     "unique": false,
                     "type": "BTREE",
@@ -2835,6 +2861,35 @@
                     "type": "BTREE",
                     "columns": [
                         "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_mail_readers": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "reader": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "reader"
                     ],
                     "sub_parts": [
                         null
@@ -3071,6 +3126,14 @@
                     "default": "0",
                     "extra": "",
                     "comment": ""
+                },
+                "mail_count": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
                 }
             },
             "indexes": {
@@ -3186,6 +3249,14 @@
                     "type": "datetime(6)",
                     "nullable": true,
                     "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "review_stream": {
+                    "position": 13,
+                    "type": "tinyint unsigned",
+                    "nullable": false,
+                    "default": "1",
                     "extra": "",
                     "comment": ""
                 }

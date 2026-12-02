@@ -12,9 +12,13 @@ final class CertumReviewNotificationBuilder
     public static function template(string $type): string
     {
         return match ($type) {
+            'accepted' => 'certum_materials_accepted',
             'supplement_required' => 'certum_materials_required',
+            'supplement_resolved' => 'certum_supplement_resolved',
             'rejected' => 'certum_application_rejected',
             'retracted' => 'certum_review_retracted',
+            'validation_email_sent' => 'certum_validation_email_sent',
+            'verification_passed' => 'certum_verification_passed',
             default => throw new InvalidArgumentException('不支持的审核通知类型'),
         };
     }

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Documents;
 
+use App\Jobs\DeliverCertumReviewEvent;
 use App\Jobs\PullCertumReviewEvents;
 use App\Models\ApiToken;
 use App\Models\Callback;
@@ -24,6 +25,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -404,6 +406,29 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->assertDatabaseCount('certum_review_notifications', 2);
     }
 
+    public function test_repair_of_merged_mail_position_cannot_clear_legacy_quarantine(): void
+    {
+        $this->configureUpstream();
+        $order = $this->createTestOrder($this->createTestUser(), $this->product());
+        $cert = $this->createTestCert($order, ['api_id' => '82']);
+        $event = CertumReviewPullTest::event($cert->refer_id);
+        $mail = array_replace($event, ['type' => 'verification_passed', 'prior_legacy_seq' => 0, 'event_id' => (string) Str::uuid()]);
+        $bad = array_replace($event, ['type' => 'unknown']);
+        $merged = $this->page([$mail], 1);
+        $merged['data']['review_stream'] = 2;
+        $repaired = $this->page([$mail, array_replace($event, ['order_seq' => 2, 'legacy_order_seq' => 1])], 2);
+        $repaired['data']['review_stream'] = 2;
+        Http::fake(['*/review-events?*' => Http::sequence()->push($this->page([$bad], 1))->push($merged)->push($repaired)]);
+        $pull = app(ReviewPull::class);
+        $this->assertSame('done', $pull->page($order->id, 82));
+        $window = ['2000-01-01', '2099-01-01'];
+        $this->assertSame('done', $pull->page($order->id, 82, $window, repair: true));
+        $this->assertDatabaseHas('certum_review_quarantine', ['review_stream' => 1, 'resolved_at' => null]);
+        $this->assertSame('done', $pull->page($order->id, 82, $window, repair: true));
+        $this->assertDatabaseMissing('certum_review_quarantine', ['review_stream' => 1, 'resolved_at' => null]);
+        $this->assertDatabaseCount('certum_review_inbox', 2);
+    }
+
     public function test_historical_repair_corrects_bad_item_without_lowering_live_cursor(): void
     {
         $this->configureUpstream();
@@ -570,6 +595,110 @@ class CertumReviewRevisionTwoTest extends TestCase
         $this->assertDatabaseHas('certum_review_bindings', ['source' => $archiveA, 'local_cert_id' => $cert->id]);
         $this->assertDatabaseHas('certum_review_bindings', ['source' => $archiveB, 'local_cert_id' => $nextCert->id]);
         $this->assertDatabaseCount('certum_review_notifications', 4);
+    }
+
+    public function test_review_jobs_deduplicate_via_runtime_store_for_one_hour_when_unprocessed(): void
+    {
+        $this->configureUpstream();
+        $source = ReviewSource::identity();
+        $order = $this->createTestOrder($this->createTestUser(), $this->product());
+
+        $pull = new PullCertumReviewEvents($order->id, 82, $source);
+        $this->assertSame(3600, $pull->uniqueFor);
+        $this->assertSame(Cache::store('runtime'), $pull->uniqueVia());
+
+        PullCertumReviewEvents::probe($order->id, 82, $source);
+        $this->travel(5)->minutes();
+        PullCertumReviewEvents::probe($order->id, 82, $source);
+        Queue::assertPushed(PullCertumReviewEvents::class, 1);
+
+        $this->travel(56)->minutes();
+        PullCertumReviewEvents::probe($order->id, 82, $source);
+        Queue::assertPushed(PullCertumReviewEvents::class, 2);
+
+        $delivery = new DeliverCertumReviewEvent(42);
+        $this->assertSame(3600, $delivery->uniqueFor);
+        $this->assertSame('42', $delivery->uniqueId());
+        $this->assertSame(Cache::store('runtime'), $delivery->uniqueVia());
+
+        DeliverCertumReviewEvent::dispatch(42)->onQueue(config('queue.names.notifications'));
+        $this->travel(5)->minutes();
+        DeliverCertumReviewEvent::dispatch(42)->onQueue(config('queue.names.notifications'));
+        Queue::assertPushed(DeliverCertumReviewEvent::class, 1);
+    }
+
+    public function test_catch_up_skips_dispatch_when_ready_queue_depth_reaches_limit(): void
+    {
+        $this->configureUpstream();
+        config(['queue.default' => 'database']);
+
+        $order = $this->createTestOrder($this->createTestUser(), $this->product());
+        $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+
+        DB::table('certum_review_notifications')->insert([
+            'inbox_id' => 1,
+            'origin_id' => '10000000-0000-4000-8000-000000000001',
+            'event_id' => '20000000-0000-4000-8000-000000000001',
+            'user_id' => $order->user_id,
+            'channel' => 'mail',
+            'status' => 'pending',
+            'delivery_key' => hash('sha256', 'backpressure-delivery'),
+            'created_at' => '2026-11-26 00:00:00.000000',
+        ]);
+
+        $now = now()->timestamp;
+        $tasksQueue = (string) config('queue.names.tasks', 'tasks');
+        $notificationsQueue = (string) config('queue.names.notifications', 'notifications');
+
+        // 未来延时任务不应触发误判背压
+        $futureRows = [];
+        for ($i = 0; $i < 205; $i++) {
+            $futureRows[] = [
+                'queue' => $tasksQueue,
+                'payload' => '{}',
+                'attempts' => 0,
+                'reserved_at' => null,
+                'available_at' => $now + 3600,
+                'created_at' => $now,
+            ];
+        }
+        DB::table('jobs')->insert($futureRows);
+
+        $this->artisan('certum:review-events-catch-up')->assertSuccessful();
+        Queue::assertPushed(PullCertumReviewEvents::class, 1);
+        Queue::assertPushed(DeliverCertumReviewEvent::class, 1);
+
+        // 切换到真实就绪积压 >= 200：跳过派发且不推进游标
+        DB::table('jobs')->delete();
+        DB::table('certum_review_cursors')->delete();
+        $this->travel(61)->minutes();
+        Queue::fake();
+
+        $readyRows = [];
+        for ($i = 0; $i < 200; $i++) {
+            $readyRows[] = [
+                'queue' => $tasksQueue,
+                'payload' => '{}',
+                'attempts' => 0,
+                'reserved_at' => null,
+                'available_at' => $now,
+                'created_at' => $now,
+            ];
+            $readyRows[] = [
+                'queue' => $notificationsQueue,
+                'payload' => '{}',
+                'attempts' => 0,
+                'reserved_at' => null,
+                'available_at' => $now,
+                'created_at' => $now,
+            ];
+        }
+        DB::table('jobs')->insert($readyRows);
+
+        $this->artisan('certum:review-events-catch-up')->assertSuccessful();
+        Queue::assertNotPushed(PullCertumReviewEvents::class);
+        Queue::assertNotPushed(DeliverCertumReviewEvent::class);
+        $this->assertDatabaseCount('certum_review_cursors', 0);
     }
 
     private function page(array $items, int $through, ?int $next = null): array
