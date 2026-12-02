@@ -471,3 +471,26 @@ test('恢复 dnsTools 默认节点不覆盖管理员显式空数组', function (
     $this->seed(SettingSeeder::class);
     expect($setting->fresh()->value)->toBe([]);
 });
+
+test('AdminSeeder 本地与测试环境沿用固定口令 123456', function () {
+    $this->seed(AdminSeeder::class);
+
+    expect(Hash::check('123456', (string) Admin::where('username', 'admin')->value('password')))->toBeTrue();
+});
+
+test('AdminSeeder 生产环境不使用可猜到的默认口令，并提示设置口令', function () {
+    app()->detectEnvironment(fn () => 'production');
+
+    try {
+        $this->artisan('db:seed', ['--class' => AdminSeeder::class, '--force' => true])
+            ->expectsOutputToContain('admin:reset-password')
+            ->assertSuccessful()
+            ->run();
+    } finally {
+        app()->detectEnvironment(fn () => 'testing');
+    }
+
+    $hash = (string) Admin::where('username', 'admin')->value('password');
+    expect(Admin::where('username', 'admin')->count())->toBe(1)
+        ->and(Hash::check('123456', $hash))->toBeFalse();
+});
