@@ -1,0 +1,25 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Admin\\UserControllerTest::__pest_evaluable_代登录链接把访问令牌放在___片段里，不放进查询参数",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "POST",
+            "uri_pattern": "/api/admin/user/direct-login",
+            "request_keys": [
+                "user_id"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "access_token": "string",
+                    "refresh_token": "string",
+                    "expires_in": "string",
+                    "direct_login_url": "string",
+                    "username": "string",
+                    "balance": "string"
+                }
+            }
+        }
+    ]
+}
