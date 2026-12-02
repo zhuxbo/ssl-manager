@@ -74,7 +74,9 @@ class CallbackController extends Controller
 
         // 获取订单 API ID
         $idField = $config['id_field'] ?: 'id';
-        $apiId = $request->input($idField) ?? '';
+        $apiId = $request->input($idField);
+        // 上游单号只按字符串匹配：整数会触发 MySQL 文本转数字比较，命中不相关的订单
+        $apiId = is_scalar($apiId) ? (string) $apiId : '';
 
         if ($apiId === '') {
             $this->error('Missing ID');

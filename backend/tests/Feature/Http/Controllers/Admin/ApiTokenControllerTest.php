@@ -51,13 +51,42 @@ test('查看不存在的API令牌返回错误', function () {
 test('管理员可以添加API令牌', function () {
     $response = $this->actingAsAdmin($this->admin)->postJson('/api/admin/api-token', [
         'user_id' => $this->user->id,
-        'token' => 'testtoken123456',
+        'token' => 'testtoken1234567890abcdefghijklmnopq',
         'rate_limit' => 60,
         'status' => 1,
     ]);
 
     $response->assertOk()->assertJson(['code' => 1]);
     expect(ApiToken::where('user_id', $this->user->id)->count())->toBeGreaterThan(0);
+});
+
+test('管理员添加API令牌拒绝少于 32 位的令牌', function () {
+    $response = $this->actingAsAdmin($this->admin)->postJson('/api/admin/api-token', [
+        'user_id' => $this->user->id,
+        'token' => 'short123',
+    ]);
+
+    $response->assertOk()->assertJson(['code' => 0]);
+    expect($response->json('errors.token'))->not->toBeEmpty()
+        ->and(ApiToken::where('user_id', $this->user->id)->exists())->toBeFalse();
+});
+
+test('管理员更新API令牌拒绝少于 32 位的新令牌，限流值仍可设得较高', function () {
+    $token = ApiToken::factory()->create(['user_id' => $this->user->id]);
+    $original = $token->token;
+
+    $this->actingAsAdmin($this->admin)->putJson("/api/admin/api-token/$token->id", [
+        'user_id' => $this->user->id,
+        'token' => 'short123',
+    ])->assertOk()->assertJson(['code' => 0]);
+    expect($token->fresh()->token)->toBe($original);
+
+    // 会员端的 1000 上限不影响管理端
+    $this->actingAsAdmin($this->admin)->putJson("/api/admin/api-token/$token->id", [
+        'user_id' => $this->user->id,
+        'rate_limit' => 5000,
+    ])->assertOk()->assertJson(['code' => 1]);
+    expect($token->fresh()->rate_limit)->toBe(5000);
 });
 
 test('管理员可以更新API令牌', function () {

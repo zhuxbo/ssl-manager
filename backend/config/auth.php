@@ -80,6 +80,9 @@ return [
     | - lockout_minutes: 锁定时长（分钟）
     | - lockout_counter_decay_minutes: 累计失败计数器有效期（分钟），建议 >= lockout_minutes，
     |   否则锁定期内计数器可能提前过期，导致解锁后失去累计保护
+    | - ip_max_failures_per_window: 同一来源 IP 在窗口内允许的登录失败总数（跨所有账号），
+    |   防止换着账号名各试几次的撞库；只计失败，成功登录不清零
+    | - ip_decay_minutes: 上述 IP 失败计数的窗口时长（分钟）
     |
     | 可在 guards.{guard} 中覆盖默认配置
     |
@@ -91,6 +94,8 @@ return [
             'lockout_attempts' => (int) env('LOGIN_RATE_LIMIT_LOCKOUT_ATTEMPTS', 10),
             'lockout_minutes' => (int) env('LOGIN_RATE_LIMIT_LOCKOUT_MINUTES', 24 * 60),
             'lockout_counter_decay_minutes' => (int) env('LOGIN_RATE_LIMIT_LOCKOUT_COUNTER_DECAY_MINUTES', 24 * 60),
+            'ip_max_failures_per_window' => (int) env('LOGIN_RATE_LIMIT_IP_MAX_FAILURES', 50),
+            'ip_decay_minutes' => (int) env('LOGIN_RATE_LIMIT_IP_DECAY_MINUTES', 10),
         ],
         'guards' => [
             'admin' => [],
@@ -103,8 +108,9 @@ return [
     | 验证码 / 账户接口限流
     |--------------------------------------------------------------------------
     |
-    | 用于无需认证的 register / reset-password / send-email-code 端点。
+    | 用于无需认证的 register / reset-password / send-email-code 端点，以及已登录的 send-sms-code。
     | email 维度防换 IP 绕过 + NAT 误伤；ip 维度做粗粒度上限。
+    | 配了 user_max 的 action 再按当前登录用户计数（仅已登录请求生效），防单个账号轮换大量号码发送。
     | *_max 为窗口内最大次数，*_decay 为窗口分钟数；可在 actions.{action} 覆盖。
     |
     */
@@ -119,6 +125,10 @@ return [
             'register' => [],
             'reset-password' => [],
             'send-email-code' => [],
+            'send-sms-code' => [
+                'user_max' => (int) env('VERIFY_CODE_RL_SMS_USER_MAX', 10),
+                'user_decay' => (int) env('VERIFY_CODE_RL_SMS_USER_DECAY', 10),
+            ],
         ],
     ],
 ];

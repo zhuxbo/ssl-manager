@@ -400,6 +400,11 @@ class AuthController extends BaseController
 
         // 仅对已注册邮箱真正改密；对外不区分邮箱是否存在，统一返回成功式响应，防止账号枚举
         $user = User::where('email', $email)->first();
+        // 数据库按排序规则比较邮箱（如 exämple.com 与 example.com 视为相同），验证码却只证明了
+        // 请求里那个地址的控制权。两者不是同一投递地址时按“未注册”处理，防止用同形邮箱改掉他人密码。
+        if ($user && ! $this->isSameMailbox((string) $user->email, (string) $email)) {
+            $user = null;
+        }
         if ($user) {
             DB::transaction(function () use ($user, $password) {
                 $user->password = $password;
@@ -466,6 +471,14 @@ class AuthController extends BaseController
         $this->guard->logout();
 
         $this->success();
+    }
+
+    /**
+     * 两个邮箱是否为同一投递地址：只忽略大小写和首尾空白，不接受数据库排序规则认为相等的其它变体。
+     */
+    private function isSameMailbox(string $stored, string $requested): bool
+    {
+        return mb_strtolower(trim($stored)) === mb_strtolower(trim($requested));
     }
 
     /**

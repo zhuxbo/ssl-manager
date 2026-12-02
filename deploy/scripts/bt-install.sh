@@ -1239,7 +1239,7 @@ run_artisan_install() {
     log_success "migrate 完成"
 
     if sudo -u "$WWW_USER" "$PHP_CMD" artisan db:seed --force 2>&1; then
-        log_success "db:seed 完成（默认 admin/123456）"
+        log_success "db:seed 完成（admin 初始口令将在下一步设置）"
     else
         log_warning "db:seed 失败（可能已 seed 过；可手工验证）"
     fi

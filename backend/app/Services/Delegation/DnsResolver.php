@@ -37,6 +37,20 @@ class DnsResolver
     }
 
     /**
+     * 解析主机名的 IPv4 地址（A 记录），失败返回空数组。
+     *
+     * 出站请求“先检查目标 IP、再把连接固定到这个 IP”时统一经此解析；测试可注入桩，不打真实 DNS。
+     *
+     * @return list<string>
+     */
+    public function ipv4Addresses(string $host): array
+    {
+        $addresses = @gethostbynamel($host);
+
+        return is_array($addresses) ? $addresses : [];
+    }
+
+    /**
      * 查询主机名的 TXT 记录值列表（本地解析，失败/无记录返回空数组）。
      *
      * @return string[]

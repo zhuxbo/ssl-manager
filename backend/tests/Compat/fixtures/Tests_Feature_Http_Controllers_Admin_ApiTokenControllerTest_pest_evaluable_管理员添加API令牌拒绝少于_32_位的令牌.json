@@ -1,0 +1,22 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Admin\\ApiTokenControllerTest::__pest_evaluable_管理员添加API令牌拒绝少于_32_位的令牌",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "POST",
+            "uri_pattern": "/api/admin/api-token",
+            "request_keys": [
+                "token",
+                "user_id"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "msg": "string",
+                "errors": {
+                    "token": "array<string>"
+                }
+            }
+        }
+    ]
+}

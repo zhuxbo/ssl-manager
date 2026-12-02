@@ -121,7 +121,9 @@ ALLOWED_ORIGINS=localhost
 
 ```bash
 php artisan migrate
-php artisan db:seed   # 生成管理员（admin / 123456）和会员基础级别
+php artisan db:seed   # 生成管理员 admin 和会员基础级别
+# APP_ENV 为 local / testing 时管理员口令是 123456；其他环境（如 production）是随机口令，需要再设置一次：
+php artisan admin:reset-password admin '你的新口令'
 ```
 
 ### 6. 启动应用

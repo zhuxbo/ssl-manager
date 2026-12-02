@@ -118,3 +118,10 @@
 - [2026-08-30T22:56:45+08:00] 1.0.0
     - test: P\Tests\Feature\Http\Controllers\Admin\DatabaseBackupControllerTest::\_*pest_evaluable*恢复不存在的备份返回错误
     - reason: atomic-restore-2026-08: restore body removes mode and adds allow_schema_difference
+- [2026-12-02T19:33:39+08:00] 1.0.0
+    - test: P\Tests\Feature\Http\Controllers\User\OrderControllerTest::\_*pest_evaluable*获取订单详情
+    - reason: security-2026-12: 会员端订单详情的 latest_cert 不再返回 last_cert_id / params / csr_md5（原 makeHidden 点号写法对关联不生效）
+
+- [2026-12-02T19:33:39+08:00] 1.0.0
+    - test: P\Tests\Feature\Http\Controllers\User\OrderControllerTest::\_*pest_evaluable*批量获取订单详情
+    - reason: security-2026-12: 会员端批量订单详情不再返回 admin_remark，latest_cert 不再返回 last_cert_id / params / csr_md5
