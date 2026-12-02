@@ -7,6 +7,7 @@ import { renderToString } from "vue/server-renderer";
 import {
   channelStatusLabel,
   groupCertumReviews,
+  reviewEventLabels,
   reviewGroupTitle
 } from "../src/components/certumReviewGroups.ts";
 
@@ -146,13 +147,7 @@ test("跨页历史申请优先使用接口提供的整组最早时间，加载�
           groups: groupCertumReviews(loaded),
           earliestTimes: earliestFromApi,
           reviewGroupTitle,
-          labels: {
-            accepted: "已受理",
-            supplement_required: "要求补件",
-            supplement_resolved: "已解除补件要求",
-            rejected: "申请已拒绝",
-            retracted: "审核通知已撤回"
-          },
+          reviewEventLabels,
           states: {
             superseded: "已替代",
             resolved: "已解决",
@@ -221,6 +216,26 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
       time: "2026-11-27T14:35:55Z",
       customer_text: "1. 请补交营业执照\n2. 请补交 <script>alert(1)</script>",
       historical: false
+    },
+    {
+      event_id: "evt-current-2",
+      application_ref: currentRef,
+      current: true,
+      type: "accepted",
+      state: null,
+      time: "2026-11-27T15:00:00Z",
+      customer_text: "材料已审核并提交 CA",
+      historical: false
+    },
+    {
+      event_id: "evt-current-3",
+      application_ref: currentRef,
+      current: true,
+      type: "supplement_resolved",
+      state: null,
+      time: "2026-11-27T16:00:00Z",
+      customer_text: "补件要求已解除",
+      historical: false
     }
   ];
 
@@ -232,13 +247,7 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
       groups: groupCertumReviews(items),
       earliestTimes: {},
       reviewGroupTitle,
-      labels: {
-        accepted: "已受理",
-        supplement_required: "要求补件",
-        supplement_resolved: "已解除补件要求",
-        rejected: "申请已拒绝",
-        retracted: "审核通知已撤回"
-      },
+      reviewEventLabels,
       states: {
         superseded: "已替代",
         resolved: "已解决",
@@ -274,4 +283,12 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
     )
   );
   assert.ok(!html.includes("<script>"));
+  assert.match(
+    html,
+    /<strong>订单材料已受理<\/strong>.*材料已审核并提交 CA/s
+  );
+  assert.match(
+    html,
+    /<strong>补件要求已解除<\/strong>.*补件要求已解除/s
+  );
 });

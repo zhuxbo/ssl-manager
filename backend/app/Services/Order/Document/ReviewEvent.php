@@ -15,6 +15,8 @@ use stdClass;
 
 final class ReviewEvent
 {
+    public const array NOTIFICATION_TYPES = ['accepted', 'supplement_required', 'supplement_resolved', 'rejected', 'retracted'];
+
     private const string SUPPLEMENT_FALLBACK_TEXT = '请登录订单查看补件要求';
 
     public static function fromWire(array $event, int $upstreamOrderId): array
@@ -107,7 +109,7 @@ final class ReviewEvent
         if ($row->status !== 'projected' || ! $row->notify || $event['historical'] || $row->source !== ReviewSource::identity()) {
             return false;
         }
-        if (! in_array($event['type'], ['supplement_required', 'rejected', 'retracted'], true)) {
+        if (! in_array($event['type'], self::NOTIFICATION_TYPES, true)) {
             return false;
         }
         if ($event['type'] === 'retracted') {
@@ -117,7 +119,8 @@ final class ReviewEvent
         if (! $cert || $cert->order_id !== $order->id) {
             return false;
         }
-        if ($event['type'] === 'supplement_required' && ($order->latest_cert_id !== $cert->id
+        if (in_array($event['type'], ['accepted', 'supplement_required', 'supplement_resolved'], true)
+            && ($order->latest_cert_id !== $cert->id
             || ! in_array($cert->getRawOriginal('status'), ['processing', 'approving'], true))) {
             return false;
         }
