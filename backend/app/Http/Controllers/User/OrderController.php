@@ -187,11 +187,8 @@ class OrderController extends BaseController
             'user_id',
             'plus',
             'admin_remark',
-            'latestCert.last_cert_id',
-            'latestCert.api_id',
-            'latestCert.params',
-            'latestCert.csr_md5',
         ]);
+        $this->hideInternalCertFields($order);
 
         $data = $order->toArray();
         $data['balance'] = $this->guard->user()->balance;
@@ -219,11 +216,9 @@ class OrderController extends BaseController
             $order->makeHidden([
                 'user_id',
                 'plus',
-                'latestCert.last_cert_id',
-                'latestCert.api_id',
-                'latestCert.params',
-                'latestCert.csr_md5',
+                'admin_remark',
             ]);
+            $this->hideInternalCertFields($order);
         }
 
         if ($orders->isEmpty()) {
@@ -238,6 +233,17 @@ class OrderController extends BaseController
             'items' => $result->toArray(),
             'balance' => $this->guard->user()->balance,
         ]);
+    }
+
+    /**
+     * 隐藏最新证书上的内部字段。
+     *
+     * 关联模型的字段必须在关联模型本身上隐藏：在订单上写 'latestCert.xxx' 不会生效。
+     * api_id 保持返回：会员端“重发激活邮件”按钮靠它判断是否已有上游订单（orderRegainAccess.ts）。
+     */
+    private function hideInternalCertFields(Order $order): void
+    {
+        $order->latestCert?->makeHidden(['last_cert_id', 'params', 'csr_md5']);
     }
 
     /**
