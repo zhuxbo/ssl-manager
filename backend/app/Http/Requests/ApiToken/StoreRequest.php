@@ -10,7 +10,8 @@ class StoreRequest extends BaseRequest
     {
         return [
             'user_id' => 'required|integer|exists:users,id|unique:api_tokens',
-            'token' => 'required|string|alpha_num|max:128',
+            // 至少 32 位，与会员端和前端“生成”按钮（64 位）一致
+            'token' => 'required|string|alpha_num|min:32|max:128',
             'allowed_ips' => 'nullable|array',
             'rate_limit' => 'nullable|integer',
             'status' => 'nullable|integer',

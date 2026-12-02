@@ -1,0 +1,22 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Admin\\ApiTokenControllerTest::__pest_evaluable_管理员更新API令牌拒绝少于_32_位的新令牌，限流值仍可设得较高",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "PUT",
+            "uri_pattern": "/api/admin/api-token/{id}",
+            "request_keys": [
+                "token",
+                "user_id"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "msg": "string",
+                "errors": {
+                    "token": "array<string>"
+                }
+            }
+        }
+    ]
+}

@@ -10,14 +10,23 @@ class UpdateRequest extends BaseRequest
     {
         $apiTokenId = $this->route('id', 0);
 
-        return [
+        $rules = [
             'user_id' => 'required|integer|exists:users,id|unique:api_tokens,user_id,'.$apiTokenId,
-            'token' => 'nullable|string|max:128',
+            // 新设令牌至少 32 位（前端“生成”按钮产出 64 位）；留空表示不修改，已有令牌不受影响
+            'token' => 'nullable|string|min:32|max:128',
             'allowed_ips' => 'nullable|array',
             'allowed_ips.*' => 'ip',
-            'rate_limit' => 'nullable|integer',
+            // 会员端自设的限流值设上限；管理端可按客户需要设置更高值
+            'rate_limit' => $this->isUserRoute() ? 'nullable|integer|min:0|max:1000' : 'nullable|integer',
             'status' => 'nullable|integer',
         ];
+
+        // 启用/禁用由管理员决定：会员端不接收 status，否则会员能把被禁用的令牌自己打开
+        if ($this->isUserRoute()) {
+            unset($rules['status']);
+        }
+
+        return $rules;
     }
 
     /**

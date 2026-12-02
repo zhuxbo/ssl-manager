@@ -8,13 +8,20 @@ class UpdateRequest extends BaseRequest
 {
     public function rules(): array
     {
-        return [
+        $rules = [
             'token' => 'nullable|string|size:32',
             'allowed_ips' => 'nullable|array',
             'allowed_ips.*' => 'ip',
             'rate_limit' => 'nullable|integer|min:1|max:1000',
             'status' => 'nullable|integer|in:0,1',
         ];
+
+        // 启用/禁用由管理员决定：会员端不接收 status，否则会员能把被禁用的令牌自己打开
+        if ($this->isUserRoute()) {
+            unset($rules['status']);
+        }
+
+        return $rules;
     }
 
     /**
