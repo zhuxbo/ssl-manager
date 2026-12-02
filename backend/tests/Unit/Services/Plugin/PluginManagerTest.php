@@ -323,7 +323,7 @@ test('verifyPluginPackageHash 不匹配时抛异常并删除文件（fail-closed
     File::deleteDirectory($dir);
 });
 
-test('verifyPluginPackageHash 期望值为空时放行并保留文件（verify-if-present，不阻断存量插件）', function () {
+test('verifyPluginPackageHash 期望值为空时拒绝并删除文件（fail-closed，与升级包一致）', function (string $missing) {
     $versionManager = Mockery::mock(VersionManager::class);
     $manager = new PluginManager($versionManager);
 
@@ -335,14 +335,21 @@ test('verifyPluginPackageHash 期望值为空时放行并保留文件（verify-i
     $reflection = new ReflectionClass($manager);
     $method = $reflection->getMethod('verifyPluginPackageHash');
 
-    // 发布端未提供 sha256：放行（不抛），文件保留供后续解压安装
-    $method->invoke($manager, $file, '');
-    $method->invoke($manager, $file, "  \n");
-
-    expect(file_exists($file))->toBeTrue();
+    try {
+        // 发布端未提供 sha256：无法证明下载内容未被篡改，拒绝安装
+        $method->invoke($manager, $file, $missing);
+        test()->fail('应当抛出 RuntimeException');
+    } catch (RuntimeException $e) {
+        expect($e->getMessage())->toContain('缺少插件包的 sha256 校验值');
+        // 未校验的包同样删除，不残留供后续解压
+        expect(file_exists($file))->toBeFalse();
+    }
 
     File::deleteDirectory($dir);
-});
+})->with([
+    '空字符串' => [''],
+    '仅空白' => ["  \n"],
+]);
 
 // ==================== 安全检查 - ZIP 路径遍历防护 ====================
 
