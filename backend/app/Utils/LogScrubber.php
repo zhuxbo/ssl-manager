@@ -227,10 +227,43 @@ class LogScrubber
                 $data[$key] = '******';
             } elseif (is_array($value)) {
                 $data[$key] = self::scrubInternal($value, $path);
+            } elseif (is_string($value)) {
+                $data[$key] = self::scrubSecretsInText($value);
             }
         }
 
         return $data;
+    }
+
+    /**
+     * 脱敏字符串值里夹带的凭据。
+     *
+     * 字段名不敏感、值却含凭据的情况：部署命令（`--token xxx`）、带令牌的 URL（`?token=xxx`）、
+     * 纯文本私钥响应（包装成 content 字段）。只替换凭据片段，保留其余内容便于排障；
+     * URL 参数名与命令行参数名沿用 isSensitive 的判定，与字段名脱敏口径一致。
+     */
+    public static function scrubSecretsInText(string $text): string
+    {
+        if ($text === '') {
+            return $text;
+        }
+
+        // PEM 私钥块（含 RSA/EC/ENCRYPTED 等前缀；被截断的未闭合块从 BEGIN 起整体替换）
+        $text = preg_replace('/-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----.*?(?:-----END \1PRIVATE KEY-----|\z)/s', '******', $text) ?? $text;
+
+        // URL 查询参数：?token=xxx / &access_token=xxx
+        $text = preg_replace_callback(
+            '/([?&])([^=&#\s"\'<>]+)=([^&#\s"\'<>]+)/',
+            static fn (array $m): string => self::isSensitive(rawurldecode($m[2])) ? $m[1].$m[2].'=******' : $m[0],
+            $text,
+        ) ?? $text;
+
+        // 命令行参数：--token xxx / --token=xxx
+        return preg_replace_callback(
+            '/(?<![\w-])(--([A-Za-z0-9][A-Za-z0-9_-]*))(\s+|=)([^\s"\'<>-][^\s"\'<>]*)/',
+            static fn (array $m): string => self::isSensitive($m[2]) ? $m[1].$m[3].'******' : $m[0],
+            $text,
+        ) ?? $text;
     }
 
     /**
