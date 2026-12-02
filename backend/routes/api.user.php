@@ -49,8 +49,8 @@ Route::middleware('api.user')->group(function () {
     Route::patch('bind-email', [AuthController::class, 'bindEmail']);
     Route::patch('bind-mobile', [AuthController::class, 'bindMobile']);
     Route::delete('logout', [AuthController::class, 'logout']);
-    // 发送短信验证码 需要认证
-    Route::post('send-sms-code', [VerifyCodeController::class, 'sendSms']);
+    // 发送短信验证码 需要认证；按 IP 与登录账号限流（单号码的冷却/日限仍由 VerifyCodeHelper 负责）
+    Route::middleware('verify.code.limiter:send-sms-code')->post('send-sms-code', [VerifyCodeController::class, 'sendSms']);
 
     // 首页统计数据路由
     Route::prefix('dashboard')->group(function () {
