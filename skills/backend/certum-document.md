@@ -21,7 +21,7 @@ Certum（及 OV/EV 等非 DV 产品）的验证文档上传：用户/Admin 上�
 
 ## 异步提交上游 + 重试
 
-- **提交上游异步化 + 重试**：`submitDocuments` 不再同步阻塞，改为每个未提交文档派发 `App\Jobs\SubmitDocumentJob`（`tries=3`、`backoff=[60,300]` 指数退避、`->afterCommit()`）。Job 调 `ActionDocumentTrait::submitDocument(int $docId)`：成功标 `submitted`+`submitted_at`、永久失败（文件缺失）记 `submit_error` 不重试、可重试失败（订单未提交/上游错误）抛异常退避重试；`failed()` 兜底记错 + `Log::error`。前端 `documentUpload.vue` 状态列展示 submitted/失败(submit_error)+轮询
+- **提交上游异步化 + 重试**：`submitDocuments` 不再同步阻塞（要求 `api_id` 已存在且 `latestCert.status === 'processing'`），改为每个未提交文档派发 `App\Jobs\SubmitDocumentJob`（`tries=5`、`backoff=[60,300]`、`ShouldBeUnique` 借 `runtime` 缓存按 `documentId` 防并行叠加、`->afterCommit()`）。Job 调 `ActionDocumentTrait::submitDocument(int $docId)`：成功标 `submitted`+`submitted_at`；永久失败（文件缺失 / 本地已非 `processing` / 上游返回确定性业务或校验拒绝如「当前申请状态不允许新增资料」「仅处理中状态可以上传文档」等）记 `submit_error` 并直接返回不重试；瞬态失败（订单未提交 / 上游超时或 5xx）在异步队列非末次尝试走 `release(backoff)` 退避重试不刷 `error_logs`，末次才照抛落 `error_logs` + `failed_jobs` + `failed()` `Log::error`。前端 `documentUpload.vue` 状态列展示 submitted/失败(submit_error)+轮询
 - **上传即自动转发上游**：`uploadDocument`（UI 文件上传）与 `uploadDocumentFromBase64`（V2 接收下游）存档后**都**自动派发 `SubmitDocumentJob` 往上游转（含 dedup-hit 补转），多级链全自动、免手动点提交。前端「提交」按钮降级为兜底（仅 `unsubmittedCount>0` 时显示、全部 submitted 后隐藏；上传后前端轮询刷新状态）。**注意：自动转发仍依赖 queue worker 常驻**——无 worker 则 Job 滞留 `jobs` 表、文档不会真正到达上游
 
 ## 跨级去重（content_hash）

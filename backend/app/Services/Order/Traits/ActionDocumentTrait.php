@@ -11,6 +11,7 @@ use App\Services\Order\Utils\FindUtil;
 use App\Traits\ApiResponse;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -29,6 +30,37 @@ trait ActionDocumentTrait
     private const MAX_ORDER_DOCUMENT_BYTES = 500 * 1024 * 1024;
 
     private const DOCUMENT_TYPES = ['APPLICANT', 'ORGANIZATION', 'AUTHORIZATION', 'ADDITIONAL'];
+
+    /**
+     * 上游返回 code!=1 时属于确定性业务/校验拒绝的文案片段（重试同一份文件永不会成功）。
+     *
+     * 典型场景：重签后上游已自动签发或已锁审，下游尚未同步到 active 时用户上传资料，
+     * 上游返回「当前申请状态不允许新增资料」或「仅处理中状态可以上传文档」。
+     * 命中后记 submit_error + warning 留痕并直接返回，不再抛异常触发退避重试刷 error_logs。
+     */
+    private const PERMANENT_UPLOAD_REJECTION_PATTERNS = [
+        '当前申请状态不允许新增资料',
+        '仅处理中状态可以上传文档',
+        '仅处理中状态可以提交文档',
+        '证书已签发，不能再上传文档',
+        '同名资料已上传 CA',
+        'Order not found',
+        '订单不存在',
+        '不支持的文件格式',
+        'Unsupported file type',
+        '不支持的文档类型',
+        '文件大小不能超过',
+        'File too large',
+        'base64 解码失败',
+        'base64 decode failed',
+        '单个订单最多上传',
+        'Too many documents for this order',
+        'order_id is required',
+        'type is required',
+        'type is too long',
+        'fileName is required',
+        'document_content is required',
+    ];
 
     /**
      * 上传文档（文件方式）
@@ -304,6 +336,7 @@ trait ActionDocumentTrait
     {
         $order = FindUtil::Order($orderId);
         ! $order->latestCert->api_id && $this->error('订单尚未提交，无法提交文档');
+        $order->latestCert->status === 'processing' || $this->error('仅处理中状态可以提交文档');
 
         $documents = OrderDocument::where('order_id', $orderId)
             ->where('submitted', 0)
@@ -322,8 +355,8 @@ trait ActionDocumentTrait
     /**
      * 提交单个文档到上游（由 SubmitDocumentJob 调用）。
      *
-     * - 返回 void：成功（标 submitted）或永久失败（文件缺失，记 error 不重试）
-     * - 抛异常：可重试失败（订单尚未提交 / 上游返回失败），交由 Job 退避重试
+     * - 返回 void：成功（标 submitted）或永久失败（文件缺失 / 订单非 processing / 上游确定性业务拒绝，记 error 不重试）
+     * - 抛异常：可重试失败（订单尚未提交 / 上游瞬态错误），交由 Job 退避重试
      *
      * 去重由接收端 (order_id, content_hash) 唯一索引保证，重试不会在上游产生重复文档行。
      */
@@ -346,14 +379,37 @@ trait ActionDocumentTrait
         }
 
         $order = FindUtil::Order($document->order_id);
-        $apiId = $order->latestCert->api_id;
+        $cert = $order->latestCert;
+        $status = (string) ($cert->status ?? '');
+        $apiId = $cert->api_id ?? null;
+
         if (! $apiId) {
-            // 可重试：订单可能稍后才提交上游（如自动转发时订单尚在 commit 队列中）
+            // 仅非终态（订单尚在 commit 队列中）允许重试；已取消/已失败等终态永久终止
+            if (! in_array($status, ['unpaid', 'pending', 'processing', 'approving'], true)) {
+                if (! $document->submit_error) {
+                    $document->update(['submit_error' => '仅处理中状态可以提交文档']);
+                }
+
+                return;
+            }
+
             $document->update([
                 'submit_attempts' => $document->submit_attempts + 1,
                 'submit_error' => '订单尚未提交',
             ]);
             throw new \RuntimeException('订单尚未提交，无法提交文档');
+        }
+
+        // 非 processing 状态（如本地已同步为 active/cancelled/expired/reissued 等）：
+        // 上游同样只接受 processing 状态新增文档，直接永久终止、不调上游、不抛异常
+        if ($status !== 'processing') {
+            if (! $document->submit_error) {
+                $document->update([
+                    'submit_error' => $status === 'active' ? '证书已签发，无需提交文档' : '仅处理中状态可以提交文档',
+                ]);
+            }
+
+            return;
         }
 
         try {
@@ -386,13 +442,38 @@ trait ActionDocumentTrait
             return;
         }
 
-        // 可重试：上游返回失败
         $message = (string) ($result['msg'] ?? '提交失败');
         $document->update([
             'submit_attempts' => $document->submit_attempts + 1,
             'submit_error' => mb_substr($message, 0, 255),
         ]);
+
+        if ($this->isPermanentUploadRejection($message)) {
+            Log::warning('[document.submit.rejected] 上游业务拒绝，不再重试', [
+                'document_id' => $document->id,
+                'order_id' => $document->order_id,
+                'message' => $message,
+            ]);
+
+            return;
+        }
+
+        // 可重试：上游返回瞬态失败
         throw new \RuntimeException($message);
+    }
+
+    /**
+     * 判断上游返回的 code!=1 错误是否属于确定性业务/校验拒绝（重试无益）。
+     */
+    private function isPermanentUploadRejection(string $message): bool
+    {
+        foreach (self::PERMANENT_UPLOAD_REJECTION_PATTERNS as $pattern) {
+            if (str_contains($message, $pattern)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
