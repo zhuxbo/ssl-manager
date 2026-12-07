@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
-import { createSSRApp } from "vue";
-import { compileTemplate, parse } from "vue/compiler-sfc";
+import { createSSRApp, effectScope, nextTick, reactive } from "vue";
+import { compileScript, compileTemplate, parse } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
 import {
   channelStatusLabel,
@@ -304,14 +305,8 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
     )
   );
   assert.ok(!html.includes("<script>"));
-  assert.match(
-    html,
-    /<strong>订单材料已受理<\/strong>.*材料已审核并提交 CA/s
-  );
-  assert.match(
-    html,
-    /<strong>补件要求已解除<\/strong>.*补件要求已解除/s
-  );
+  assert.match(html, /<strong>订单材料已受理<\/strong>.*材料已审核并提交 CA/s);
+  assert.match(html, /<strong>补件要求已解除<\/strong>.*补件要求已解除/s);
   assert.match(
     html,
     /<strong>验证邮件已发送<\/strong>[\s\S]*?直接回复该邮件完成验证。/
@@ -319,17 +314,228 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
   assert.match(html, /<strong>验证已通过<\/strong>[\s\S]*?证书即将签发。/);
 });
 
-test("时间线接入 order.sync 以支持手动刷新与同步重载", () => {
-  const componentSource = readFileSync(
-    new URL("../src/components/CertumReviewTimeline.vue", import.meta.url),
-    "utf8"
+test("时间线运行时状态机：syncKey 无闪烁替换、切单清空、并发竞态丢弃旧响应且支持分页追加", async () => {
+  const file = new URL(
+    "../src/components/CertumReviewTimeline.vue",
+    import.meta.url
   );
-  assert.match(componentSource, /syncKey\?:\s*string \| number/);
-  assert.match(
-    componentSource,
-    /\[\s*props\.orderId\s*,\s*props\.certId\s*,\s*props\.syncKey\s*\]/
-  );
+  const { descriptor } = parse(readFileSync(file, "utf8"), {
+    filename: file.pathname
+  });
+  const compiled = compileScript(descriptor, {
+    id: "certum-review-timeline-runtime-test",
+    inlineTemplate: false
+  });
 
+  type PendingCall = {
+    url: string;
+    params: { after: number };
+    resolve: (value: unknown) => void;
+    reject: (reason?: unknown) => void;
+  };
+  const calls: PendingCall[] = [];
+  const mockKey = "__certumReviewTimelineTestHttp";
+  (globalThis as Record<string, unknown>)[mockKey] = {
+    get: (url: string, config: { params: { after: number } }) =>
+      new Promise((resolve, reject) => {
+        calls.push({ url, params: config.params, resolve, reject });
+      })
+  };
+
+  const mockHttpModule = `data:text/javascript;base64,${Buffer.from(
+    `export const http = globalThis[${JSON.stringify(mockKey)}];`
+  ).toString("base64")}`;
+  const groupsModule = import.meta
+    .resolve("../src/components/certumReviewGroups.ts");
+  const vueModule = import.meta.resolve("vue");
+
+  const stripped = stripTypeScriptTypes(compiled.content)
+    .replace(/from\s+["']vue["']/g, `from ${JSON.stringify(vueModule)}`)
+    .replace(
+      /from\s+["']\.\.\/utils["']/g,
+      `from ${JSON.stringify(mockHttpModule)}`
+    )
+    .replace(
+      /from\s+["']\.\/certumReviewGroups["']/g,
+      `from ${JSON.stringify(groupsModule)}`
+    );
+
+  const component = (
+    await import(
+      `data:text/javascript;base64,${Buffer.from(stripped).toString("base64")}`
+    )
+  ).default;
+
+  const makeEvent = (id: string, text: string, time: string) => ({
+    event_id: id,
+    application_ref: "app-current",
+    current: true,
+    type: "accepted",
+    state: null,
+    time,
+    customer_text: text,
+    historical: false
+  });
+
+  const props = reactive<{
+    orderId: number;
+    certId?: number;
+    syncKey?: string;
+    admin?: boolean;
+  }>({
+    orderId: 101,
+    certId: 1,
+    syncKey: "s1",
+    admin: true
+  });
+
+  const scope = effectScope();
+  try {
+    const state = scope.run(() =>
+      component.setup(props, { expose: () => {} })
+    ) as {
+      events: { value: ReturnType<typeof makeEvent>[] };
+      earliestTimes: { value: Record<string, string> };
+      nextAfter: { value: number | null };
+      health: { value: { isolated: number; waiting: number } | undefined };
+      loading: { value: boolean };
+      error: { value: boolean };
+      load: (after: number | null, replace?: boolean) => Promise<void>;
+    };
+
+    // 1. 首次挂载发起 after=0 请求并写入状态
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "/order/certum-review-timeline/101");
+    assert.deepEqual(calls[0].params, { after: 0 });
+    assert.equal(state.loading.value, true);
+
+    calls[0].resolve({
+      code: 1,
+      data: {
+        items: [makeEvent("e1", "材料已审核并提交 CA", "2026-12-01T10:00:00Z")],
+        application_earliest_times: { "app-current": "2026-12-01T10:00:00Z" },
+        next_after: 1,
+        health: { isolated: 0, waiting: 1 }
+      }
+    });
+    await nextTick();
+    await Promise.resolve();
+    assert.equal(state.loading.value, false);
+    assert.deepEqual(
+      state.events.value.map(item => item.event_id),
+      ["e1"]
+    );
+    assert.equal(state.nextAfter.value, 1);
+
+    // 2. 加载更多分页：追加而非覆盖
+    const pageTwoPromise = state.load(state.nextAfter.value);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].params, { after: 1 });
+    calls[1].resolve({
+      code: 1,
+      data: {
+        items: [makeEvent("e2", "验证已通过", "2026-12-01T12:00:00Z")],
+        application_earliest_times: { "app-old": "2026-11-20T00:00:00Z" },
+        next_after: null,
+        health: { isolated: 0, waiting: 0 }
+      }
+    });
+    await pageTwoPromise;
+    assert.deepEqual(
+      state.events.value.map(item => item.event_id),
+      ["e1", "e2"]
+    );
+    assert.deepEqual(state.earliestTimes.value, {
+      "app-current": "2026-12-01T10:00:00Z",
+      "app-old": "2026-11-20T00:00:00Z"
+    });
+
+    // 3. 手动刷新/同步仅变更 syncKey：请求在途保留旧数据不闪烁，并发后发先至时丢弃过期响应
+    props.syncKey = "s2";
+    await nextTick();
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[2].params, { after: 0 });
+    assert.deepEqual(
+      state.events.value.map(item => item.event_id),
+      ["e1", "e2"],
+      "同订单/同证书刷新在途不应清空已有时间线造成闪烁"
+    );
+
+    props.syncKey = "s3";
+    await nextTick();
+    assert.equal(calls.length, 4);
+
+    // 后发请求 s3 先返回：整页替换而非重复 push，且移除旧键 app-old
+    calls[3].resolve({
+      code: 1,
+      data: {
+        items: [makeEvent("e3", "最新事件", "2026-12-02T08:00:00Z")],
+        application_earliest_times: { "app-current": "2026-12-02T08:00:00Z" },
+        next_after: null,
+        health: { isolated: 0, waiting: 0 }
+      }
+    });
+    await nextTick();
+    await Promise.resolve();
+    assert.equal(state.loading.value, false);
+    assert.deepEqual(
+      state.events.value.map(item => item.event_id),
+      ["e3"]
+    );
+    assert.deepEqual(state.earliestTimes.value, {
+      "app-current": "2026-12-02T08:00:00Z"
+    });
+
+    // 迟到的旧请求 s2 返回：必须被 generation 守卫丢弃
+    calls[2].resolve({
+      code: 1,
+      data: {
+        items: [makeEvent("e-stale", "过期响应", "2026-12-01T00:00:00Z")],
+        application_earliest_times: { stale: "2026-12-01T00:00:00Z" },
+        next_after: 99,
+        health: { isolated: 9, waiting: 9 }
+      }
+    });
+    await nextTick();
+    await Promise.resolve();
+    assert.deepEqual(
+      state.events.value.map(item => item.event_id),
+      ["e3"]
+    );
+    assert.equal(state.nextAfter.value, null);
+    assert.deepEqual(state.health.value, { isolated: 0, waiting: 0 });
+
+    // 4. 切换 orderId / certId：请求未返回前立即清空旧数据，避免串单展示
+    props.orderId = 202;
+    await nextTick();
+    assert.equal(calls.length, 5);
+    assert.equal(calls[4].url, "/order/certum-review-timeline/202");
+    assert.deepEqual(state.events.value, []);
+    assert.deepEqual(state.earliestTimes.value, {});
+    assert.equal(state.health.value, undefined);
+    assert.equal(state.nextAfter.value, null);
+
+    calls[4].resolve({
+      code: 1,
+      data: {
+        items: [makeEvent("e-202", "新订单事件", "2026-12-03T00:00:00Z")],
+        application_earliest_times: { "app-202": "2026-12-03T00:00:00Z" },
+        next_after: null
+      }
+    });
+    await nextTick();
+    await Promise.resolve();
+    assert.deepEqual(
+      state.events.value.map(item => item.event_id),
+      ["e-202"]
+    );
+  } finally {
+    scope.stop();
+    delete (globalThis as Record<string, unknown>)[mockKey];
+  }
+});
+
+test("管理端与会员端四类产品详情均向时间线传递 order.sync", () => {
   const frontendRoot = new URL("../../", import.meta.url);
   for (const role of ["admin", "user"]) {
     for (const product of ["ssl", "codesign", "docsign", "smime"]) {
