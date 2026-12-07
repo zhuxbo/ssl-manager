@@ -25,7 +25,7 @@
         "jeremykendall/php-domain-parser": "^6.0",
         "laravel/framework": "^13.0",
         "overtrue/easy-sms": "^2.4.2",
-        "phpmailer/phpmailer": "^6.9",
+        "phpmailer/phpmailer": "^7.4.1",
         "phpoffice/phpspreadsheet": "^3.9",
         "symfony/psr-http-message-bridge": "^7.2",
         "tymon/jwt-auth": "^2.2",
