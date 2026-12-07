@@ -14,7 +14,7 @@ final class CertumReviewNotificationTemplateSeeder extends Seeder implements Pro
     {
         // review_action 为来自上游的纯文本：自定义模板应使用转义输出（{{ $review_action }}），不要放入 HTML 属性中。
         $materialsContent = <<<'BLADE'
-            <p>订单 {{ $order_id }} 的证书申请需要补充以下材料：</p>
+            <p>订单 {{ $order_id }} 的证书申请需要您按以下说明处理：</p>
             <p>@foreach(preg_split('/\r\n|\r|\n/', (string) ($review_action ?? '')) ?: [] as $line)@if(!$loop->first)<br>@endif{{ $line }}@endforeach</p>
             <p><a href="{{ $detail_url }}">查看订单详情</a></p>
             BLADE;

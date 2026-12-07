@@ -509,3 +509,118 @@ test('uploadDocumentFromBase64 并发唯一索引冲突(1062)：删孤儿文件�
     $dir = storage_path("app/verification/$order->id");
     expect(is_dir($dir) ? glob("$dir/*") : [])->toBeEmpty();
 });
+
+test('uploadDocumentFromBase64 单个订单超过份数或总大小上限时拒绝且不写文件', function (int $files, int $size) {
+    Queue::fake();
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+    $other = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($other, ['api_id' => 'UP124', 'status' => 'processing']);
+
+    $now = now();
+    OrderDocument::insert(array_map(fn (int $i) => [
+        'order_id' => $order->id,
+        'user_id' => $user->id,
+        'type' => 'APPLICANT',
+        'file_name' => "$i.pdf",
+        'file_path' => "verification/fixture/$i.pdf",
+        'file_size' => $size,
+        'content_hash' => hash('sha256', "DOC-$i"),
+        'uploaded_by' => 'api',
+        'submitted' => 1,
+        'created_at' => $now,
+        'updated_at' => $now,
+    ], range(1, $files)));
+
+    $upload = fn ($target, string $content) => captureDocResponse(
+        fn () => app(Action::class)->uploadDocumentFromBase64($target->id, 'APPLICANT', 'new.pdf', base64_encode($content))
+    );
+
+    expect($upload($order, 'BRAND-NEW'))->toMatchArray([
+        'code' => 0,
+        'msg' => 'Too many documents for this order, max 200 files or 500MB in total',
+    ])
+        ->and(is_dir(storage_path("app/verification/$order->id")))->toBeFalse()
+        // 已收过的内容重发仍按成功处理
+        ->and($upload($order, 'DOC-1')['code'])->toBe(1)
+        ->and(OrderDocument::where('order_id', $order->id)->count())->toBe($files)
+        // 不影响其他订单
+        ->and($upload($other, 'BRAND-NEW')['code'])->toBe(1);
+
+    $doc = OrderDocument::where('order_id', $other->id)->sole();
+    @unlink(storage_path("app/$doc->file_path"));
+    @rmdir(storage_path("app/verification/$other->id"));
+})->with([
+    '份数' => [200, 10],
+    '总大小' => [2, 250 * 1024 * 1024],
+]);
+
+test('uploadDocumentFromBase64 未到上限时照常接收', function () {
+    Queue::fake();
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+
+    $now = now();
+    OrderDocument::insert(array_map(fn (int $i) => [
+        'order_id' => $order->id,
+        'user_id' => $user->id,
+        'type' => 'APPLICANT',
+        'file_name' => "$i.pdf",
+        'file_path' => "verification/fixture/$i.pdf",
+        'file_size' => 1024 * 1024,
+        'content_hash' => hash('sha256', "DOC-$i"),
+        'uploaded_by' => 'api',
+        'submitted' => 1,
+        'created_at' => $now,
+        'updated_at' => $now,
+    ], range(1, 199)));
+
+    $res = captureDocResponse(
+        fn () => app(Action::class)->uploadDocumentFromBase64($order->id, 'APPLICANT', 'last.pdf', base64_encode('LAST'))
+    );
+    expect($res['code'])->toBe(1)
+        ->and(OrderDocument::where('order_id', $order->id)->count())->toBe(200);
+
+    $doc = OrderDocument::where('order_id', $order->id)->where('file_name', 'last.pdf')->sole();
+    @unlink(storage_path("app/$doc->file_path"));
+    @rmdir(storage_path("app/verification/$order->id"));
+});
+
+test('uploadDocument 单个订单超限时拒绝且重复内容仍幂等成功', function () {
+    Queue::fake();
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+
+    $now = now();
+    OrderDocument::insert(array_map(fn (int $i) => [
+        'order_id' => $order->id,
+        'user_id' => $user->id,
+        'type' => 'APPLICANT',
+        'file_name' => "$i.pdf",
+        'file_path' => "verification/fixture/$i.pdf",
+        'file_size' => 10,
+        'content_hash' => hash('sha256', "UI-DOC-$i"),
+        'uploaded_by' => 'user',
+        'submitted' => 1,
+        'created_at' => $now,
+        'updated_at' => $now,
+    ], range(1, 200)));
+
+    $freshFile = UploadedFile::fake()->createWithContent('new.pdf', 'BRAND-NEW-UI');
+    $rejected = captureDocResponse(
+        fn () => app(Action::class)->uploadDocument($order->id, $freshFile, 'APPLICANT', 'user')
+    );
+    expect($rejected['code'])->toBe(0)
+        ->and($rejected['msg'])->toContain('200')
+        ->and(is_dir(storage_path("app/verification/$order->id")))->toBeFalse();
+
+    $dupFile = UploadedFile::fake()->createWithContent('dup.pdf', 'UI-DOC-1');
+    $dedup = captureDocResponse(
+        fn () => app(Action::class)->uploadDocument($order->id, $dupFile, 'APPLICANT', 'user')
+    );
+    expect($dedup['code'])->toBe(1)
+        ->and(OrderDocument::where('order_id', $order->id)->count())->toBe(200);
+});

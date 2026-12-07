@@ -292,8 +292,8 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
     ...html.matchAll(/<details\b([^>]*)><summary>\s*([^<]+)<\/summary>/g)
   ];
   assert.equal(sections[0][2].trim(), "当前申请");
-  assert.doesNotMatch(sections[0][1], /\bopen\b/);
-  assert.match(sections[1][1], /\bopen\b/);
+  assert.match(sections[0][1], /\bopen\b/);
+  assert.doesNotMatch(sections[1][1], /\bopen\b/);
 
   const earliest = new Date("2026-11-20T01:00:00Z");
   const expectedDate = `${earliest.getFullYear()}/${String(earliest.getMonth() + 1).padStart(2, "0")}/${String(earliest.getDate()).padStart(2, "0")}`;
@@ -317,4 +317,31 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
     /<strong>验证邮件已发送<\/strong>[\s\S]*?直接回复该邮件完成验证。/
   );
   assert.match(html, /<strong>验证已通过<\/strong>[\s\S]*?证书即将签发。/);
+});
+
+test("时间线接入 order.sync 以支持手动刷新与同步重载", () => {
+  const componentSource = readFileSync(
+    new URL("../src/components/CertumReviewTimeline.vue", import.meta.url),
+    "utf8"
+  );
+  assert.match(componentSource, /syncKey\?:\s*string \| number/);
+  assert.match(
+    componentSource,
+    /\[\s*props\.orderId\s*,\s*props\.certId\s*,\s*props\.syncKey\s*\]/
+  );
+
+  const frontendRoot = new URL("../../", import.meta.url);
+  for (const role of ["admin", "user"]) {
+    for (const product of ["ssl", "codesign", "docsign", "smime"]) {
+      const file = new URL(
+        `${role}/src/views/order/detail/components/${product}/process.vue`,
+        frontendRoot
+      );
+      const tag = readFileSync(file, "utf8").match(
+        /<CertumReviewTimeline\b[^>]*\/>/
+      )?.[0];
+      assert.ok(tag, `${role}/${product} 缺少 CertumReviewTimeline`);
+      assert.match(tag, /:sync-key="order\.sync"/);
+    }
+  }
 });

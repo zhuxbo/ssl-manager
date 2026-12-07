@@ -23,6 +23,11 @@ trait ActionDocumentTrait
 
     private const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 
+    /** 单个订单允许保存的文档份数与总大小上限（与 Gateway V2 对齐，防单订单刷盘） */
+    private const MAX_ORDER_DOCUMENTS = 200;
+
+    private const MAX_ORDER_DOCUMENT_BYTES = 500 * 1024 * 1024;
+
     private const DOCUMENT_TYPES = ['APPLICANT', 'ORGANIZATION', 'AUTHORIZATION', 'ADDITIONAL'];
 
     /**
@@ -50,6 +55,12 @@ trait ActionDocumentTrait
             ! $existing->submitted && $this->autoForwardDocument($existing);
             $this->success();
         }
+
+        $this->assertOrderDocumentQuota(
+            $order->id,
+            (int) $file->getSize(),
+            '单个订单最多上传 200 份文档且总大小不能超过 500MB'
+        );
 
         $storageName = Str::uuid().".$ext";
         $relativePath = "verification/$orderId/$storageName";
@@ -116,6 +127,12 @@ trait ActionDocumentTrait
             $this->success();
         }
 
+        $this->assertOrderDocumentQuota(
+            $order->id,
+            strlen($content),
+            'Too many documents for this order, max 200 files or 500MB in total'
+        );
+
         $storageName = Str::uuid().".$ext";
         $relativePath = "verification/$orderId/$storageName";
         $fullPath = storage_path("app/$relativePath");
@@ -150,6 +167,22 @@ trait ActionDocumentTrait
         $document && $this->autoForwardDocument($document);
 
         $this->success();
+    }
+
+    /**
+     * 写盘前核对单订单文档份数与总大小上限（去重命中后调用，确保重复内容重发仍幂等成功）
+     */
+    private function assertOrderDocumentQuota(int $orderId, int $incomingBytes, string $message): void
+    {
+        $stored = OrderDocument::where('order_id', $orderId)
+            ->selectRaw('COUNT(*) AS files, COALESCE(SUM(file_size), 0) AS bytes')
+            ->toBase()
+            ->first();
+
+        if ((int) ($stored->files ?? 0) >= self::MAX_ORDER_DOCUMENTS
+            || (int) ($stored->bytes ?? 0) + $incomingBytes > self::MAX_ORDER_DOCUMENT_BYTES) {
+            $this->error($message);
+        }
     }
 
     /**

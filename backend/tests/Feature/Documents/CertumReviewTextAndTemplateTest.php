@@ -195,7 +195,7 @@ class CertumReviewTextAndTemplateTest extends TestCase
         app(ReviewDelivery::class)->run($mailDeliveryId);
         app(ReviewDelivery::class)->run($callbackDeliveryId);
 
-        $this->assertStringContainsString("订单 {$order->id} 的证书申请需要补充以下材料：", $mail->Body);
+        $this->assertStringContainsString("订单 {$order->id} 的证书申请需要您按以下说明处理：", $mail->Body);
         $this->assertStringContainsString('1. 请上传清晰的营业执照扫描件<br>2. 请补充 加盖公章的授权书', $mail->Body);
         $this->assertStringContainsString('>查看订单详情</a>', $mail->Body);
         $this->assertStringNotContainsString('登录查看订单详情', $mail->Body);

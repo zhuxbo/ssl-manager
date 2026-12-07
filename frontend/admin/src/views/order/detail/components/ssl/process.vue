@@ -44,6 +44,7 @@
               v-if="showReviewTimeline"
               :order-id="order.id"
               :cert-id="cert?.id"
+              :sync-key="order.sync"
               admin
             />
           </td>

@@ -11,7 +11,7 @@
     <details
       v-for="[reference, application] in groups"
       :key="reference"
-      :open="!application[0].current"
+      :open="application[0].current"
     >
       <summary>
         {{ reviewGroupTitle(application, earliestTimes[reference]) }}
@@ -61,6 +61,7 @@ import {
 const props = defineProps<{
   orderId: string | number;
   certId?: string | number;
+  syncKey?: string | number;
   admin?: boolean;
 }>();
 
@@ -108,7 +109,7 @@ let generation = 0;
 
 const groups = computed(() => groupCertumReviews(events.value));
 
-async function load(after: number | null) {
+async function load(after: number | null, replace = false) {
   const request = ++generation;
   loading.value = true;
   error.value = false;
@@ -120,13 +121,20 @@ async function load(after: number | null) {
     if (generation !== request) return;
     if (result?.code === 1) {
       health.value = result.data.health;
-      if (result.data.application_earliest_times) {
-        Object.assign(
-          earliestTimes.value,
-          result.data.application_earliest_times
-        );
+      if (replace) {
+        earliestTimes.value = result.data.application_earliest_times
+          ? { ...result.data.application_earliest_times }
+          : {};
+        events.value = [...result.data.items];
+      } else {
+        if (result.data.application_earliest_times) {
+          Object.assign(
+            earliestTimes.value,
+            result.data.application_earliest_times
+          );
+        }
+        events.value.push(...result.data.items);
       }
-      events.value.push(...result.data.items);
       nextAfter.value = result.data.next_after;
     } else {
       error.value = true;
@@ -139,13 +147,19 @@ async function load(after: number | null) {
 }
 
 watch(
-  () => [props.orderId, props.certId],
-  () => {
-    events.value = [];
-    earliestTimes.value = {};
-    health.value = undefined;
-    nextAfter.value = null;
-    void load(null);
+  () => [props.orderId, props.certId, props.syncKey],
+  ([orderId, certId], oldValue) => {
+    const sameTarget =
+      oldValue !== undefined &&
+      oldValue[0] === orderId &&
+      oldValue[1] === certId;
+    if (!sameTarget) {
+      events.value = [];
+      earliestTimes.value = {};
+      health.value = undefined;
+      nextAfter.value = null;
+    }
+    void load(null, sameTarget);
   },
   { immediate: true }
 );

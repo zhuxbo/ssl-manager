@@ -19,7 +19,7 @@ final class ReviewFeed
     {
         $validator = Validator::make($request->query(), [
             'order_id' => 'required|integer|min:1|max:9007199254740991',
-            'review_stream' => 'sometimes|in:2',
+            'review_stream' => 'sometimes|required|in:2',
             'after' => 'sometimes|required|integer|min:0|max:9007199254740991',
             'through' => 'sometimes|required|integer|min:0|max:9007199254740991',
             'limit' => 'sometimes|required|integer|min:1|max:100',

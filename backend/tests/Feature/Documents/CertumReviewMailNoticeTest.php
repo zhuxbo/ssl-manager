@@ -708,6 +708,33 @@ class CertumReviewMailNoticeTest extends TestCase
         $this->assertDatabaseHas('certum_review_notifications', ['id' => $delivery->id, 'status' => 'skipped_inactive']);
     }
 
+    public function test_empty_review_stream_is_rejected_without_downgrading_mail_reader(): void
+    {
+        $order = $this->createReviewApplication();
+        $endpoint = 'https://downstream.example/callback';
+        Callback::create([
+            'user_id' => $order->user_id,
+            'url' => $endpoint,
+            'token' => 'callback-secret-token',
+            'status' => 1,
+        ]);
+        $headers = ['Authorization' => 'Bearer '.ApiToken::createToken($order->user_id)];
+
+        $this->fakeReviewPages([$this->reviewEvent($order, 'accepted', 1)]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+
+        $this->getJson('/api/v2/review-events?review_stream=2&order_id='.$order->id, $headers)
+            ->assertOk()
+            ->assertJsonPath('data.review_stream', 2);
+        $this->assertTrue(ReviewMailReader::supports($order->user_id, $endpoint));
+
+        $this->getJson('/api/v2/review-events?review_stream=&order_id='.$order->id, $headers)
+            ->assertStatus(422)
+            ->assertJsonPath('code', 0)
+            ->assertJsonStructure(['errors' => ['review_stream']]);
+        $this->assertTrue(ReviewMailReader::supports($order->user_id, $endpoint));
+    }
+
     private function createReviewApplication(): Order
     {
         $this->freezeTime();
