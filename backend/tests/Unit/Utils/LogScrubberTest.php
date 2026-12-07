@@ -383,3 +383,77 @@ test('scrubUrl 保留 path 与 fragment', function () {
         ->toContain('#frag')
         ->not->toContain('token=x');
 });
+
+// ==================== 字符串值里夹带的凭据 ====================
+
+/**
+ * 拼出测试用的 PEM 块（正文是占位文本，不是真实密钥）。
+ */
+function fakePem(string $label, string $body = 'ZmFrZS1ib2R5LWZvci10ZXN0'): string
+{
+    return '-----BEGIN '.$label.'-----'."\n".$body."\n".'-----END '.$label.'-----';
+}
+
+test('字段名不敏感时，值里的 PEM 私钥块被脱敏，证书块原样保留', function (string $label) {
+    $certificate = fakePem('CERTIFICATE');
+    $text = "issued:\n".$certificate."\nkey:\n".fakePem($label)."\ndone";
+
+    $result = LogScrubber::scrub(['content' => $text]);
+
+    expect($result['content'])->not->toContain('PRIVATE KEY')
+        ->not->toContain('ZmFrZS1ib2R5LWZvci10ZXN0'."\n".'-----END '.$label)
+        ->toContain($certificate)
+        ->toStartWith("issued:\n")
+        ->toEndWith("\ndone");
+})->with([
+    'PKCS#8' => ['PRIVATE KEY'],
+    'RSA' => ['RSA PRIVATE KEY'],
+    'EC' => ['EC PRIVATE KEY'],
+    '加密私钥' => ['ENCRYPTED PRIVATE KEY'],
+]);
+
+test('被截断、没有结束行的私钥块从 BEGIN 起整体脱敏', function () {
+    $text = 'prefix -----BEGIN '.'PRIVATE KEY-----'."\nZmFrZS1ib2R5";
+
+    expect(LogScrubber::scrub(['content' => $text])['content'])->toBe('prefix ******');
+});
+
+test('纯文本响应里的私钥经 scrubResponse 包装后同样脱敏', function () {
+    $result = LogScrubber::scrubResponse(fakePem('RSA PRIVATE KEY'));
+
+    expect($result)->toBe(['content' => '******']);
+});
+
+test('部署命令里的令牌参数被脱敏，其余参数保留', function () {
+    $command = 'curl -fsSL https://example.com/install.sh | bash -s -- --url https://example.com --token abc123secret --order 42';
+
+    $result = LogScrubber::scrub(['data' => ['command' => $command]]);
+
+    expect($result['data']['command'])->toBe(
+        'curl -fsSL https://example.com/install.sh | bash -s -- --url https://example.com --token ****** --order 42'
+    );
+});
+
+test('等号形式的命令行令牌参数也被脱敏', function () {
+    $result = LogScrubber::scrub(['message' => 'run deploy --api-key=abc123secret --dry-run']);
+
+    expect($result['message'])->toBe('run deploy --api-key=****** --dry-run');
+});
+
+test('文本里 URL 的敏感查询参数被脱敏，业务参数保留', function () {
+    $text = 'callback https://example.com/hook?order=42&token=abc123secret&access%5Ftoken=xyz789 failed';
+
+    $result = LogScrubber::scrub(['error' => $text]);
+
+    expect($result['error'])->toBe('callback https://example.com/hook?order=42&token=******&access%5Ftoken=****** failed');
+});
+
+test('不含凭据的普通文本与证书原样保留', function () {
+    $data = [
+        'message' => 'order 42 issued, see https://example.com/order?id=42 --verbose',
+        'cert_chain' => ['items' => [fakePem('CERTIFICATE')]],
+        'note' => '',
+    ];
+
+    expect(LogScrubber::scrub($data))->toBe($data);
+});

@@ -19,6 +19,9 @@ class VerifyUtil
 {
     use ApiResponseStatic;
 
+    /** 本地读取 DCV 验证文件时最多接收的字节数 */
+    private const LOCAL_VALIDATION_BODY_LIMIT = 8192;
+
     /**
      * 获取验证工具URLs
      */
@@ -307,7 +310,7 @@ class VerifyUtil
                     continue;
                 }
 
-                $actual = self::readLimitedBody($response->toPsrResponse()->getBody(), 8192);
+                $actual = self::readLimitedBody($response->toPsrResponse()->getBody(), self::LOCAL_VALIDATION_BODY_LIMIT);
                 if ($actual === null) {
                     continue;
                 }
@@ -353,8 +356,8 @@ class VerifyUtil
     }
 
     /**
-     * 校验 DCV URL 并生成请求选项。域名解析结果必须全部为公网地址；有 curl 时固定首个已校验 IP，
-     * 缩小 DNS 重绑定窗口。禁止重定向，避免公网 URL 302 到内网。
+     * 校验 DCV URL 并生成请求选项。域名的 A 记录必须全部为公网地址，连接固定到第一个已检查的 IP
+     * （curl 不再自行解析，DNS 重绑定和 AAAA 记录都换不掉对端）。禁止重定向，避免公网 URL 302 到内网。
      */
     private static function publicValidationRequestOptions(string $url, string $domain, string $method): ?array
     {
@@ -377,12 +380,17 @@ class VerifyUtil
             return null;
         }
 
-        if (filter_var($host, FILTER_VALIDATE_IP)) {
-            return IpUtil::isPrivateOrReserved($host) ? null : ['allow_redirects' => false, 'stream' => true];
+        // 地址固定只对 curl 生效；没有 curl 扩展时无法保证连到已检查的 IP，直接判定不可验证
+        if (! defined('CURLOPT_XFERINFOFUNCTION')) {
+            return null;
         }
 
-        $addresses = gethostbynamel($host);
-        if ($addresses === false || $addresses === []) {
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            return IpUtil::isPrivateOrReserved($host) ? null : self::boundedCurlOptions([]);
+        }
+
+        $addresses = app(DnsResolver::class)->ipv4Addresses($host);
+        if ($addresses === []) {
             return null;
         }
 
@@ -392,12 +400,26 @@ class VerifyUtil
             }
         }
 
-        $options = ['allow_redirects' => false, 'stream' => true];
-        if (defined('CURLOPT_RESOLVE')) {
-            $options['curl'] = [CURLOPT_RESOLVE => ["{$host}:{$port}:{$addresses[0]}"]];
-        }
+        // 连接固定到已检查的第一个 IP：curl 不再自行解析域名（含 AAAA 记录），DNS 重绑定落空
+        return self::boundedCurlOptions([CURLOPT_RESOLVE => ["{$host}:{$port}:{$addresses[0]}"]]);
+    }
 
-        return $options;
+    /**
+     * 本地 DCV 请求的 Guzzle 选项：禁止重定向，并保证走 curl。
+     *
+     * 不能用 `stream => true`：Guzzle 会把流式请求交给 PHP 流处理器，CURLOPT_RESOLVE 等 curl 选项被
+     * 静默忽略，地址固定形同虚设。响应大小改由 curl 进度回调控制，下载超过上限立即中断，
+     * 与原来“最多读 8KB”的限制一致。
+     *
+     * @param  array<int, mixed>  $curl
+     * @return array<string, mixed>
+     */
+    private static function boundedCurlOptions(array $curl): array
+    {
+        $curl[CURLOPT_NOPROGRESS] = false;
+        $curl[CURLOPT_XFERINFOFUNCTION] = static fn ($handle, int $downloadTotal, int $downloaded): int => $downloaded > self::LOCAL_VALIDATION_BODY_LIMIT ? 1 : 0;
+
+        return ['allow_redirects' => false, 'curl' => $curl];
     }
 
     private static function normalizeValidationFileContent(string $content): string

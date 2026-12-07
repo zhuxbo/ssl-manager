@@ -26,6 +26,8 @@ class RechargeController extends BaseController
     public function handle(Request $request): void
     {
         $tid = $request->input('tid');
+        // 订单号只按字符串查询：JSON 整数会触发 MySQL 文本转数字比较，匹配到别人的平台订单
+        $tid = is_scalar($tid) ? (string) $tid : '';
 
         if (empty($tid)) {
             $this->error('订单号不能为空');

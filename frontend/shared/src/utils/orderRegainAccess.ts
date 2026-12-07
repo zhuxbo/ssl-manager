@@ -21,7 +21,7 @@ export function canRegainOrderAccess(order: any): boolean {
   ) {
     return false;
   }
-  // 管理端返回 api_id，无上游订单号时不展示；用户端隐藏 api_id，跳过该项判断。
+  // 返回了 api_id 时（管理端与会员端都会返回），无上游订单号就不展示；未返回则跳过该项判断。
   if (Object.prototype.hasOwnProperty.call(cert, "api_id")) {
     return !!cert.api_id;
   }

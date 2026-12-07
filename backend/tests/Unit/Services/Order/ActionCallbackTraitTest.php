@@ -1,6 +1,7 @@
 <?php
 
 use App\Exceptions\ApiResponseException;
+use App\Services\Delegation\DnsResolver;
 use App\Services\Order\Traits\ActionCallbackTrait;
 use App\Traits\ApiResponse;
 use App\Utils\IpUtil;
@@ -165,4 +166,100 @@ test('callback 临时传输失败转换为固定简洁业务错误', function ()
     } finally {
         Sleep::fake(false);
     }
+});
+
+// ==================== 连接固定到检查过的 IP（防 DNS 重绑定 / AAAA 绕过） ====================
+
+/**
+ * 把 DNS 解析换成固定答案，测试不访问真实 DNS。
+ *
+ * @param  array<string, list<string>>  $answers  主机名 => A 记录
+ */
+function stubCallbackDns(array $answers): void
+{
+    app()->instance(DnsResolver::class, new class($answers) extends DnsResolver
+    {
+        public function __construct(private readonly array $answers) {}
+
+        public function ipv4Addresses(string $host): array
+        {
+            return $this->answers[$host] ?? [];
+        }
+    });
+}
+
+function invokeResolveCallbackTarget(string $url): ?array
+{
+    $harness = new class
+    {
+        use ActionCallbackTrait;
+    };
+
+    return (new ReflectionMethod($harness, 'resolveCallbackTarget'))->invoke($harness, $url);
+}
+
+test('resolveCallbackTarget 返回检查过的公网 IP 与端口', function (string $url, array $expected) {
+    stubCallbackDns(['hook.example.com' => ['8.8.8.8', '1.1.1.1']]);
+
+    expect(invokeResolveCallbackTarget($url))->toBe($expected);
+})->with([
+    'https 默认端口' => ['https://hook.example.com/notify', ['host' => 'hook.example.com', 'port' => 443, 'ip' => '8.8.8.8']],
+    'http 默认端口' => ['http://hook.example.com/notify', ['host' => 'hook.example.com', 'port' => 80, 'ip' => '8.8.8.8']],
+    '显式端口' => ['https://hook.example.com:8443/notify', ['host' => 'hook.example.com', 'port' => 8443, 'ip' => '8.8.8.8']],
+    'IP 字面量' => ['https://1.1.1.1/notify', ['host' => '1.1.1.1', 'port' => 443, 'ip' => '1.1.1.1']],
+]);
+
+test('resolveCallbackTarget 域名解析到内网或解析失败时拒绝', function (array $answers) {
+    stubCallbackDns($answers);
+
+    expect(invokeResolveCallbackTarget('https://hook.example.com/notify'))->toBeNull()
+        ->and(invokeIsPrivateUrl('https://hook.example.com/notify'))->toBeTrue();
+})->with([
+    '解析到 loopback' => [['hook.example.com' => ['127.0.0.1']]],
+    '解析到云元数据' => [['hook.example.com' => ['169.254.169.254']]],
+    '无 A 记录' => [[]],
+]);
+
+test('postCallback 把域名连接固定到检查过的 IP，重试也一样', function () {
+    $captured = [];
+    Http::fake(function ($request, array $options) use (&$captured) {
+        $captured[] = $options['curl'][CURLOPT_RESOLVE] ?? null;
+
+        return count($captured) === 1
+            ? Http::response('busy', 503)
+            : Http::response('ok', 200);
+    });
+    Sleep::fake();
+
+    $harness = new class
+    {
+        use ActionCallbackTrait;
+    };
+    $target = ['host' => 'hook.example.com', 'port' => 443, 'ip' => '8.8.8.8'];
+
+    $response = (new ReflectionMethod($harness, 'postCallback'))
+        ->invoke($harness, 'https://hook.example.com/notify', ['id' => 1], $target);
+
+    expect($response->status())->toBe(200)
+        ->and($captured)->toHaveCount(2)
+        ->and($captured)->each->toBe(['hook.example.com:443:8.8.8.8']);
+});
+
+test('postCallback 回调地址是 IP 字面量时不额外固定解析', function () {
+    $captured = [];
+    Http::fake(function ($request, array $options) use (&$captured) {
+        $captured[] = $options['curl'][CURLOPT_RESOLVE] ?? null;
+
+        return Http::response('ok', 200);
+    });
+
+    $harness = new class
+    {
+        use ActionCallbackTrait;
+    };
+
+    (new ReflectionMethod($harness, 'postCallback'))
+        ->invoke($harness, 'https://1.1.1.1/notify', ['id' => 1], ['host' => '1.1.1.1', 'port' => 443, 'ip' => '1.1.1.1']);
+
+    expect($captured)->toBe([null]);
 });

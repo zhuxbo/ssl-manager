@@ -123,7 +123,13 @@ class SettingController extends BaseController
     // 删除 Deploy Token
     public function deleteDeployToken(): void
     {
-        DeployToken::where('user_id', $this->guard->id())->delete();
+        // 只删启用中的：被管理员禁用的令牌若能删除，会员再新建一个（默认启用）就绕过了禁用
+        DeployToken::where('user_id', $this->guard->id())->where('status', 1)->delete();
+
+        if (DeployToken::where('user_id', $this->guard->id())->exists()) {
+            $this->error('部署令牌已被管理员禁用，不能删除');
+        }
+
         $this->success();
     }
 

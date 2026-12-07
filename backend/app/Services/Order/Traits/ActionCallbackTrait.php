@@ -6,6 +6,7 @@ namespace App\Services\Order\Traits;
 
 use App\Models\Callback;
 use App\Models\Order;
+use App\Services\Delegation\DnsResolver;
 use App\Utils\IpUtil;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
@@ -36,24 +37,40 @@ trait ActionCallbackTrait
      */
     private function isPrivateUrl(string $url): bool
     {
+        return $this->resolveCallbackTarget($url) === null;
+    }
+
+    /**
+     * 解析回调地址，返回本次请求要固定连接的 IP。
+     *
+     * 检查和连接必须是同一个地址：只检查 A 记录、再让 curl 自己重新解析的话，中间可以被 DNS 重绑定，
+     * 或被 AAAA 记录（::1、内网 IPv6）换成内网地址。私网/保留段与解析失败一律返回 null（fail-closed）。
+     *
+     * @return array{host: string, port: int, ip: string}|null
+     */
+    private function resolveCallbackTarget(string $url): ?array
+    {
         $host = parse_url($url, PHP_URL_HOST);
         if (! $host) {
-            return true;
+            return null;
         }
 
         // IPv6 字面量 host 形如 [::1]
         $host = trim($host, '[]');
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        $port = (int) (parse_url($url, PHP_URL_PORT) ?: ($scheme === 'https' ? 443 : 80));
+
         if (filter_var($host, FILTER_VALIDATE_IP)) {
-            return IpUtil::isPrivateOrReserved($host);
+            return IpUtil::isPrivateOrReserved($host) ? null : ['host' => $host, 'port' => $port, 'ip' => $host];
         }
 
-        $ip = gethostbyname($host);
-        // gethostbyname 解析失败时返回原始主机名
-        if ($ip === $host || ! filter_var($ip, FILTER_VALIDATE_IP)) {
-            return true;
+        // 与原 gethostbyname 一致取第一条 A 记录；连接随后被固定到它，其余记录不会被用到
+        $ip = app(DnsResolver::class)->ipv4Addresses($host)[0] ?? null;
+        if ($ip === null || IpUtil::isPrivateOrReserved($ip)) {
+            return null;
         }
 
-        return IpUtil::isPrivateOrReserved($ip);
+        return ['host' => $host, 'port' => $port, 'ip' => $ip];
     }
 
     public function callback(int $orderId): void
@@ -75,8 +92,9 @@ trait ActionCallbackTrait
             $this->error('用户未启用回调');
         }
 
-        // SSRF 防护：检查回调 URL 是否指向私有/内网地址
-        if ($this->isPrivateUrl($callback->url)) {
+        // SSRF 防护：检查回调 URL 是否指向私有/内网地址，并把检查过的 IP 固定为实际连接地址
+        $target = $this->resolveCallbackTarget($callback->url);
+        if ($target === null) {
             $this->error('回调地址不允许指向内网');
         }
 
@@ -86,7 +104,7 @@ trait ActionCallbackTrait
         $response = $this->postCallback($callback->url, [
             'id' => $orderId,
             'token' => $callback->token,
-        ]);
+        ], $target);
 
         $httpCode = $response->status();
 
@@ -185,14 +203,24 @@ trait ActionCallbackTrait
         return 'unknown';
     }
 
-    private function postCallback(string $url, array $data): Response
+    /**
+     * @param  array{host: string, port: int, ip: string}|null  $target  resolveCallbackTarget 的结果
+     */
+    private function postCallback(string $url, array $data, ?array $target = null): Response
     {
         $startedAt = hrtime(true);
         $attempts = 0;
         $this->callbackResponseMetadata = [];
 
+        // 域名回调把连接固定到已检查的 IP（重试同样生效）：curl 不再自行解析，DNS 重绑定和 AAAA 记录都换不掉对端。
+        // IP 字面量本身就是对端，无需固定。
+        $pinned = $target !== null && $target['host'] !== $target['ip']
+            ? ['curl' => [CURLOPT_RESOLVE => [$target['host'].':'.$target['port'].':'.$target['ip']]]]
+            : [];
+
         try {
             $response = Http::asForm()
+                ->withOptions($pinned)
                 ->timeout(self::CALLBACK_REQUEST_TIMEOUT_SECONDS)
                 ->connectTimeout(self::CALLBACK_CONNECT_TIMEOUT_SECONDS)
                 // 初始 URL 已做公网校验；禁止跟随重定向，防止对方 30x 跳转到内网绕过 SSRF 防线。

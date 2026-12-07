@@ -159,6 +159,29 @@ test('管理员可以直接登录用户', function () {
     $response->assertJsonStructure(['data' => ['access_token', 'direct_login_url']]);
 });
 
+test('代登录链接把访问令牌放在 # 片段里，不放进查询参数', function () {
+    $user = User::factory()->create();
+    $group = SettingGroup::factory()->create(['name' => 'site']);
+    Setting::factory()->create([
+        'group_id' => $group->id,
+        'key' => 'url',
+        'value' => 'https://example.com/',
+        'type' => 'string',
+    ]);
+
+    $response = $this->actingAsAdmin($this->admin)->postJson('/api/admin/user/direct-login', [
+        'user_id' => $user->id,
+    ]);
+
+    $response->assertOk()->assertJson(['code' => 1]);
+    $token = $response->json('data.access_token');
+    $url = $response->json('data.direct_login_url');
+
+    // 片段不会随请求发给服务器，也不会写进访问日志
+    expect($url)->toBe('https://example.com/user/login#auto_token='.$token)
+        ->and(parse_url($url, PHP_URL_QUERY))->toBeNull();
+});
+
 test('管理员可以创建用户并发送通知', function () {
     $this->mockSmtp();
     UserLevel::factory()->create(['code' => 'platinum', 'name' => '铂金会员']);

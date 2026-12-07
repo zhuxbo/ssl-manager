@@ -51,9 +51,17 @@ const ruleForm = reactive({
   password: ""
 });
 
+// 管理员代登录的令牌放在 # 片段里（片段不会发给服务器，不进访问日志）；兼容旧链接的 ?auto_token=
+const readAutoToken = (): string => {
+  const fromHash = new URLSearchParams(route.hash.replace(/^#/, "")).get(
+    "auto_token"
+  );
+  return fromHash || (route.query.auto_token as string) || "";
+};
+
 // 自动token登录功能
 const handleAutoTokenLogin = async () => {
-  const autoToken = route.query.auto_token as string;
+  const autoToken = readAutoToken();
 
   if (autoToken) {
     loading.value = true;
@@ -94,13 +102,14 @@ const handleAutoTokenLogin = async () => {
       usePermissionStoreHook().handleWholeMenus([]);
       addPathMatch();
 
-      // 移除URL中的auto_token参数
+      // 移除URL中的auto_token参数（查询参数和 # 片段都清掉）
       const cleanQuery = { ...route.query };
       delete cleanQuery.auto_token;
 
       await router.replace({
         path: route.path,
-        query: cleanQuery
+        query: cleanQuery,
+        hash: ""
       });
 
       // 跳转到主页
