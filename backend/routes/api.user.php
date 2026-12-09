@@ -93,6 +93,7 @@ Route::middleware('api.user')->group(function () {
         Route::post('batch-commit', [OrderController::class, 'batchCommit']);
         Route::post('batch-revalidate', [OrderController::class, 'batchRevalidate']);
         Route::post('batch-sync', [OrderController::class, 'batchSync']);
+        Route::post('batch-reissue', [OrderController::class, 'batchReissue']);
         Route::post('batch-commit-cancel', [OrderController::class, 'batchCommitCancel']);
         Route::post('batch-revoke-cancel', [OrderController::class, 'batchRevokeCancel']);
         Route::patch('auto-settings/{id}', [OrderController::class, 'updateAutoSettings'])->where('id', '[0-9]+');

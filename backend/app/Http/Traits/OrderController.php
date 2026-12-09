@@ -202,6 +202,22 @@ trait OrderController
     }
 
     /**
+     * 批量重签的订单渠道（admin / web），由使用方控制器声明
+     */
+    abstract protected function batchReissueChannel(): string;
+
+    /**
+     * 批量重签
+     *
+     * @throws Throwable
+     */
+    public function batchReissue(GetIdsRequest $request): void
+    {
+        $validated = $request->validated();
+        $this->action->batchReissue($validated['ids'], $this->batchReissueChannel());
+    }
+
+    /**
      * 更新订单自动续费/重签设置
      */
     public function updateAutoSettings(int $id): void

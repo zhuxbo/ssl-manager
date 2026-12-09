@@ -279,6 +279,14 @@ class OrderController extends BaseController
     }
 
     /**
+     * 批量重签的订单渠道
+     */
+    protected function batchReissueChannel(): string
+    {
+        return 'admin';
+    }
+
+    /**
      * 转移
      *
      * @throws Throwable

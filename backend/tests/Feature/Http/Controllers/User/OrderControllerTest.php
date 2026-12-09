@@ -1177,3 +1177,39 @@ test('用户可重试自己的取消任务且不能重试他人订单', function
         Queue::assertNothingPushed();
     }
 })->with([true, false]);
+
+test('会员批量重签仅处理自己的订单', function () {
+    $user = User::factory()->withBalance('1000.00')->create();
+    $otherUser = User::factory()->create();
+    $product = Product::factory()->create();
+    ensureOrderProductPrice($product);
+
+    $order = Order::factory()->create(['user_id' => $user->id, 'product_id' => $product->id]);
+    $cert = Cert::factory()->active()->create(['order_id' => $order->id, 'alternative_names' => 'mine.example.com']);
+    $order->update(['latest_cert_id' => $cert->id]);
+
+    $otherOrder = Order::factory()->create(['user_id' => $otherUser->id, 'product_id' => $product->id]);
+    $otherCert = Cert::factory()->active()->create(['order_id' => $otherOrder->id]);
+    $otherOrder->update(['latest_cert_id' => $otherCert->id]);
+
+    $this->mockSdk();
+
+    $response = $this->actingAsUser($user)
+        ->postJson('/api/order/batch-reissue', ['ids' => [$order->id, $otherOrder->id]])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    $newCert = Cert::withoutGlobalScopes()->find($order->fresh()->latest_cert_id);
+
+    expect(array_map('intval', $response->json('data.succeeded')))->toBe([$order->id])
+        ->and($cert->fresh()->status)->toBe('reissued')
+        ->and($newCert->channel)->toBe('web')
+        ->and($newCert->status)->toBe('pending')
+        ->and($newCert->alternative_names)->toBe('mine.example.com')
+        ->and(Cert::withoutGlobalScopes()->find($otherCert->id)->status)->toBe('active');
+});
+
+test('未认证请求无法调用会员批量重签', function () {
+    $this->postJson('/api/order/batch-reissue', ['ids' => [1]])
+        ->assertUnauthorized();
+});

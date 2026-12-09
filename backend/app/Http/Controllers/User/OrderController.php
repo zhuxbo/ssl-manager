@@ -332,6 +332,14 @@ class OrderController extends BaseController
     }
 
     /**
+     * 批量重签的订单渠道
+     */
+    protected function batchReissueChannel(): string
+    {
+        return 'web';
+    }
+
+    /**
      * 上传验证文档
      */
     public function uploadDocument(Request $request, int $id): void
