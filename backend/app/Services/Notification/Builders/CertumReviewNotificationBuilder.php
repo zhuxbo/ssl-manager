@@ -14,7 +14,6 @@ final class CertumReviewNotificationBuilder
         return match ($type) {
             'accepted' => 'certum_materials_accepted',
             'supplement_required' => 'certum_materials_required',
-            'supplement_resolved' => 'certum_supplement_resolved',
             'rejected' => 'certum_application_rejected',
             'retracted' => 'certum_review_retracted',
             'validation_email_sent' => 'certum_validation_email_sent',

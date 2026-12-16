@@ -618,14 +618,58 @@ class CertumReviewPullTest extends TestCase
             ['supplement_required', '请补交地址证明。'],
             ['rejected', '忽略上游拒绝文案', '本次证书申请已被拒绝'],
             ['accepted', '忽略上游受理文案', '已受理'],
-            ['supplement_resolved', '忽略上游解除文案', '补件要求已解除'],
             ['validation_email_sent', 'Certum 已向 someone@example.com 发送验证邮件，请查收并直接回复该邮件完成验证。'],
             ['verification_passed', 'Certum 已完成验证，证书即将签发。'],
         ];
     }
 
-    #[DataProvider('reviewProgressTypes')]
-    public function test_review_progress_rechecks_current_certificate_and_template_status(string $type, string $code, string $timelineText): void
+    public function test_supplement_resolution_advances_the_stream_without_notifying(): void
+    {
+        $this->freezeTime();
+        $this->setReviewUpstream();
+        $user = $this->createTestUser();
+        $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
+        $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
+        $items = $this->withReviewTarget(self::event($cert->refer_id, ['type' => 'supplement_resolved']));
+        $resolved = $items[1];
+        $items[] = self::event($cert->refer_id, [
+            'type' => 'accepted', 'event_id' => (string) Str::uuid(), 'seq' => 3, 'order_seq' => 3,
+        ]);
+        Queue::fake();
+        Http::fake(['*/review-events?*' => Http::response(self::progressPage($items))]);
+        $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
+        $this->assertDatabaseHas('certum_review_cursors', ['local_order_id' => $order->id, 'after' => 3]);
+        $this->assertDatabaseHas('certum_review_inbox', [
+            'event_id' => $resolved['event_id'], 'order_seq' => 2, 'status' => 'projected', 'notify' => false,
+        ]);
+        $this->assertDatabaseMissing('certum_review_notifications', ['event_id' => $resolved['event_id']]);
+        $this->assertDatabaseHas('certum_review_notifications', ['event_id' => $items[2]['event_id'], 'channel' => 'mail']);
+
+        // 旧版已投影且仍在等待模板的解除通知也应收口，不再尝试发送。
+        $inbox = DB::table('certum_review_inbox')->where('event_id', $resolved['event_id']);
+        $inbox->update(['notify' => true]);
+        $deliveryId = DB::table('certum_review_notifications')->insertGetId([
+            'inbox_id' => $inbox->value('id'), 'origin_id' => $resolved['origin_id'], 'event_id' => $resolved['event_id'],
+            'user_id' => $user->id, 'channel' => 'mail', 'destination_id' => $user->id,
+            'destination_sha256' => hash('sha256', $user->email), 'delivery_key' => str_repeat('a', 64),
+            'status' => 'waiting_template', 'created_at' => now('UTC'),
+        ]);
+        app(ReviewDelivery::class)->run($deliveryId);
+        $this->assertDatabaseHas('certum_review_notifications', ['id' => $deliveryId, 'status' => 'skipped_inactive']);
+        $this->assertSame(0, $user->notifications()->count());
+
+        $this->getJson('/api/v2/review-events?order_id='.$order->id, ['Authorization' => 'Bearer '.ApiToken::createToken($user->id)])
+            ->assertOk()->assertJsonPath('data.next_after', 3)
+            ->assertJsonPath('data.items.1.event_id', $resolved['event_id'])
+            ->assertJsonPath('data.items.1.target_event_id', $items[0]['event_id'])
+            ->assertJsonPath('data.items.1.notify', false)
+            ->assertJsonPath('data.items.2.notify', true);
+        $this->actingAsUser($user)->getJson('/api/order/certum-review-timeline/'.$order->id)
+            ->assertOk()->assertJsonPath('data.items.0.type', 'supplement_required')
+            ->assertJsonPath('data.items.0.state', 'resolved');
+    }
+
+    public function test_acceptance_rechecks_current_certificate_and_template_status(): void
     {
         $this->freezeTime();
         $this->setReviewUpstream();
@@ -633,11 +677,9 @@ class CertumReviewPullTest extends TestCase
         $user = $this->createTestUser();
         $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
         $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
-        $items = $this->withReviewTarget(self::event($cert->refer_id, ['type' => $type]));
-        $eventIndex = count($items) - 1;
-        $event = $items[$eventIndex];
+        $event = self::event($cert->refer_id, ['type' => 'accepted']);
         Queue::fake();
-        Http::fake(['*/review-events?*' => Http::response(self::progressPage($items))]);
+        Http::fake(['*/review-events?*' => Http::response(self::progressPage([$event]))]);
         $this->assertSame('done', app(ReviewPull::class)->page($order->id, 82));
         $deliveryId = DB::table('certum_review_notifications')->where('event_id', $event['event_id'])->where('channel', 'mail')->value('id');
         $this->assertNotNull($deliveryId);
@@ -645,16 +687,16 @@ class CertumReviewPullTest extends TestCase
         $token = ApiToken::createToken($user->id);
         $feed = fn () => $this->getJson('/api/v2/review-events?order_id='.$order->id, ['Authorization' => 'Bearer '.$token])->assertOk();
         $cert->update(['status' => 'approving']);
-        $feed()->assertJsonPath("data.items.$eventIndex.notify", true);
+        $feed()->assertJsonPath('data.items.0.notify', true);
         $this->actingAsUser($user)->getJson('/api/order/certum-review-timeline/'.$order->id)
-            ->assertOk()->assertJsonPath("data.items.$eventIndex.type", $type)
-            ->assertJsonPath("data.items.$eventIndex.customer_text", $timelineText);
+            ->assertOk()->assertJsonPath('data.items.0.type', 'accepted')
+            ->assertJsonPath('data.items.0.customer_text', '材料已审核并提交 CA');
 
         // 审核进度邮件不提供用户侧独立开关，由管理员模板状态控制。
         $this->getJson('/api/setting/notification-preferences')->assertOk()
-            ->assertJsonMissingPath("data.$code");
-        NotificationTemplate::where('code', $code)->firstOrFail()->update(['status' => 0]);
-        $feed()->assertJsonPath("data.items.$eventIndex.notify", true);
+            ->assertJsonMissingPath('data.certum_materials_accepted');
+        NotificationTemplate::where('code', 'certum_materials_accepted')->firstOrFail()->update(['status' => 0]);
+        $feed()->assertJsonPath('data.items.0.notify', true);
         app(ReviewDelivery::class)->run($deliveryId);
         $this->assertDatabaseHas('certum_review_notifications', ['id' => $deliveryId, 'status' => 'skipped_template_disabled']);
         $this->assertSame(0, $user->notifications()->count());
@@ -700,6 +742,8 @@ class CertumReviewPullTest extends TestCase
             $this->assertSame('done', $pull->page($order->id, 82));
             $this->assertDatabaseHas('certum_review_inbox', ['event_id' => $eventId, 'status' => 'projected', 'notify' => false]);
             $this->assertDatabaseMissing('certum_review_notifications', ['event_id' => $eventId]);
+        } elseif ($type === 'supplement_resolved') {
+            $this->assertDatabaseMissing('certum_review_notifications', ['event_id' => $eventId]);
         } else {
             $deliveryId = DB::table('certum_review_notifications')->where('event_id', $eventId)->where('channel', 'mail')->value('id');
             $this->assertNotNull($deliveryId);
@@ -710,14 +754,6 @@ class CertumReviewPullTest extends TestCase
         $this->getJson('/api/v2/review-events?order_id='.$order->id, ['Authorization' => 'Bearer '.$token])
             ->assertOk()->assertJsonPath("data.items.$eventIndex.notify", false);
         $this->assertSame(0, $user->notifications()->count());
-    }
-
-    public static function reviewProgressTypes(): array
-    {
-        return [
-            ['accepted', 'certum_materials_accepted', '材料已审核并提交 CA'],
-            ['supplement_resolved', 'certum_supplement_resolved', '补件要求已解除'],
-        ];
     }
 
     public static function inactiveReviewProgress(): array

@@ -131,7 +131,7 @@ final class ReviewEvent
     public static function isNotifiableType(string $type): bool
     {
         return isset(self::NOTICE_FALLBACK_TEXTS[$type])
-            || in_array($type, ['accepted', 'supplement_required', 'supplement_resolved', 'rejected', 'retracted'], true);
+            || in_array($type, ['accepted', 'supplement_required', 'rejected', 'retracted'], true);
     }
 
     public static function shouldNotify(Order $order, stdClass $row, array $event): bool

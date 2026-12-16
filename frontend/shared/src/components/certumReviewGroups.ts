@@ -18,12 +18,14 @@ export function groupCertumReviews<
   Event extends {
     application_ref: string;
     current: boolean;
+    type?: string;
     time?: string | null;
   }
 >(events: Event[]): [string, Event[]][] {
   const grouped = new Map<string, Event[]>();
   // 接口按写入顺序升序返回；倒序遍历使同一时间的后写入事件排在前面。
   for (const event of [...events].reverse()) {
+    if (event.type === "supplement_resolved") continue;
     const application = grouped.get(event.application_ref) ?? [];
     application.push(event);
     grouped.set(event.application_ref, application);

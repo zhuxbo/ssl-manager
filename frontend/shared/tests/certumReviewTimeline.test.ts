@@ -173,6 +173,22 @@ test("跨页历史申请优先使用接口提供的整组最早时间，加载�
   assert.ok(!secondPageHtml.includes(historyRef));
 });
 
+test("补件解除只保留原要求的已解决标记，不影响受理与撤回", () => {
+  const application = { application_ref: "current", current: true };
+  const required = {
+    ...application,
+    type: "supplement_required",
+    state: "resolved"
+  };
+  const resolved = { ...application, type: "supplement_resolved" };
+  const accepted = { ...application, type: "accepted" };
+  const retracted = { ...application, type: "retracted" };
+  assert.deepEqual(
+    groupCertumReviews([required, accepted, resolved, retracted]),
+    [["current", [retracted, accepted, required]]]
+  );
+});
+
 test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字符", async () => {
   const file = new URL(
     "../src/components/CertumReviewTimeline.vue",
@@ -254,7 +270,7 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
       application_ref: currentRef,
       current: true,
       type: "supplement_required",
-      state: null,
+      state: "resolved",
       time: "2026-11-27T14:35:55Z",
       customer_text: "1. 请补交营业执照\n2. 请补交 <script>alert(1)</script>",
       historical: false
@@ -306,7 +322,8 @@ test("时间线隐藏申请标识、按行渲染补件要求且转义特殊字�
   );
   assert.ok(!html.includes("<script>"));
   assert.match(html, /<strong>订单材料已受理<\/strong>.*材料已审核并提交 CA/s);
-  assert.match(html, /<strong>补件要求已解除<\/strong>.*补件要求已解除/s);
+  assert.doesNotMatch(html, /补件要求已解除/);
+  assert.match(html, /<strong>要求补件<\/strong>\s*<span>已解决<\/span>/);
   assert.match(
     html,
     /<strong>验证邮件已发送<\/strong>[\s\S]*?直接回复该邮件完成验证。/

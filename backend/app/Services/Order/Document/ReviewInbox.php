@@ -17,7 +17,8 @@ final class ReviewInbox
     // Called with the order row locked. Replays preserve the existing mapping and projection.
     public function store(Order $order, string $source, int $upstream, array $event, string $instance, string $connectedAt, bool $historical): void
     {
-        $event['notify'] = $event['notify'] && ReviewEvent::withinNotificationWindow($event);
+        $event['notify'] = $event['notify'] && ReviewEvent::isNotifiableType($event['type'])
+            && ReviewEvent::withinNotificationWindow($event);
         $mail = ReviewEvent::isMailNotice($event['type']);
         $unbound = $mail ? 'mail_unbound' : 'unbound';
         $waiting = $mail ? 'mail_waiting' : 'waiting';
