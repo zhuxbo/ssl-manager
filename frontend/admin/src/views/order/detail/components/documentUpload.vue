@@ -83,7 +83,7 @@
       </el-table-column>
     </el-table>
 
-    <div style="display: flex; gap: 8px; margin-top: 8px">
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px">
       <el-button
         v-if="unsubmittedCount > 0"
         size="small"
@@ -101,6 +101,7 @@
       >
         上传文档
       </el-button>
+      <AuthorizationDownload :order="order" :disabled="!canUploadDocuments" />
     </div>
 
     <!-- 上传对话框 -->
@@ -259,6 +260,7 @@
 </template>
 
 <script setup lang="ts">
+import AuthorizationDownload from "@shared/components/AuthorizationDownload.vue";
 import { ref, inject, computed, onMounted, onUnmounted, watch } from "vue";
 import {
   uploadDocument,

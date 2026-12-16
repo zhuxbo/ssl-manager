@@ -408,7 +408,7 @@ class ApiController extends Controller
             'status',
         ];
 
-        $orderFields = ['latest_cert_id', 'organization', 'contact', 'period_from', 'period_till', 'review_note'];
+        $orderFields = ['latest_cert_id', 'organization', 'contact', 'period_from', 'period_till', 'review_note', 'organization_verified_until', 'applicant_verified_until'];
         $reviewCandidate = Product::query()->whereColumn('products.id', 'orders.product_id')->selectRaw('1');
         ReviewSource::candidates($reviewCandidate);
 

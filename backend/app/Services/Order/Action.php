@@ -41,6 +41,8 @@ use App\Services\Order\Utils\VerifyUtil;
 use App\Support\MutexLock;
 use App\Traits\ApiResponse;
 use App\Traits\RunsTaskMutationTransaction;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -57,6 +59,8 @@ class Action
     use ApiResponse;
     use MutexLock;
     use RunsTaskMutationTransaction;
+
+    private const REVIEW_FIELDS = ['review_note', 'organization_verified_until', 'applicant_verified_until'];
 
     protected mixed $api;
 
@@ -381,6 +385,8 @@ class Action
 
             $order->organization = $organization;
             $order->review_note = null;
+            $order->organization_verified_until = null;
+            $order->applicant_verified_until = null;
             $latestCert['order_id'] = $order->id;
             $latestCert['amount'] = $amount;
             $isFree = bccomp($amount, '0', 2) === 0;
@@ -816,14 +822,11 @@ class Action
                 $this->deleteTask($orderId, 'commit,sync,revalidate');
             }
 
-            // 旧申请的慢同步不得覆盖重签后的订单审核意见；缺字段兼容旧上游。
-            if ($lockedOrder && (int) $lockedOrder->latest_cert_id === (int) $cert->id
-                && array_key_exists('review_note', $data)) {
-                // 使用锁内快照判断脏字段，避免锁外原值为 null 时漏掉并发后的清空。
-                $lockedOrder->review_note = $data['review_note'];
-                $lockedOrder->save();
+            // 锁内判断当前申请，避免旧申请的慢同步覆盖重签后的审核信息。
+            if ($lockedOrder && (int) $lockedOrder->latest_cert_id === (int) $cert->id) {
+                $lockedOrder->fill($this->reviewAttributes($data))->save();
             }
-            unset($data['review_note']);
+            Arr::forget($data, self::REVIEW_FIELDS);
             $order->save();
             // 先把 issuer 落到模型，确保随后 update 触发 setIntermediateCertAttribute 时 issuer 已就位，
             // 非空 intermediate_cert 在本轮即写入 chains。fill 顺序不保证 issuer 早于 intermediate_cert，
@@ -863,6 +866,26 @@ class Action
 
         // 强制更新不返回提示（success 抛 ApiResponseException 须在事务闭包外）
         $force || $this->success();
+    }
+
+    // 缺字段兼容旧上游，显式 null 清空。先转换到本站时区，再写入不带时区的 DATETIME。
+    private function reviewAttributes(array $data): array
+    {
+        $attributes = Arr::only($data, self::REVIEW_FIELDS);
+        foreach (['organization_verified_until', 'applicant_verified_until'] as $field) {
+            if (! isset($attributes[$field])) {
+                continue;
+            }
+            $value = $attributes[$field];
+            if (Validator::make(['value' => $value], ['value' => 'required|date_format:Y-m-d\TH:i:sP,Y-m-d\TH:i:s\Z,Y-m-d H:i:s'])->fails()) {
+                unset($attributes[$field]);
+
+                continue;
+            }
+            $attributes[$field] = Carbon::parse($value)->setTimezone(config('app.timezone'));
+        }
+
+        return $attributes;
     }
 
     private function queueReviewPull(int $orderId, int $upstream, string $source): void
@@ -1801,10 +1824,10 @@ class Action
             // 更新 cert（合并上游数据 + 强制 status=cancelled + cancelled_at）
             $certData['status'] = 'cancelled';
             $certData['cancelled_at'] = now();
-            if ((int) $order->latest_cert_id === (int) $reviewCertId && array_key_exists('review_note', $certData)) {
-                $order->review_note = $certData['review_note'];
+            if ((int) $order->latest_cert_id === (int) $reviewCertId) {
+                $order->fill($this->reviewAttributes($certData));
             }
-            unset($certData['review_note']);
+            Arr::forget($certData, self::REVIEW_FIELDS);
             $cert->update($certData);
 
             // 记录取消时间

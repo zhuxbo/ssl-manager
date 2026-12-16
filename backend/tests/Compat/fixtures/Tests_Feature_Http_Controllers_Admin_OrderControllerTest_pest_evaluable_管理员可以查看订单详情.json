@@ -24,6 +24,8 @@
                     "purchased_wildcard_count": "integer",
                     "organization": "null",
                     "contact": "null",
+                    "organization_verified_until": "null",
+                    "applicant_verified_until": "null",
                     "review_note": "null",
                     "cancelled_at": "null",
                     "admin_remark": "string",

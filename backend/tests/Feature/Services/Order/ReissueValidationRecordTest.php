@@ -25,6 +25,8 @@ test('reissue 删除该订单旧的 DomainValidationRecord（恢复验证快档�
     $order = Order::factory()->create([
         'user_id' => $user->id,
         'product_id' => $product->id,
+        'organization_verified_until' => now()->addYear(),
+        'applicant_verified_until' => now()->addMonth(),
     ]);
     $cert = Cert::factory()->active()->create(['order_id' => $order->id]);
     $order->update(['latest_cert_id' => $cert->id]);
@@ -63,6 +65,10 @@ test('reissue 删除该订单旧的 DomainValidationRecord（恢复验证快档�
 
     // reissue 后本订单旧记录被删（事务内）
     expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeFalse();
+
+    $order->refresh();
+    expect($order->organization_verified_until)->toBeNull()
+        ->and($order->applicant_verified_until)->toBeNull();
 
     // 另一订单记录不受影响
     expect(DomainValidationRecord::where('id', $otherRecord->id)->exists())->toBeTrue();

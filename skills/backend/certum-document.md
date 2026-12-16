@@ -28,6 +28,11 @@ Certum（及 OV/EV 等非 DV 产品）的验证文档上传：用户/Admin 上�
 
 - `order_documents` 加 `content_hash`(sha256) + 唯一索引 `(order_id, content_hash)`。**纯接收端**实现 —— `uploadDocumentFromBase64` 对解码字节算 hash，同 order 同内容已存在则跳过（重试/重复推送幂等），唯一索引兜底并发竞态（catch `QueryException` errorInfo 1062）。**发送端/线协议不变**，旧版下游推到新接收端也能去重。Gateway 侧 `V2/ApiController::uploadDocument` 镜像同一逻辑（对端对称）。防止 Job 重试在上游产生重复行 → Certum 重复提交
 
+## 验证有效期和授权书
+
+- V2 `get` 以 `organization_verified_until` 和 `applicant_verified_until` 分别传递组织和联系人验证到期时间（带时区的 ISO 8601 或 `null`）。订单同步转换到本地时区后保存，支持 2038 年以后的日期。缺失或非法值保留，显式 `null` 清空。重签时清空，旧申请回包不得覆盖新申请。双端订单详情各自有值时显示，包括已过期时间。
+- 处理中的 Certum 非 DV 订单可从“上传文档”右侧下载授权书。确认时选择授权人职位（默认总经理），浏览器按下载日期、订单组织、联系人和证书类型生成中英文 PDF。联系人为被授权人，签字与盖章留给授权人。签章后拍照，以“授权文档”类型上传。
+
 ## 文档审核意见
 
 - 上游 V2 `get.review_note` 为纯文本或 `null`，同步到 `orders.review_note`（可空长文本，容纳完整文档问题与依据），不写入证书、文档 JSON 或申请参数。
