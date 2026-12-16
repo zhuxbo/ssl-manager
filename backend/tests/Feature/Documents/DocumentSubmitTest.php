@@ -3,12 +3,17 @@
 use App\Exceptions\ApiResponseException;
 use App\Jobs\SubmitDocumentJob;
 use App\Models\OrderDocument;
+use App\Services\LogBuffer;
 use App\Services\Order\Action;
 use App\Services\Order\Api\Api;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Contracts\Queue\Job as QueueJob;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -75,7 +80,7 @@ function makeDuplicateQueryException(int $errno): QueryException
 test('submitDocument 成功标记 submitted + submitted_at，清空 error', function () {
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct());
-    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'active']);
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
     $rel = writeDocFile();
     $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
 
@@ -93,10 +98,10 @@ test('submitDocument 成功标记 submitted + submitted_at，清空 error', func
     @unlink(storage_path("app/$rel"));
 });
 
-test('submitDocument 上游失败抛异常 + 记录 submit_error（触发 Job 重试）', function () {
+test('submitDocument 上游瞬态失败抛异常 + 记录 submit_error（触发 Job 重试）', function () {
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct());
-    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'active']);
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
     $rel = writeDocFile();
     $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
 
@@ -167,7 +172,7 @@ test('submitDocuments 为每个未提交文档派发 SubmitDocumentJob（afterCo
 
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct());
-    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'active']);
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
 
     newDoc($order->id, $user->id, ['type' => 'APPLICANT', 'content_hash' => hash('sha256', 'c0')]);
     newDoc($order->id, $user->id, ['type' => 'ORGANIZATION', 'content_hash' => hash('sha256', 'c1')]);
@@ -238,7 +243,13 @@ test('uploadDocument 文件上传：设置 content_hash + 按内容去重 + 自�
     expect($docs)->toHaveCount(1)
         ->and($docs->first()->content_hash)->toBe(hash('sha256', 'SAME-FILE-BYTES'));
 
-    // 首次创建转发 + 第二次去重命中（未提交）补转 → 共 2 次
+    // 首次创建转发已持有同文档唯一锁，队列未消化前的去重命中不再叠加重复 Job
+    Queue::assertPushed(SubmitDocumentJob::class, 1);
+
+    // 模拟前序 Job 结束释放唯一锁后，再次去重命中（未提交）仍可补转
+    (new UniqueLock(app(CacheRepository::class)))->release(new SubmitDocumentJob($docs->first()->id));
+    $f3 = UploadedFile::fake()->createWithContent('c.pdf', 'SAME-FILE-BYTES');
+    captureDocResponse(fn () => app(Action::class)->uploadDocument($order->id, $f3, 'ADDITIONAL', 'user'));
     Queue::assertPushed(SubmitDocumentJob::class, 2);
 
     @unlink(storage_path("app/{$docs->first()->file_path}"));
@@ -350,7 +361,7 @@ test('previewDocument：pdf 走 inline + CSP sandbox，xades 强制 attachment�
 test('submitDocument 上游调用抛异常时也记录 submit_error（observability）', function () {
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct());
-    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'active']);
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
     $rel = writeDocFile();
     $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
 
@@ -508,4 +519,354 @@ test('uploadDocumentFromBase64 并发唯一索引冲突(1062)：删孤儿文件�
         ->and(OrderDocument::where('order_id', $order->id)->count())->toBe(1);
     $dir = storage_path("app/verification/$order->id");
     expect(is_dir($dir) ? glob("$dir/*") : [])->toBeEmpty();
+});
+
+test('uploadDocumentFromBase64 单个订单超过份数或总大小上限时拒绝且不写文件', function (int $files, int $size) {
+    Queue::fake();
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+    $other = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($other, ['api_id' => 'UP124', 'status' => 'processing']);
+
+    $now = now();
+    OrderDocument::insert(array_map(fn (int $i) => [
+        'order_id' => $order->id,
+        'user_id' => $user->id,
+        'type' => 'APPLICANT',
+        'file_name' => "$i.pdf",
+        'file_path' => "verification/fixture/$i.pdf",
+        'file_size' => $size,
+        'content_hash' => hash('sha256', "DOC-$i"),
+        'uploaded_by' => 'api',
+        'submitted' => 1,
+        'created_at' => $now,
+        'updated_at' => $now,
+    ], range(1, $files)));
+
+    $upload = fn ($target, string $content) => captureDocResponse(
+        fn () => app(Action::class)->uploadDocumentFromBase64($target->id, 'APPLICANT', 'new.pdf', base64_encode($content))
+    );
+
+    expect($upload($order, 'BRAND-NEW'))->toMatchArray([
+        'code' => 0,
+        'msg' => 'Too many documents for this order, max 200 files or 500MB in total',
+    ])
+        ->and(is_dir(storage_path("app/verification/$order->id")))->toBeFalse()
+        // 已收过的内容重发仍按成功处理
+        ->and($upload($order, 'DOC-1')['code'])->toBe(1)
+        ->and(OrderDocument::where('order_id', $order->id)->count())->toBe($files)
+        // 不影响其他订单
+        ->and($upload($other, 'BRAND-NEW')['code'])->toBe(1);
+
+    $doc = OrderDocument::where('order_id', $other->id)->sole();
+    @unlink(storage_path("app/$doc->file_path"));
+    @rmdir(storage_path("app/verification/$other->id"));
+})->with([
+    '份数' => [200, 10],
+    '总大小' => [2, 250 * 1024 * 1024],
+]);
+
+test('uploadDocumentFromBase64 未到上限时照常接收', function () {
+    Queue::fake();
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+
+    $now = now();
+    OrderDocument::insert(array_map(fn (int $i) => [
+        'order_id' => $order->id,
+        'user_id' => $user->id,
+        'type' => 'APPLICANT',
+        'file_name' => "$i.pdf",
+        'file_path' => "verification/fixture/$i.pdf",
+        'file_size' => 1024 * 1024,
+        'content_hash' => hash('sha256', "DOC-$i"),
+        'uploaded_by' => 'api',
+        'submitted' => 1,
+        'created_at' => $now,
+        'updated_at' => $now,
+    ], range(1, 199)));
+
+    $res = captureDocResponse(
+        fn () => app(Action::class)->uploadDocumentFromBase64($order->id, 'APPLICANT', 'last.pdf', base64_encode('LAST'))
+    );
+    expect($res['code'])->toBe(1)
+        ->and(OrderDocument::where('order_id', $order->id)->count())->toBe(200);
+
+    $doc = OrderDocument::where('order_id', $order->id)->where('file_name', 'last.pdf')->sole();
+    @unlink(storage_path("app/$doc->file_path"));
+    @rmdir(storage_path("app/verification/$order->id"));
+});
+
+test('uploadDocument 单个订单超限时拒绝且重复内容仍幂等成功', function () {
+    Queue::fake();
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+
+    $now = now();
+    OrderDocument::insert(array_map(fn (int $i) => [
+        'order_id' => $order->id,
+        'user_id' => $user->id,
+        'type' => 'APPLICANT',
+        'file_name' => "$i.pdf",
+        'file_path' => "verification/fixture/$i.pdf",
+        'file_size' => 10,
+        'content_hash' => hash('sha256', "UI-DOC-$i"),
+        'uploaded_by' => 'user',
+        'submitted' => 1,
+        'created_at' => $now,
+        'updated_at' => $now,
+    ], range(1, 200)));
+
+    $freshFile = UploadedFile::fake()->createWithContent('new.pdf', 'BRAND-NEW-UI');
+    $rejected = captureDocResponse(
+        fn () => app(Action::class)->uploadDocument($order->id, $freshFile, 'APPLICANT', 'user')
+    );
+    expect($rejected['code'])->toBe(0)
+        ->and($rejected['msg'])->toContain('200')
+        ->and(is_dir(storage_path("app/verification/$order->id")))->toBeFalse();
+
+    $dupFile = UploadedFile::fake()->createWithContent('dup.pdf', 'UI-DOC-1');
+    $dedup = captureDocResponse(
+        fn () => app(Action::class)->uploadDocument($order->id, $dupFile, 'APPLICANT', 'user')
+    );
+    expect($dedup['code'])->toBe(1)
+        ->and(OrderDocument::where('order_id', $order->id)->count())->toBe(200);
+});
+
+// ==========================================
+// 终态止噪 / 确定性业务拒绝不重试 / 唯一锁防叠加 / 非末次 release
+// ==========================================
+
+test('submitDocuments 非 processing 状态直接拒绝且不入队', function (string $status) {
+    Queue::fake();
+
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => $status]);
+    newDoc($order->id, $user->id);
+
+    $res = captureDocResponse(fn () => app(Action::class)->submitDocuments($order->id));
+
+    expect($res['code'])->toBe(0)
+        ->and($res['msg'])->toBe('仅处理中状态可以提交文档');
+    Queue::assertNothingPushed();
+})->with(['active', 'cancelled', 'expired', 'reissued']);
+
+test('submitDocument 证书已非 processing 时永久终止：不调上游、不抛异常', function (string $status, string $expectedError) {
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => $status]);
+    $rel = writeDocFile();
+    $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldNotReceive('uploadDocument');
+
+    actionWithApi($api)->submitDocument($doc->id);
+
+    $doc->refresh();
+    expect($doc->submitted)->toBeFalse()
+        ->and($doc->submit_attempts)->toBe(0)
+        ->and($doc->submit_error)->toBe($expectedError);
+
+    @unlink(storage_path("app/$rel"));
+})->with([
+    '已签发' => ['active', '证书已签发，无需提交文档'],
+    '已取消' => ['cancelled', '仅处理中状态可以提交文档'],
+]);
+
+test('submitDocument 证书已签发时保留已有 submit_error，不覆盖更具体的上游原因', function () {
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'active']);
+    $rel = writeDocFile();
+    $doc = newDoc($order->id, $user->id, [
+        'file_path' => $rel,
+        'submit_attempts' => 1,
+        'submit_error' => '当前申请状态不允许新增资料',
+    ]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldNotReceive('uploadDocument');
+
+    actionWithApi($api)->submitDocument($doc->id);
+
+    $doc->refresh();
+    expect($doc->submit_attempts)->toBe(1)
+        ->and($doc->submit_error)->toBe('当前申请状态不允许新增资料');
+
+    @unlink(storage_path("app/$rel"));
+});
+
+test('submitDocument 无 api_id 且已终态（cancelled）时永久终止不重试', function () {
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => null, 'status' => 'cancelled']);
+    $rel = writeDocFile();
+    $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldNotReceive('uploadDocument');
+
+    actionWithApi($api)->submitDocument($doc->id);
+
+    expect($doc->refresh()->submit_error)->toBe('仅处理中状态可以提交文档')
+        ->and($doc->submit_attempts)->toBe(0);
+
+    @unlink(storage_path("app/$rel"));
+});
+
+test('submitDocument 上游确定性业务拒绝（如状态不允许新增资料）记错后直接返回，不抛异常重试', function (string $upstreamMsg) {
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+    $rel = writeDocFile();
+    $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('uploadDocument')->once()->andReturn(['code' => 0, 'msg' => $upstreamMsg]);
+
+    actionWithApi($api)->submitDocument($doc->id); // 不抛异常
+
+    $doc->refresh();
+    expect($doc->submitted)->toBeFalse()
+        ->and($doc->submit_attempts)->toBe(1)
+        ->and($doc->submit_error)->toBe($upstreamMsg);
+
+    @unlink(storage_path("app/$rel"));
+})->with([
+    'Gateway 锁审/已签发' => ['当前申请状态不允许新增资料'],
+    '上游非处理中' => ['仅处理中状态可以上传文档'],
+    '上游旧版已签发' => ['证书已签发，不能再上传文档'],
+    '格式不支持' => ['Unsupported file type'],
+]);
+
+test('uploadDocument 自动转发后立即手动 submitDocuments，同文档仅入队 1 个 SubmitDocumentJob（ShouldBeUnique）', function () {
+    Queue::fake();
+
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+
+    $file = UploadedFile::fake()->createWithContent('doc.pdf', 'UNIQUE-DOC');
+    captureDocResponse(fn () => app(Action::class)->uploadDocument($order->id, $file, 'APPLICANT', 'user'));
+    captureDocResponse(fn () => app(Action::class)->submitDocuments($order->id));
+
+    Queue::assertPushed(SubmitDocumentJob::class, 1);
+
+    $doc = OrderDocument::where('order_id', $order->id)->sole();
+    expect((new SubmitDocumentJob($doc->id))->uniqueVia())->toBe(Cache::store('runtime'));
+    @unlink(storage_path("app/$doc->file_path"));
+});
+
+test('SubmitDocumentJob 异步队列非末次瞬态失败走 release(backoff) 不抛异常，末次才抛异常落 failed_jobs', function () {
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+    $rel = writeDocFile();
+    $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('uploadDocument')->times(3)->andReturn(['code' => 0, 'msg' => '上游连接超时，请稍后重试']);
+    app()->instance(Api::class, $api);
+
+    // 第 1 次尝试：release(60)，不抛异常（不刷 error_logs）
+    $job1 = new SubmitDocumentJob($doc->id);
+    $queueJob1 = Mockery::mock(QueueJob::class);
+    $queueJob1->shouldReceive('attempts')->andReturn(1);
+    $queueJob1->shouldReceive('release')->once()->with(60);
+    $job1->setJob($queueJob1);
+    $job1->handle();
+
+    // 第 2 次尝试：release(300)，不抛异常
+    $job2 = new SubmitDocumentJob($doc->id);
+    $queueJob2 = Mockery::mock(QueueJob::class);
+    $queueJob2->shouldReceive('attempts')->andReturn(2);
+    $queueJob2->shouldReceive('release')->once()->with(300);
+    $job2->setJob($queueJob2);
+    $job2->handle();
+
+    // 第 5 次（末次）尝试：照抛 RuntimeException，交框架记 1 条 error_logs + failed_jobs
+    $job5 = new SubmitDocumentJob($doc->id);
+    $queueJob5 = Mockery::mock(QueueJob::class);
+    $queueJob5->shouldReceive('attempts')->andReturn(5);
+    $queueJob5->shouldNotReceive('release');
+    $job5->setJob($queueJob5);
+    expect(fn () => $job5->handle())->toThrow(RuntimeException::class, '上游连接超时，请稍后重试');
+
+    @unlink(storage_path("app/$rel"));
+});
+
+test('database 队列真实运行路径：确定性业务拒绝不重试、不写 error_logs/failed_jobs 且释放唯一锁', function () {
+    config(['queue.default' => 'database']);
+
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+    $rel = writeDocFile();
+    $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('uploadDocument')->once()->andReturn(['code' => 0, 'msg' => '当前申请状态不允许新增资料']);
+    app()->instance(Api::class, $api);
+
+    SubmitDocumentJob::dispatch($doc->id)->onQueue(config('queue.names.tasks'));
+    expect(DB::table('jobs')->count())->toBe(1);
+
+    $this->artisan('queue:work', [
+        'connection' => 'database',
+        '--queue' => config('queue.names.tasks'),
+        '--once' => true,
+    ])->assertSuccessful();
+    LogBuffer::flush();
+
+    expect(DB::table('jobs')->count())->toBe(0)
+        ->and(DB::table('failed_jobs')->count())->toBe(0)
+        ->and(DB::table('error_logs')->count())->toBe(0)
+        ->and($doc->refresh()->submit_attempts)->toBe(1)
+        ->and($doc->submit_error)->toBe('当前申请状态不允许新增资料');
+
+    // 结束后唯一锁已释放，可再次入队
+    SubmitDocumentJob::dispatch($doc->id)->onQueue(config('queue.names.tasks'));
+    expect(DB::table('jobs')->count())->toBe(1);
+
+    @unlink(storage_path("app/$rel"));
+});
+
+test('database 队列真实运行路径：瞬态失败 release(60) 期间保持唯一锁且不写 error_logs', function () {
+    config(['queue.default' => 'database']);
+
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct());
+    $this->createTestCert($order, ['api_id' => 'UP123', 'status' => 'processing']);
+    $rel = writeDocFile();
+    $doc = newDoc($order->id, $user->id, ['file_path' => $rel]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('uploadDocument')->once()->andReturn(['code' => 0, 'msg' => '上游连接超时，请稍后重试']);
+    app()->instance(Api::class, $api);
+
+    SubmitDocumentJob::dispatch($doc->id)->onQueue(config('queue.names.tasks'));
+
+    $this->artisan('queue:work', [
+        'connection' => 'database',
+        '--queue' => config('queue.names.tasks'),
+        '--once' => true,
+    ])->assertSuccessful();
+    LogBuffer::flush();
+
+    // 仍在队列中等待退避重试，且无 error_logs / failed_jobs
+    expect(DB::table('jobs')->count())->toBe(1)
+        ->and((int) DB::table('jobs')->value('attempts'))->toBe(1)
+        ->and(DB::table('failed_jobs')->count())->toBe(0)
+        ->and(DB::table('error_logs')->count())->toBe(0);
+
+    // 退避期间手动再次触发不会叠加第 2 个 Job
+    SubmitDocumentJob::dispatch($doc->id)->onQueue(config('queue.names.tasks'));
+    expect(DB::table('jobs')->count())->toBe(1);
+
+    @unlink(storage_path("app/$rel"));
 });

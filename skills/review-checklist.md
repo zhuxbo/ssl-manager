@@ -255,7 +255,7 @@ awk '/TaskJob::dispatch/ && $0 !~ /^[[:space:]]*(\/\/|\*|#)/ { stmt=$0; line=FNR
 免鉴权 / 自证端点、凭据回显、会话失效是安全审核反复命中的面,新增任何对外端点必逐项核对:
 
 - **免登录端点必挂限流**:免鉴权或凭弱组合自证(email / tid+email)的端点缺限流可被爆破 / 枚举 / 滥用。挂双维度限流(业务键防换 IP + IP 维度防轰炸),且**同插件 / 同模块多个路由文件逐个比对中间件栈**(对称性,见反模式 3) —— `0d91294` 就是 easy `invoice.php` 漏挂 `easy.throttle` 而 `api.php` 有。
-- **防账号枚举**:登录 / 重置 / 发码 validator 不用 `exists:users`,查无此人不走可区分分支(不抛"用户不存在");限流 key 归一化大小写 + 去空白(否则大小写变体分散绕过爆破限制)。
+- **防账号枚举**:登录 / 重置 / 发码 validator 不用 `exists:users`,查无此人不走可区分分支(不抛"用户不存在");限流 key 归一化大小写 + 去空白(否则大小写变体分散绕过爆破限制),并按数据库里实际存的账号取键(排序规则把全角、软连字符等写法也当成同一账号,只做大小写归一挡不住)。
 - **改密所有入口吊销旧会话**:每个写 `password` 的方法必须**同事务** bump `token_version` + `logout_at` + 删 refresh token —— `dc97990` 只修 `updatePassword`、漏 `resetPassword`(账号已失陷的高危入口),`76a2f58` 才补齐;第三例 `f9e44805`:Admin updatePassword **有**删 refresh token(deleteTokenByAdminId)但漏 bump token_version——部分吊销(缺三件套任一)= 等于没吊销,人肉 grep 看到"有吊销动作"即误判通过。已收敛 `User::revokeAllSessions` / `Admin::revokeAllSessions` 单点,改密/重置/全设备登出入口统一调用,禁止散落直写三件套。
 - **凭据不进 URL / 不回显**:长效 token 不拼进前端 URL(用短时签名 URL);admin 详情接口 `makeHidden` 他人 token 明文、编辑留空不覆盖原 token。**签名 / `withoutMiddleware` 路由要核对 Controller 构造函数 / 父类没抢先做登录校验**(否则签名形同虚设,见反模式 2 第二例)。
 - **鉴权配置双空 fail-close**:回调等端点 token 与 IP 白名单**双空时必须拒绝**,不能默默放行(出厂双空裸奔被刷 sync / 探测 api_id)。
@@ -269,7 +269,7 @@ awk '/TaskJob::dispatch/ && $0 !~ /^[[:space:]]*(\/\/|\*|#)/ { stmt=$0; line=FNR
 
 下载可执行载荷(升级包 / 插件包)和解压外部归档是高危面,缺一层即可被供应链投毒 / SSRF:
 
-- **sha256 fail-closed**:校验值缺失即**拒绝**(不是空串跳过)。插件侧 verify-if-present 是过渡例外。
+- **sha256 fail-closed**:校验值缺失即**拒绝**(不是空串跳过),升级包与插件包同一口径,拒绝时删除已下载文件。
 - **SSRF 用白名单制,不用黑名单**:明文 http 只放行 RFC1918 私网 + loopback,**显式拒 169.254 link-local(云元数据 169.254.169.254)/ CGNAT / 0.0.0.0**。禁用 `FILTER_FLAG_NO_RES_RANGE` 这类黑名单过滤(169.254 落在 reserved 内会被当"可放行")。
 - **重定向收敛协议**:`curl --proto-redir =https --max-redirs 5` / Guzzle `allow_redirects.protocols=['https']` —— 堵"https 预校验过 → 302 降级到内网 http"。
 - **最终下载 URL 再校验**:来自可被篡改的 `releases.json`(`browser_download_url`)的最终 URL 必须**再校验一次**,不能只校验 Admin 填的配置基址。
@@ -376,7 +376,7 @@ CI / `migrate` 显示成功,但生产实际没生效,是最难发现的一类:
 - 已有计划或设计：<路径或“无”；无时不搜索历史计划、不要求补写>
 - 已有验证：<实际命令、覆盖范围、结果/日志；完整检查附 run-dir、generation/fingerprint、必需 gate 及显式环境值>
 - 上一轮发现与修复：<首轮填“无”；复验时列已修项及变化范围>
-- 报告路径：<完整检查填 .superpowers/reviews/<本次运行>/round-N.md；单独审核可直接回复>
+- 报告路径：<完整检查填 .plans/reviews/<本次运行>/round-N.md；单独审核可直接回复>
 
 执行：
 1. 自行获取完整 diff，阅读本次未跟踪源码和直接影响链；无法取得必要代码时说明审核缺口。

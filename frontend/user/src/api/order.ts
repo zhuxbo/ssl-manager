@@ -2,6 +2,10 @@ import { http } from "@/utils/http";
 import { downloadByData } from "@pureadmin/utils";
 import { useUserStoreHook } from "@/store/modules/user";
 import { REGAIN_ACCESS_TIMEOUT } from "@shared/utils/orderRegainAccess";
+import {
+  BATCH_REISSUE_TIMEOUT,
+  type BatchReissueResult
+} from "@shared/utils/orderReissue";
 
 /** 从响应中提取 balance 并同步余额 */
 function syncBalance(res: BaseResponse): BaseResponse {
@@ -256,6 +260,20 @@ export function batchSync(
   return http.post<BaseResponse<null>, { ids: string | number | number[] }>(
     "/order/batch-sync",
     { data: { ids } }
+  );
+}
+
+/** 批量重签 */
+export function batchReissue(
+  ids: string | number | number[]
+): Promise<BaseResponse<BatchReissueResult>> {
+  return http.post<
+    BaseResponse<BatchReissueResult>,
+    { ids: string | number | number[] }
+  >(
+    "/order/batch-reissue",
+    { data: { ids } },
+    { timeout: BATCH_REISSUE_TIMEOUT }
   );
 }
 

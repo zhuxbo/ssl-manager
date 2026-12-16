@@ -63,6 +63,15 @@
     >
       同步订单
     </el-button>
+    <el-button
+      v-if="canReissue()"
+      type="warning"
+      size="small"
+      class="ml-2"
+      @click="reissue()"
+    >
+      批量重签
+    </el-button>
     <el-dropdown v-if="canDeploy()" class="ml-2" @command="deploy">
       <el-button type="primary" size="small">批量部署</el-button>
       <template #dropdown>
@@ -94,7 +103,14 @@
 </template>
 
 <script setup lang="ts">
+import { h } from "vue";
 import { useNow } from "@vueuse/core";
+import {
+  BATCH_REISSUE_CONFIRM_MESSAGE,
+  batchReissueFailureLines,
+  canBatchReissueOrder,
+  type BatchReissueResult
+} from "@shared/utils/orderReissue";
 import { get as getRootDomain } from "psl";
 import {
   formatDnsRecords,
@@ -174,6 +190,9 @@ const canSync = () => {
     ["processing", "active", "approving"].includes(row.latest_cert?.status)
   );
 };
+
+const canReissue = () =>
+  getSelectedRows().some(row => canBatchReissueOrder(row));
 
 const canDeploy = () => {
   return getSelectedRows().some(
@@ -427,6 +446,79 @@ const sync = () => {
 };
 
 const confirmBatchCancel = () => commitCancel();
+
+const reissue = async () => {
+  const rows = [...getSelectedRows()];
+  const filteredIds: number[] = [];
+
+  props.tableRef.clearSelection();
+
+  rows.forEach(row => {
+    if (canBatchReissueOrder(row)) {
+      filteredIds.push(row.id);
+      props.tableRef.toggleRowSelection(row);
+    }
+  });
+
+  if (!filteredIds.length) {
+    message("请至少选择一个未到期且已签发或已过期的 SSL 证书", {
+      type: "error"
+    });
+    return;
+  }
+
+  let res: { data?: BatchReissueResult } | undefined;
+  let submitting = false;
+  try {
+    await ElMessageBox.confirm(
+      BATCH_REISSUE_CONFIRM_MESSAGE,
+      `批量重签（${filteredIds.length} 个订单）`,
+      {
+        type: "warning",
+        confirmButtonText: "确认重签",
+        cancelButtonText: "取消",
+        beforeClose: async (action, instance, done) => {
+          if (submitting) return;
+          if (action !== "confirm") {
+            done();
+            return;
+          }
+          submitting = true;
+          instance.confirmButtonLoading = true;
+          try {
+            res = await OrderApi.batchReissue(filteredIds);
+            instance.action = "confirm";
+            done();
+          } catch {
+            // HTTP 拦截器已提示错误，关闭确认弹窗避免卡死
+            instance.action = "cancel";
+            done();
+          } finally {
+            submitting = false;
+            instance.confirmButtonLoading = false;
+          }
+        }
+      }
+    );
+  } catch {
+    return;
+  }
+
+  emit("refresh");
+  const failureLines = batchReissueFailureLines(res?.data);
+  if (failureLines.length) {
+    ElMessageBox.alert(
+      h(
+        "div",
+        failureLines.map(line => h("p", { style: "margin: 0 0 4px" }, line))
+      ),
+      "部分订单重签失败",
+      { type: "warning" }
+    ).catch(() => {});
+    return;
+  }
+  message("重签成功，请确认验证就绪后提交订单", { type: "success" });
+};
 
 const commitCancel = async () => {
   const filteredIds: number[] = [];

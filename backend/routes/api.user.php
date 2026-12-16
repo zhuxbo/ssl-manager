@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\CertumReviewTimelineController;
 use App\Http\Controllers\User\AcmeController;
 use App\Http\Controllers\User\AuthController;
 use App\Http\Controllers\User\AutoDeployReportController;
@@ -48,8 +49,8 @@ Route::middleware('api.user')->group(function () {
     Route::patch('bind-email', [AuthController::class, 'bindEmail']);
     Route::patch('bind-mobile', [AuthController::class, 'bindMobile']);
     Route::delete('logout', [AuthController::class, 'logout']);
-    // 发送短信验证码 需要认证
-    Route::post('send-sms-code', [VerifyCodeController::class, 'sendSms']);
+    // 发送短信验证码 需要认证；按 IP 与登录账号限流（单号码的冷却/日限仍由 VerifyCodeHelper 负责）
+    Route::middleware('verify.code.limiter:send-sms-code')->post('send-sms-code', [VerifyCodeController::class, 'sendSms']);
 
     // 首页统计数据路由
     Route::prefix('dashboard')->group(function () {
@@ -92,6 +93,7 @@ Route::middleware('api.user')->group(function () {
         Route::post('batch-commit', [OrderController::class, 'batchCommit']);
         Route::post('batch-revalidate', [OrderController::class, 'batchRevalidate']);
         Route::post('batch-sync', [OrderController::class, 'batchSync']);
+        Route::post('batch-reissue', [OrderController::class, 'batchReissue']);
         Route::post('batch-commit-cancel', [OrderController::class, 'batchCommitCancel']);
         Route::post('batch-revoke-cancel', [OrderController::class, 'batchRevokeCancel']);
         Route::patch('auto-settings/{id}', [OrderController::class, 'updateAutoSettings'])->where('id', '[0-9]+');
@@ -107,6 +109,7 @@ Route::middleware('api.user')->group(function () {
             ->name('user.order.document-preview');
         // 取预览/下载短时签名 URL（走 JWT header 鉴权 + UserScope 归属校验）
         Route::get('document-preview-url/{id}', [OrderController::class, 'previewDocumentUrl'])->where('id', '[0-9]+');
+        Route::get('certum-review-timeline/{id}', [CertumReviewTimelineController::class, 'user'])->whereNumber('id');
         Route::get('documents/{id}', [OrderController::class, 'getDocuments'])->where('id', '[0-9]+');
         Route::patch('document/{id}', [OrderController::class, 'updateDocument'])->where('id', '[0-9]+');
         Route::delete('document/{id}', [OrderController::class, 'deleteDocument'])->where('id', '[0-9]+');

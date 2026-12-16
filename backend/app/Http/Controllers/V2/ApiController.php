@@ -10,6 +10,8 @@ use App\Models\Cert;
 use App\Models\Order;
 use App\Models\Product;
 use App\Services\Order\Action;
+use App\Services\Order\Document\ReviewSource;
+use App\Services\Order\Document\ReviewState;
 use App\Services\Order\OrderCommitResilience;
 use App\Services\Order\Utils\OrderUtil;
 use App\Services\Order\Utils\VerifyUtil;
@@ -386,6 +388,7 @@ class ApiController extends Controller
             'id',
             'order_id',
             'vendor_id',
+            'api_id',
             'channel',
             'common_name',
             'alternative_names',
@@ -405,14 +408,16 @@ class ApiController extends Controller
             'status',
         ];
 
-        $orderFields = ['latest_cert_id', 'organization', 'contact', 'period_from', 'period_till', 'review_note'];
+        $orderFields = ['latest_cert_id', 'organization', 'contact', 'period_from', 'period_till', 'review_note', 'organization_verified_until', 'applicant_verified_until'];
+        $reviewCandidate = Product::query()->whereColumn('products.id', 'orders.product_id')->selectRaw('1');
+        ReviewSource::candidates($reviewCandidate);
 
         $order = $this->model
             ->with(['latestCert' => fn ($query) => $query->select($latestCertFields)])
             ->whereHas('latestCert')
             ->where('orders.id', $order_id)
             ->where('user_id', $this->user_id)
-            ->select($orderFields)
+            ->select($orderFields)->addSelect(['review_candidate' => $reviewCandidate])
             ->first();
 
         if (! $order) {
@@ -453,7 +458,7 @@ class ApiController extends Controller
             $order = $this->model
                 ->with(['latestCert' => fn ($query) => $query->select($latestCertFields)])
                 ->whereHas('latestCert')
-                ->select($orderFields)
+                ->select($orderFields)->addSelect(['review_candidate' => $reviewCandidate])
                 ->where('orders.id', $order_id)
                 ->where('user_id', $this->user_id)
                 ->first();
@@ -471,7 +476,7 @@ class ApiController extends Controller
         $result = array_merge($order->toArray(), $order->latestCert->toArray());
 
         // 清理字段 避免覆盖
-        unset($result['latest_cert_id'], $result['latest_cert'], $result['id'], $result['order_id'], $result['issuer']);
+        unset($result['api_id'], $result['review_candidate'], $result['latest_cert_id'], $result['latest_cert'], $result['id'], $result['order_id'], $result['issuer']);
 
         // 避免返回空的 key
         if (empty($result['private_key'])) {
@@ -489,6 +494,10 @@ class ApiController extends Controller
         // 清理 dcv/validation 中不可跨级传递的内部字段
         $cleaned = $this->cleanDcvAndValidation($result['dcv'] ?? null, $result['validation'] ?? null);
         $result = array_merge($result, $cleaned);
+
+        if ($order->getAttribute('review_candidate') && ReviewSource::confirmed($order_id, $order->latestCert->api_id)) {
+            $result['review_events_v1'] = ReviewState::CAPABILITY;
+        }
 
         $this->success($result);
     }

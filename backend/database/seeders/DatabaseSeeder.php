@@ -16,6 +16,7 @@ class DatabaseSeeder extends Seeder
             UserLevelSeeder::class,
             SettingSeeder::class,
             NotificationTemplateSeeder::class,
+            CertumReviewNotificationTemplateSeeder::class,
         ]);
     }
 }

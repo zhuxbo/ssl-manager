@@ -54,6 +54,8 @@ Redis 编号由 `RedisDatabaseConfig::preserve()` 统一处理：本实例 `.env
 - **非阻塞抢锁**：`BackupCommand` 通过 `DatabaseOperationMutex` 非阻塞获取 MySQL named lock；抢不到则去重告警 `backup_lock_contention` 并返回 **FAILURE**，不产生任何备份文件。
 - **Job/CLI 同一入口**：`CreateBackupJob` 先上报 `dumping` 阶段，再直接调用 `schedule:backup`；它不持有第二套 Cache 锁，由命令统一获取 `DatabaseOperationMutex`。遗留恢复 Job 的互斥改造归恢复编排任务，不在备份发布中引入兼容旁路。
 - **失败告警**：client-missing → `backup_client_missing`；dump/schema 异常 → `backup_dump_error`；成功清三个去重键（恢复后下次异常立即再告警）。
+- **COS 异地副本与滚动清理**：本地原子发布后依次上传 Schema 和 SQL，两个对象使用同一独立目录。两个对象都经 `HeadObject` 校验大小与 CRC64 后才进入滚动清理。启用 COS 时，每次删除本地副本前都校验同版本云端的 SQL 和 Schema，校验未通过保留本地；云端无同名对象时，若（a）启用云端轮转且文件名备份时间早于云端保留期，或（b）云端已存在不少于 `max(1, cos_min_keep)` 份更新的完整备份（含 Schema），允许删除超期本地文件，避免历史未上云备份长期占满本地磁盘。上传失败发送 `backup_cos_upload_error`，滚动清理失败发送 `backup_cos_local_cleanup_error`。备份命令在互斥锁内清理超过一天的孤立 Schema 和没有在用锁的 COS 暂存目录。命令和队列任务按次读取 `.env`。
+- **COS 清理范围**：本地 `backup_cos_*` 副本按修改时间过期，不计入本地常规备份的最少保留份数。上传或校验失败时尽力回收本次对象和未完成的分块。启用云端轮转时还会回收超过保留期的孤立 Schema，以及超过 24 小时的未完成分块。孤立 Schema 和分块清理失败只记录日志，分块清理在云端轮转失败时也会执行。`--keep` 和保留设置统一按 0–36500 的整数解析，`--keep` 非法时在备份前失败。
 
 ### 关键服务
 

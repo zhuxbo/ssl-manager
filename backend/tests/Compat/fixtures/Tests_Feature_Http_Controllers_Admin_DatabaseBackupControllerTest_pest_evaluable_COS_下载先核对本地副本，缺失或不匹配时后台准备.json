@@ -1,0 +1,49 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Admin\\DatabaseBackupControllerTest::__pest_evaluable_COS_下载先核对本地副本，缺失或不匹配时后台准备",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "GET",
+            "uri_pattern": "/api/admin/database/backups/download",
+            "request_keys": [
+                "token"
+            ],
+            "response_status": "2xx",
+            "response_schema": null
+        },
+        {
+            "method": "GET",
+            "uri_pattern": "/api/admin/database/jobs/{token}",
+            "request_keys": null,
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "progress": {
+                        "status": "string",
+                        "message": "string",
+                        "stage": "string",
+                        "backup_id": "string",
+                        "updated_at": "string"
+                    }
+                }
+            }
+        },
+        {
+            "method": "POST",
+            "uri_pattern": "/api/admin/database/backups/cos/{backupId}/download-token",
+            "request_keys": [
+                "path"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "token": "string",
+                    "expires_in": "integer",
+                    "url": "string"
+                }
+            }
+        }
+    ]
+}

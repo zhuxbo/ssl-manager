@@ -982,11 +982,12 @@ test('同步退款更新或清空当前申请的审核备注', function (?string
     createOrderTransaction($user->id, $order->id);
     $api = Mockery::mock(Api::class);
     $api->shouldReceive('get')->once()->with($order->id)->andReturn([
-        'code' => 1, 'data' => ['status' => 'cancelled', 'review_note' => $note],
+        'code' => 1, 'data' => ['status' => 'cancelled', 'review_note' => $note, 'applicant_verified_until' => '2025-01-02T12:00:00+08:00'],
     ]);
     app()->instance(Api::class, $api);
     syncOrder(app(Action::class), $order->id, true);
     expect($order->fresh()->review_note)->toBe($note)
+        ->and($order->fresh()->applicant_verified_until->format('Y-m-d H:i:s'))->toBe('2025-01-02 12:00:00')
         ->and($cert->fresh()->status)->toBe('cancelled')
         ->and($user->fresh()->balance)->toBe('100.00');
 })->with(['上游取消审核结论', null]);

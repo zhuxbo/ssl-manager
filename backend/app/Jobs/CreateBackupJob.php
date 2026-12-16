@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Console\Commands\BackupCommand;
 use App\Jobs\Concerns\HasUpgradeFreezeMiddleware;
 use App\Services\Backup\BackupService;
 use Illuminate\Bus\Queueable;
@@ -47,7 +48,11 @@ class CreateBackupJob implements ShouldQueue
             if ($exitCode !== 0) {
                 $service->setJobProgress($this->token, [
                     'status' => 'failed',
-                    'stage' => 'error',
+                    'stage' => match ($exitCode) {
+                        BackupCommand::COS_UPLOAD_FAILED => 'backup_cos_failed',
+                        BackupCommand::LOCAL_CLEANUP_FAILED => 'backup_local_cleanup_failed',
+                        default => 'error',
+                    },
                     'message' => '备份失败',
                     'output' => $output,
                     'admin_id' => $this->adminId,

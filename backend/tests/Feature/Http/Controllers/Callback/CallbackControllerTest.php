@@ -676,3 +676,35 @@ test('cancelled 状态不创建 sync 任务', function () {
     ])->assertOk()
         ->assertJson(['code' => 1]);
 });
+
+test('上游单号传数字 0 不会匹配到字母开头的其他订单', function () {
+    setupCallbackEndpoint('default', ['sources' => '', 'token' => '', 'id_field' => '', 'allowed_ips' => '127.0.0.1']);
+    $mockAction = Mockery::mock(Action::class);
+    $mockAction->shouldNotReceive('createTask');
+    app()->instance(Action::class, $mockAction);
+    createCallbackTestOrder([], ['api_id' => 'abc-123', 'status' => 'processing']);
+
+    $this->postJson('/callback', ['id' => 0])
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => 'Order not found']);
+});
+
+test('上游单号按数字传入时仍按原值匹配', function () {
+    setupCallbackEndpoint('default', ['sources' => '', 'token' => '', 'id_field' => '', 'allowed_ips' => '127.0.0.1']);
+    $mockAction = Mockery::mock(Action::class);
+    $mockAction->shouldReceive('createTask')->once();
+    app()->instance(Action::class, $mockAction);
+    createCallbackTestOrder([], ['api_id' => '20261201', 'status' => 'processing']);
+
+    $this->postJson('/callback', ['id' => 20261201])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+});
+
+test('上游单号传数组时按缺少单号处理', function () {
+    setupCallbackEndpoint('default', ['sources' => '', 'token' => '', 'id_field' => '', 'allowed_ips' => '127.0.0.1']);
+
+    $this->postJson('/callback', ['id' => ['abc-123']])
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => 'Missing ID']);
+});

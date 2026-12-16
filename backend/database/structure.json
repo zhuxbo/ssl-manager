@@ -1,7 +1,7 @@
 {
     "version": "1.0",
-    "mysql_version": "8.4.11",
-    "generated_at": "2026-10-11 20:14:26",
+    "mysql_version": "8.4.13",
+    "generated_at": "2026-12-16 09:37:55",
     "database": {
         "name": "manager",
         "charset": "utf8mb4",
@@ -2143,6 +2143,1362 @@
             },
             "foreign_keys": []
         },
+        "certum_review_bindings": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": 1,
+            "columns": {
+                "id": {
+                    "position": 1,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "auto_increment",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "application_ref": {
+                    "position": 4,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "origin_id": {
+                    "position": 5,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_order_id": {
+                    "position": 6,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_cert_id": {
+                    "position": 7,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_refer_id": {
+                    "position": 8,
+                    "type": "varchar(255)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "downstream_refer_id": {
+                    "position": 9,
+                    "type": "varchar(255)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_binding_identity": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "source",
+                        "upstream_order_id",
+                        "application_ref"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null,
+                        null
+                    ]
+                },
+                "certum_review_bindings_local_cert_id_unique": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_cert_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "certum_review_bindings_local_order_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_order_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_callback_slots": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "slot": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "next_at": {
+                    "position": 2,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "slot"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_capabilities": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "source": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 2,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "status": {
+                    "position": 3,
+                    "type": "varchar(24)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "failures": {
+                    "position": 4,
+                    "type": "smallint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "retry_at": {
+                    "position": 5,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "verified_at": {
+                    "position": 6,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "source",
+                        "upstream_order_id"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_cursors": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "stream": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_order_id": {
+                    "position": 4,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "after": {
+                    "position": 5,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "through": {
+                    "position": 6,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "checked_at": {
+                    "position": 7,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "review_stream": {
+                    "position": 8,
+                    "type": "tinyint unsigned",
+                    "nullable": false,
+                    "default": "1",
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_cursors_local_order_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_order_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "certum_review_cursors_source_through_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "source",
+                        "through"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "stream"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_hints": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": 1,
+            "columns": {
+                "id": {
+                    "position": 1,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "auto_increment",
+                    "comment": ""
+                },
+                "endpoint": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 3,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "delivery_key_hash": {
+                    "position": 4,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "payload_sha256": {
+                    "position": 5,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 6,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_order_id": {
+                    "position": 7,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "origin_id": {
+                    "position": 8,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "event_id": {
+                    "position": 9,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "application_ref": {
+                    "position": 10,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "response": {
+                    "position": 11,
+                    "type": "json",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "received_at": {
+                    "position": 12,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "consumed_at": {
+                    "position": 13,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_hint_identity": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "endpoint",
+                        "source",
+                        "delivery_key_hash"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null,
+                        null
+                    ]
+                },
+                "certum_review_hints_local_order_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_order_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "certum_review_open_hints": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "source",
+                        "upstream_order_id",
+                        "consumed_at"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null,
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_inbox": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": 1,
+            "columns": {
+                "id": {
+                    "position": 1,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "auto_increment",
+                    "comment": ""
+                },
+                "origin_id": {
+                    "position": 2,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "event_id": {
+                    "position": 3,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "application_ref": {
+                    "position": 4,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "seq": {
+                    "position": 5,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 6,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 7,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_order_id": {
+                    "position": 8,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_cert_id": {
+                    "position": 9,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "order_seq": {
+                    "position": 10,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "payload_sha256": {
+                    "position": 11,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "payload": {
+                    "position": 12,
+                    "type": "json",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "status": {
+                    "position": 13,
+                    "type": "varchar(24)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "notify": {
+                    "position": 14,
+                    "type": "tinyint(1)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "received_at": {
+                    "position": 15,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "mail_lane": {
+                    "position": 16,
+                    "type": "tinyint(1)",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "merged_seq": {
+                    "position": 17,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_inbox_local_cert_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_cert_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "certum_review_inbox_local_order_id_order_seq_unique": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_order_id",
+                        "order_seq"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null
+                    ]
+                },
+                "certum_review_inbox_origin_id_event_id_unique": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "origin_id",
+                        "event_id"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null
+                    ]
+                },
+                "certum_review_lane_seq": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "origin_id",
+                        "application_ref",
+                        "mail_lane",
+                        "seq"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null,
+                        null,
+                        null
+                    ]
+                },
+                "certum_review_pending_inbox": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "source",
+                        "upstream_order_id",
+                        "status"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null,
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_mail_readers": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "reader": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "reader"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_notifications": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": 1,
+            "columns": {
+                "id": {
+                    "position": 1,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "auto_increment",
+                    "comment": ""
+                },
+                "inbox_id": {
+                    "position": 2,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "origin_id": {
+                    "position": 3,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "event_id": {
+                    "position": 4,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "user_id": {
+                    "position": 5,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "channel": {
+                    "position": 6,
+                    "type": "varchar(12)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "destination_id": {
+                    "position": 7,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "destination_sha256": {
+                    "position": 8,
+                    "type": "char(64)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "delivery_key": {
+                    "position": 9,
+                    "type": "char(64)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "notification_id": {
+                    "position": 10,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "status": {
+                    "position": 11,
+                    "type": "varchar(32)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "checked_at": {
+                    "position": 12,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "created_at": {
+                    "position": 13,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "next_check_at": {
+                    "position": 14,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "lookup_attempts": {
+                    "position": 15,
+                    "type": "smallint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "failure_reason": {
+                    "position": 16,
+                    "type": "varchar(32)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_delivery_identity": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "origin_id",
+                        "event_id",
+                        "user_id",
+                        "channel"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null,
+                        null,
+                        null
+                    ]
+                },
+                "certum_review_notifications_delivery_key_unique": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "delivery_key"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "certum_review_notifications_inbox_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "inbox_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "certum_review_notifications_notification_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "notification_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "certum_review_notifications_status_checked_at_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "status",
+                        "checked_at"
+                    ],
+                    "sub_parts": [
+                        null,
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_order_streams": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "order_id": {
+                    "position": 1,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "through": {
+                    "position": 2,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                },
+                "mail_count": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "order_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_quarantine": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "fingerprint": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "local_order_id": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_id": {
+                    "position": 4,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "page_after": {
+                    "position": 5,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "through": {
+                    "position": 6,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "item_index": {
+                    "position": 7,
+                    "type": "smallint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "upstream_order_seq": {
+                    "position": 8,
+                    "type": "bigint unsigned",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "item_sha256": {
+                    "position": 9,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "reason": {
+                    "position": 10,
+                    "type": "varchar(32)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "recorded_at": {
+                    "position": 11,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "resolved_at": {
+                    "position": 12,
+                    "type": "datetime(6)",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "review_stream": {
+                    "position": 13,
+                    "type": "tinyint unsigned",
+                    "nullable": false,
+                    "default": "1",
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_quarantine_local_order_id_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "local_order_id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "fingerprint"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_source_aliases": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "old_source": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "certum_review_source_aliases_source_index": {
+                    "unique": false,
+                    "type": "BTREE",
+                    "columns": [
+                        "source"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                },
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "old_source"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_source_changes": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "id": {
+                    "position": 1,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "auto_increment",
+                    "comment": ""
+                },
+                "old_source": {
+                    "position": 2,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "new_source": {
+                    "position": 3,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "actor": {
+                    "position": 4,
+                    "type": "varchar(255)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "fingerprint": {
+                    "position": 5,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "result": {
+                    "position": 6,
+                    "type": "varchar(32)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "counts": {
+                    "position": 7,
+                    "type": "json",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "recorded_at": {
+                    "position": 8,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_sources": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "source": {
+                    "position": 1,
+                    "type": "char(64)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "connected_at": {
+                    "position": 2,
+                    "type": "datetime(6)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "source"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
+        "certum_review_state": {
+            "engine": "InnoDB",
+            "collation": "utf8mb4_0900_ai_ci",
+            "comment": "",
+            "auto_increment": null,
+            "columns": {
+                "id": {
+                    "position": 1,
+                    "type": "tinyint unsigned",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "instance_id": {
+                    "position": 2,
+                    "type": "char(36)",
+                    "nullable": false,
+                    "default": null,
+                    "extra": "",
+                    "comment": ""
+                },
+                "source_revision": {
+                    "position": 3,
+                    "type": "bigint unsigned",
+                    "nullable": false,
+                    "default": "0",
+                    "extra": "",
+                    "comment": ""
+                }
+            },
+            "indexes": {
+                "PRIMARY": {
+                    "unique": true,
+                    "type": "BTREE",
+                    "columns": [
+                        "id"
+                    ],
+                    "sub_parts": [
+                        null
+                    ]
+                }
+            },
+            "foreign_keys": []
+        },
         "chains": {
             "engine": "InnoDB",
             "collation": "utf8mb4_0900_ai_ci",
@@ -3841,8 +5197,24 @@
                     "extra": "",
                     "comment": "联系人"
                 },
-                "review_note": {
+                "organization_verified_until": {
                     "position": 15,
+                    "type": "datetime",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": "组织验证到期时间"
+                },
+                "applicant_verified_until": {
+                    "position": 16,
+                    "type": "datetime",
+                    "nullable": true,
+                    "default": null,
+                    "extra": "",
+                    "comment": "联系人验证到期时间"
+                },
+                "review_note": {
+                    "position": 17,
                     "type": "longtext",
                     "nullable": true,
                     "default": null,
@@ -3850,7 +5222,7 @@
                     "comment": "文档审核意见"
                 },
                 "cancelled_at": {
-                    "position": 16,
+                    "position": 18,
                     "type": "timestamp",
                     "nullable": true,
                     "default": null,
@@ -3858,7 +5230,7 @@
                     "comment": "取消时间"
                 },
                 "admin_remark": {
-                    "position": 17,
+                    "position": 19,
                     "type": "varchar(255)",
                     "nullable": false,
                     "default": "",
@@ -3866,7 +5238,7 @@
                     "comment": "管理员备注"
                 },
                 "remark": {
-                    "position": 18,
+                    "position": 20,
                     "type": "varchar(255)",
                     "nullable": false,
                     "default": "",
@@ -3874,7 +5246,7 @@
                     "comment": "会员备注"
                 },
                 "auto_renew": {
-                    "position": 19,
+                    "position": 21,
                     "type": "tinyint(1)",
                     "nullable": true,
                     "default": null,
@@ -3882,7 +5254,7 @@
                     "comment": "自动续费"
                 },
                 "auto_reissue": {
-                    "position": 20,
+                    "position": 22,
                     "type": "tinyint(1)",
                     "nullable": true,
                     "default": null,
@@ -3890,7 +5262,7 @@
                     "comment": "自动重签"
                 },
                 "created_at": {
-                    "position": 21,
+                    "position": 23,
                     "type": "timestamp",
                     "nullable": true,
                     "default": null,
@@ -3898,7 +5270,7 @@
                     "comment": ""
                 },
                 "updated_at": {
-                    "position": 22,
+                    "position": 24,
                     "type": "timestamp",
                     "nullable": true,
                     "default": null,

@@ -2,8 +2,8 @@
 
 ## MySQL 兼容性
 
-- 兼容 MySQL 5.7，不使用 `json` 字段类型
-- 数组类型字段使用 `string` 存储，由 Laravel 模型 `'array'` cast 自动 JSON 序列化
+- 兼容 MySQL 5.7 与 8.x。审核账本的事件、回执和来源变更计数使用原生 `json` 列（MySQL 5.7.8 起支持）；JSON 路径查询须兼容 5.7。
+- 普通短数组沿用 `string` 存储，由 Laravel 模型 `'array'` cast 自动 JSON 序列化
 
 ## 列类型与累加防溢出
 

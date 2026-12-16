@@ -299,8 +299,9 @@ class UserController extends BaseController
             $this->error('会员中心网址未配置');
         }
 
-        // 构建登录URL，将token作为参数传递
-        $directLoginUrl = rtrim($siteUrl, '/').'/user/login?auto_token='.$accessToken;
+        // 构建登录URL：令牌放在 # 片段里。片段不会随请求发给服务器，不进 Nginx access log，也不进 Referer
+        // （访问令牌是全权限凭据，不能拼进 URL 查询参数）
+        $directLoginUrl = rtrim($siteUrl, '/').'/user/login#auto_token='.$accessToken;
 
         $this->success([
             'access_token' => $accessToken,

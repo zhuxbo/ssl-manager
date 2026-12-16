@@ -24,6 +24,8 @@
                     "purchased_wildcard_count": "integer",
                     "organization": "null",
                     "contact": "null",
+                    "organization_verified_until": "null",
+                    "applicant_verified_until": "null",
                     "review_note": "null",
                     "cancelled_at": "null",
                     "admin_remark": "string",
@@ -32,6 +34,7 @@
                     "auto_reissue": "null",
                     "created_at": "string",
                     "updated_at": "string",
+                    "review_candidate": "boolean",
                     "user": {
                         "id": "integer",
                         "username": "string",

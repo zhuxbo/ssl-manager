@@ -256,6 +256,23 @@ class FinishCheckExecTest(unittest.TestCase):
         self.assertEqual(0, second.wait())
         self.assertGreaterEqual(time.monotonic() - started, 0.9)
 
+    def test_background_executor_allows_gate_to_trap_sigint(self) -> None:
+        self.freeze()
+        result = subprocess.run(
+            [
+                "python3", str(SCRIPT), "run",
+                "--run-dir", str(self.run_dir),
+                "--manifest", str(self.manifest),
+                "--name", "trap-int", "--",
+                "bash", "-c", "trap 'exit 0' INT; kill -INT $$; exit 9",
+            ],
+            cwd=self.repo,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_sigterm_terminates_child_process_group_before_exit(self) -> None:
         self.freeze()
         child_pid_path = self.repo / ".superpowers" / "child.pid"

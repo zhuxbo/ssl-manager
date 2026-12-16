@@ -1615,8 +1615,7 @@ class PluginManager
      * 从 release 中提取插件包 asset 的 sha256（hex）。
      *
      * 选取与 resolveAssetUrl 完全一致的 asset（第一个 .zip），保证"校验的哈希"对应
-     * "下载的文件"。缺失返回空字符串 —— 由调用方决定是否 fail-closed（当前为
-     * verify-if-present：发布端尚未产出 sha256，缺失时不阻断安装，见 verifyPluginPackageHash）。
+     * "下载的文件"。缺失返回空字符串，由 verifyPluginPackageHash 拒绝安装（fail-closed）。
      */
     protected function findPluginAssetSha256(array $release): string
     {
@@ -1631,30 +1630,29 @@ class PluginManager
     }
 
     /**
-     * 校验已下载插件包的 sha256（verify-if-present 语义）。
+     * 校验已下载插件包的 sha256（fail-closed）。
      *
      * 线协议与主系统 ReleaseClient::verifyPackageHash 一致：releases.json 的
      * assets[].sha256 为 hex 小写（python hashlib.hexdigest）；比对大小写无关、用
-     * hash_equals 抗时序。不匹配即删文件并抛 RuntimeException（fail-closed）。
+     * hash_equals 抗时序。期望值缺失或不匹配都删除文件并抛 RuntimeException。
      *
-     * 与 ReleaseClient 的差异：期望值为空时此处 **不** fail-closed，而是跳过校验并
-     * 记 warning。原因：插件发布端（plugins/release-plugin.sh）历史上未在 releases.json
-     * 写 sha256，强制 fail-closed 会让所有存量插件安装失败。一旦发布端补齐 sha256，
-     * 本方法立即对其强校验 —— 即"有则强校验、无则放行并告警"，平滑收敛不破坏存量。
+     * 插件包是会被执行的代码；发布端 plugins/release-plugin.sh 已为每个版本写入 sha256，
+     * 缺失只可能来自旧条目或第三方源，按升级包同样规则拒绝。上传 ZIP 安装不经过此处。
      *
-     * @param  string  $expectedSha256  release asset 的 sha256（空 = 发布端未提供）
+     * @param  string  $expectedSha256  release asset 的 sha256
      *
-     * @throws RuntimeException sha256 不匹配（已删除下载文件）
+     * @throws RuntimeException sha256 缺失或不匹配（已删除下载文件）
      */
     protected function verifyPluginPackageHash(string $path, string $expectedSha256): void
     {
         $expected = strtolower(trim($expectedSha256));
 
         if ($expected === '') {
-            // 发布端未提供 sha256：放行但告警，提示供应链校验缺失（待发布端补齐）
-            Log::warning('[Plugin] releases.json 未提供插件包 sha256，已跳过完整性校验（建议升级发布端以启用强校验）');
-
-            return;
+            @unlink($path);
+            throw new RuntimeException(
+                'releases.json 缺少插件包的 sha256 校验值，已中止安装并删除文件。'.
+                '为防止下载内容被篡改，不校验的插件包不会被安装；请确认发布源已为该版本生成 assets[].sha256，或改用上传 ZIP 安装。'
+            );
         }
 
         if (! file_exists($path)) {

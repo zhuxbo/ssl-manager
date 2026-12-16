@@ -1,0 +1,21 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\Admin\\DatabaseBackupControllerTest::__pest_evaluable_保存前使用表单配置测试_COS，沿用空白密钥且不写入_env",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "POST",
+            "uri_pattern": "/api/admin/database/backup-settings/test-connection",
+            "request_keys": [
+                "cos_bucket",
+                "cos_prefix",
+                "cos_region",
+                "cos_secret_id",
+                "cos_secret_key"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer"
+            }
+        }
+    ]
+}

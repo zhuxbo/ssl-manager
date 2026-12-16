@@ -8,6 +8,7 @@ use App\Models\Cert;
 use App\Models\Order;
 use App\Models\Product;
 use App\Services\Order\Action;
+use App\Services\Order\Document\ReviewSource;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -176,7 +177,7 @@ class OrderController extends BaseController
             'product' => function ($query) {
                 $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
             }, 'latestCert',
-        ])->find($id);
+        ])->withExists(['product as review_candidate' => ReviewSource::candidates(...)])->find($id);
 
         if (! $order) {
             $this->error('订单不存在');
@@ -186,11 +187,8 @@ class OrderController extends BaseController
             'user_id',
             'plus',
             'admin_remark',
-            'latestCert.last_cert_id',
-            'latestCert.api_id',
-            'latestCert.params',
-            'latestCert.csr_md5',
         ]);
+        $this->hideInternalCertFields($order);
 
         $data = $order->toArray();
         $data['balance'] = $this->guard->user()->balance;
@@ -211,17 +209,16 @@ class OrderController extends BaseController
                     $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
                 }, 'latestCert',
             ])
+            ->withExists(['product as review_candidate' => ReviewSource::candidates(...)])
             ->get();
 
         foreach ($orders as $order) {
             $order->makeHidden([
                 'user_id',
                 'plus',
-                'latestCert.last_cert_id',
-                'latestCert.api_id',
-                'latestCert.params',
-                'latestCert.csr_md5',
+                'admin_remark',
             ]);
+            $this->hideInternalCertFields($order);
         }
 
         if ($orders->isEmpty()) {
@@ -236,6 +233,17 @@ class OrderController extends BaseController
             'items' => $result->toArray(),
             'balance' => $this->guard->user()->balance,
         ]);
+    }
+
+    /**
+     * 隐藏最新证书上的内部字段。
+     *
+     * 关联模型的字段必须在关联模型本身上隐藏：在订单上写 'latestCert.xxx' 不会生效。
+     * api_id 保持返回：会员端“重发激活邮件”按钮靠它判断是否已有上游订单（orderRegainAccess.ts）。
+     */
+    private function hideInternalCertFields(Order $order): void
+    {
+        $order->latestCert?->makeHidden(['last_cert_id', 'params', 'csr_md5']);
     }
 
     /**
@@ -321,6 +329,14 @@ class OrderController extends BaseController
         $params['action'] = 'reissue';
         $params['channel'] = 'web';
         $this->action->reissue($params);
+    }
+
+    /**
+     * 批量重签的订单渠道
+     */
+    protected function batchReissueChannel(): string
+    {
+        return 'web';
     }
 
     /**

@@ -278,3 +278,204 @@ test('证书链门禁任一必需字段为空时不调用验签器', function (a
     '缺 intermediate' => [['cert' => 'leaf', 'intermediate_cert' => '', 'issuer' => 'issuer']],
     '缺 issuer' => [['cert' => 'leaf', 'intermediate_cert' => 'ca', 'issuer' => '']],
 ]);
+
+test('sync 首次收到乱序 4 证书包时自动规整为有序 2 证书链写入 chains', function () {
+    Cache::flush();
+    $g5 = $this->makeCrossSignedG5RsaChain('mail.bpu.example.cn');
+    $disordered = implode("\n", [
+        $g5['cross_signed_root_g5'],
+        $g5['self_signed_root_g5'],
+        $g5['ica'],
+        $g5['global_root'],
+    ]);
+    $expected = $g5['ica']."\n".$g5['cross_signed_root_g5'];
+
+    $mock = Mockery::mock(Api::class);
+    $mock->shouldReceive('get')->once()->andReturn([
+        'code' => 1,
+        'data' => [
+            'cert' => $g5['leaf'],
+            'intermediate_cert' => $disordered,
+            'status' => 'active',
+        ],
+    ]);
+    app()->instance(Api::class, $mock);
+
+    $order = $this->createTestOrder(
+        $this->createTestUser(['balance' => '100.00']),
+        $this->createTestProduct(['source' => 'default']),
+        ['amount' => '100.00']
+    );
+    $cert = $this->createTestCert($order, ['status' => 'processing', 'action' => 'new', 'api_id' => 'ca-g5-norm-001']);
+
+    $chainUpdates = 0;
+    DB::listen(function ($query) use (&$chainUpdates) {
+        if (str_starts_with($query->sql, 'update `chains`')) {
+            $chainUpdates++;
+        }
+    });
+    app(Action::class)->sync($order->id, true);
+
+    expect(Chain::where('common_name', $g5['issuer'])->value('intermediate_cert'))->toBe($expected)
+        ->and($chainUpdates)->toBe(0);
+});
+
+test('sync 稳态命中合法存量链时零 exec 零写链，不同打包也不覆盖存量', function () {
+    Cache::flush();
+    $g5 = $this->makeCrossSignedG5RsaChain('steady.example.cn');
+    $cleanChain = $g5['ica']."\n".$g5['cross_signed_root_g5'];
+    Chain::create([
+        'common_name' => $g5['issuer'],
+        'intermediate_cert' => $cleanChain,
+    ]);
+
+    // 确认整个 sync 不触发 OpenSSL CLI exec（verifyIssued 绝不被调用）
+    $verifier = Mockery::mock(ChainVerifier::class);
+    $verifier->shouldNotReceive('verifyIssued');
+    app()->instance(ChainVerifier::class, $verifier);
+
+    $mock = Mockery::mock(Api::class);
+    $mock->shouldReceive('get')->twice()->andReturn(
+        [
+            'code' => 1,
+            'data' => [
+                'cert' => $g5['leaf'],
+                'intermediate_cert' => $cleanChain,
+                'status' => 'active',
+            ],
+        ],
+        [
+            'code' => 1,
+            'data' => [
+                'cert' => $g5['leaf'],
+                'intermediate_cert' => $g5['ica'], // 不同打包但存量已合法
+                'status' => 'active',
+            ],
+        ],
+    );
+    app()->instance(Api::class, $mock);
+
+    $order = $this->createTestOrder(
+        $this->createTestUser(['balance' => '100.00']),
+        $this->createTestProduct(['source' => 'default']),
+        ['amount' => '100.00']
+    );
+    $this->createTestCert($order, ['status' => 'active', 'action' => 'new', 'api_id' => 'ca-g5-steady-001']);
+
+    $chainWrites = 0;
+    DB::listen(function ($q) use (&$chainWrites) {
+        if (str_contains($q->sql, 'chains') && (str_starts_with(strtolower(ltrim($q->sql)), 'insert') || str_starts_with(strtolower(ltrim($q->sql)), 'update'))) {
+            $chainWrites++;
+        }
+    });
+
+    app(Action::class)->sync($order->id, true);
+    Cache::store('runtime')->flush();
+    app(Action::class)->sync($order->id, true);
+
+    expect($chainWrites)->toBe(0)
+        ->and(Chain::where('common_name', $g5['issuer'])->value('intermediate_cert'))->toBe($cleanChain);
+});
+
+test('sync 发现历史乱序坏链（pzo.chains#53 场景）时一次性自愈替换，后续同步零写入', function () {
+    Cache::flush();
+    $g5 = $this->makeCrossSignedG5RsaChain('heal.example.cn');
+    $disordered = implode("\n", [
+        $g5['cross_signed_root_g5'],
+        $g5['self_signed_root_g5'],
+        $g5['ica'],
+        $g5['global_root'],
+    ]);
+    $cleanChain = $g5['ica']."\n".$g5['cross_signed_root_g5'];
+
+    Chain::create([
+        'common_name' => $g5['issuer'],
+        'intermediate_cert' => $disordered,
+    ]);
+
+    $mock = Mockery::mock(Api::class);
+    $mock->shouldReceive('get')->twice()->andReturn([
+        'code' => 1,
+        'data' => [
+            'cert' => $g5['leaf'],
+            'intermediate_cert' => $disordered, // 即使未升级上游仍返回同款乱序 4 证书包，也能免删链直接规整自愈
+            'status' => 'active',
+        ],
+    ]);
+    app()->instance(Api::class, $mock);
+
+    $order = $this->createTestOrder(
+        $this->createTestUser(['balance' => '100.00']),
+        $this->createTestProduct(['source' => 'default']),
+        ['amount' => '100.00']
+    );
+    $cert = $this->createTestCert($order, [
+        'status' => 'active',
+        'action' => 'new',
+        'api_id' => 'ca-g5-heal-001',
+        'issuer' => $g5['issuer'],
+    ]);
+    expect($cert->fresh()->intermediate_cert)->toBe($disordered);
+    $chainSeenByObserver = null;
+    Cert::saved(function (Cert $saved) use ($cert, &$chainSeenByObserver) {
+        if ($saved->id === $cert->id) {
+            $chainSeenByObserver = $saved->intermediate_cert;
+        }
+    });
+
+    $chainUpdates = 0;
+    $issuerReads = 0;
+    DB::listen(function ($q) use (&$chainUpdates, &$issuerReads) {
+        if (str_contains($q->sql, 'chains') && str_starts_with(strtolower(ltrim($q->sql)), 'update')) {
+            $chainUpdates++;
+        }
+        if (str_starts_with($q->sql, 'select') && str_contains($q->sql, 'from `chains` where `common_name`')) {
+            $issuerReads++;
+        }
+    });
+
+    // 第一次 sync：检测到存量链乱序，自愈更新一次并清 chainMap 缓存
+    app(Action::class)->sync($order->id, true);
+    expect($chainUpdates)->toBe(1)
+        ->and($issuerReads)->toBe(1)
+        ->and($chainSeenByObserver)->toBe($cleanChain)
+        ->and(Chain::where('common_name', $g5['issuer'])->value('intermediate_cert'))->toBe($cleanChain)
+        ->and(Cert::find($cert->id)->intermediate_cert)->toBe($cleanChain);
+
+    // 第二次 sync：命中稳态快路径，不再更新 chains
+    Cache::store('runtime')->flush();
+    app(Action::class)->sync($order->id, true);
+    expect($chainUpdates)->toBe(1);
+});
+
+test('sync 在门禁后存量链被删除时用已验签的链补建', function () {
+    $chain = $this->makeRsaChain('removed-chain.example.com');
+    [, , $wrongCa] = $this->makeRsaCa($chain['issuer']);
+    $row = Chain::create(['common_name' => $chain['issuer'], 'intermediate_cert' => $wrongCa]);
+    $order = $this->createTestOrder(
+        $this->createTestUser(),
+        $this->createTestProduct(['source' => 'default']),
+    );
+    $cert = $this->createTestCert($order, ['status' => 'processing', 'api_id' => '82']);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn([
+        'code' => 1,
+        'data' => ['cert' => $chain['leaf'], 'intermediate_cert' => $chain['ca'], 'status' => 'active'],
+    ]);
+    $this->instance(Api::class, $api);
+
+    // 门禁读到旧链后、同步开始写回前，模拟共享链已被另一操作删除。
+    DB::listen(function ($query) use ($row) {
+        if (str_starts_with($query->sql, 'select `intermediate_cert` from `chains` where')) {
+            $row->delete();
+        }
+    });
+
+    app(Action::class)->sync($order->id, true, true);
+
+    $replacement = Chain::where('common_name', $chain['issuer'])->sole();
+    expect($replacement->id)->not->toBe($row->id)
+        ->and($replacement->intermediate_cert)->toBe($chain['ca'])
+        ->and($cert->fresh()->status)->toBe('active');
+});

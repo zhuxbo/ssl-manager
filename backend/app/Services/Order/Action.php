@@ -8,6 +8,7 @@ use App\Exceptions\ApiResponseException;
 use App\Http\Requests\Product\ImportCaProductRequest;
 use App\Http\Requests\Product\UpdateRequest;
 use App\Jobs\CleanupDelegationTxtJob;
+use App\Jobs\PullCertumReviewEvents;
 use App\Jobs\TaskJob;
 use App\Models\Callback;
 use App\Models\Cert;
@@ -25,6 +26,8 @@ use App\Services\Notification\DTOs\NotificationIntent;
 use App\Services\Notification\NotificationCenter;
 use App\Services\Notification\SystemAlert;
 use App\Services\Order\Api\Api;
+use App\Services\Order\Document\ReviewSource;
+use App\Services\Order\Document\ReviewState;
 use App\Services\Order\Traits\ActionBatchTrait;
 use App\Services\Order\Traits\ActionCallbackTrait;
 use App\Services\Order\Traits\ActionDocumentTrait;
@@ -38,6 +41,8 @@ use App\Services\Order\Utils\VerifyUtil;
 use App\Support\MutexLock;
 use App\Traits\ApiResponse;
 use App\Traits\RunsTaskMutationTransaction;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -54,6 +59,8 @@ class Action
     use ApiResponse;
     use MutexLock;
     use RunsTaskMutationTransaction;
+
+    private const REVIEW_FIELDS = ['review_note', 'organization_verified_until', 'applicant_verified_until'];
 
     protected mixed $api;
 
@@ -378,6 +385,8 @@ class Action
 
             $order->organization = $organization;
             $order->review_note = null;
+            $order->organization_verified_until = null;
+            $order->applicant_verified_until = null;
             $latestCert['order_id'] = $order->id;
             $latestCert['amount'] = $amount;
             $isFree = bccomp($amount, '0', 2) === 0;
@@ -604,6 +613,13 @@ class Action
         }
 
         $data = $result['data'] ?? [];
+        $reviewSource = ($data['review_events_v1']['version'] ?? null) === 1
+            && ($data['review_events_v1']['path'] ?? null) === ReviewState::CAPABILITY['path']
+            && ReviewSource::upstreamOrderId($cert->api_id) !== null
+            && ReviewSource::supports($order)
+            ? ReviewSource::identity() : null;
+        unset($data['review_events_v1']);
+
         // 兼容旧上游返回的证书终态；本地不再存储 failed。
         if (($data['status'] ?? null) === 'failed') {
             $data['status'] = 'archived';
@@ -694,6 +710,9 @@ class Action
         ) {
             // helper 内自锁 order 行完成 cert.update / order.save / callback / deleteTask 所有副作用，提前结束 sync
             $this->refundForSyncedCancel($order, $data, $suppressCallback);
+            if ($reviewSource !== null) {
+                $this->queueReviewPull($orderId, (int) $cert->api_id, $reviewSource);
+            }
             // force 模式（V1/V2 ApiController::get 无 try-catch 直调 sync）必须沿用"不抛 success"契约，
             // 否则 success() 抛 ApiResponseException 会打断 get 使其返回空 {code:1}，而非订单数据；
             // 且无论是否 force 都要 return，避免 fall through 到下方第二个事务重复加锁处理已 cancelled 订单。
@@ -708,7 +727,7 @@ class Action
         // 钉在 refundForSyncedCancel 分支（含 early-return）之后、runTaskMutationTransaction 之前：cancel 路径零 exec；
         // 门禁输入（cert/intermediate_cert/issuer/encryption_alg）在 parseCert 后已就位；锁内终态守卫只 unset
         // status+ENC_FIELDS（不含 intermediate_cert/issuer），裁决忠实存活到写回，TOCTOU 无洞。
-        $this->guardIntermediateChain($order, $data);
+        $replaceChain = $this->guardIntermediateChain($order, $data);
 
         // 锁内重取 + 终态守卫 + 写回：慢 IO（上游 get）已在锁外完成，此事务只包状态判定副作用 + 写回。
         // 锁序 task→order：与 commitCancel(active)/archive 统一。controller 直调 sync 时无前置 task 锁，
@@ -716,7 +735,7 @@ class Action
         // 否则与 commitCancel(锁 sync,revalidate→order)/refundForSyncedCancel 反序，task 集合相交触发 InnoDB 死锁。
         // 经 TaskJob 调用时 TaskJob 已先持本 task 行锁（同事务 lockForUpdate 可重入），叠加后整体仍是 task→order，不反序。
         // 杀手场景：并发 cancel 在锁内退款并置 cancelled，本 sync 若用上游滞后的 active 覆盖会让已退款订单复活。
-        $this->runTaskMutationTransaction(function () use ($orderId, $order, $cert, $user, $data, $suppressCallback, $notificationProductType) {
+        $this->runTaskMutationTransaction(function () use ($orderId, $order, $cert, $user, $data, $suppressCallback, $notificationProductType, $replaceChain) {
             // 锁顺序 1：先锁 commit/sync/revalidate task（与 deleteTask 删除范围、commitCancel 的 task→order 顺序一致）
             Task::lockForMutation($orderId, ['commit', 'sync', 'revalidate'])->get();
 
@@ -803,14 +822,11 @@ class Action
                 $this->deleteTask($orderId, 'commit,sync,revalidate');
             }
 
-            // 旧申请的慢同步不得覆盖重签后的订单审核意见；缺字段兼容旧上游。
-            if ($lockedOrder && (int) $lockedOrder->latest_cert_id === (int) $cert->id
-                && array_key_exists('review_note', $data)) {
-                // 使用锁内快照判断脏字段，避免锁外原值为 null 时漏掉并发后的清空。
-                $lockedOrder->review_note = $data['review_note'];
-                $lockedOrder->save();
+            // 锁内判断当前申请，避免旧申请的慢同步覆盖重签后的审核信息。
+            if ($lockedOrder && (int) $lockedOrder->latest_cert_id === (int) $cert->id) {
+                $lockedOrder->fill($this->reviewAttributes($data))->save();
             }
-            unset($data['review_note']);
+            Arr::forget($data, self::REVIEW_FIELDS);
             $order->save();
             // 先把 issuer 落到模型，确保随后 update 触发 setIntermediateCertAttribute 时 issuer 已就位，
             // 非空 intermediate_cert 在本轮即写入 chains。fill 顺序不保证 issuer 早于 intermediate_cert，
@@ -820,6 +836,17 @@ class Action
             // 放在终态守卫之后安全：chains 是 CA 公共数据，setIntermediateCertAttribute 仅在该 issuer 无行时 create，
             // 不复活订单状态、不影响终态守卫语义。
             ! empty($data['issuer']) && $cert->issuer = $data['issuer'];
+            // 仅当锁外门禁确证存量链已失效/乱序且新链已规整验签通过时，原位替换一次共享链行；
+            // 同秒并发写入同值时 affectedRows 可能为 0，仍须失效 cert.chainMap；仅当行已被并发删除时保留交 mutator 新建。
+            if ($replaceChain && ! empty($data['issuer']) && ! empty($data['intermediate_cert'])) {
+                $updated = Chain::where('common_name', $data['issuer'])
+                    ->update(['intermediate_cert' => $data['intermediate_cert']]);
+                app()->forgetInstance('cert.chainMap');
+                $cert->resetIntermediateCertCache();
+                if ($updated > 0 || Chain::where('common_name', $data['issuer'])->exists()) {
+                    unset($data['intermediate_cert']);
+                }
+            }
             // 写回目标 cert A（外层 $cert 即 A 同一行）：终态时上面已 unset $data['status']，
             // 故并发重签下不会复活 A；$cert 在 sync 内未被改动，update 仅写 $data 键，无 stale 回写风险。
             // 待验证订单的挑战值发生轮换或补齐时，重置验证退避记录以便下一分钟重新触发写入与校验。
@@ -833,52 +860,157 @@ class Action
         }); // attempts=3：controller 直调时本事务为最外层，死锁/锁超时自动重试（上游 get 在事务外，重试只重跑锁+写回，安全）；
         // 经 TaskJob 调用时为嵌套事务，Laravel 直接抛 DeadlockException 到外层，由 TaskJob job 级重试兜底
 
+        if ($reviewSource !== null) {
+            $this->queueReviewPull($orderId, (int) $cert->api_id, $reviewSource);
+        }
+
         // 强制更新不返回提示（success 抛 ApiResponseException 须在事务闭包外）
         $force || $this->success();
     }
 
+    // 缺字段兼容旧上游，显式 null 清空。先转换到本站时区，再写入不带时区的 DATETIME。
+    private function reviewAttributes(array $data): array
+    {
+        $attributes = Arr::only($data, self::REVIEW_FIELDS);
+        foreach (['organization_verified_until', 'applicant_verified_until'] as $field) {
+            if (! isset($attributes[$field])) {
+                continue;
+            }
+            $value = $attributes[$field];
+            if (Validator::make(['value' => $value], ['value' => 'required|date_format:Y-m-d\TH:i:sP,Y-m-d\TH:i:s\Z,Y-m-d H:i:s'])->fails()) {
+                unset($attributes[$field]);
+
+                continue;
+            }
+            $attributes[$field] = Carbon::parse($value)->setTimezone(config('app.timezone'));
+        }
+
+        return $attributes;
+    }
+
+    private function queueReviewPull(int $orderId, int $upstream, string $source): void
+    {
+        try {
+            PullCertumReviewEvents::probe($orderId, $upstream, $source);
+        } catch (Throwable) {
+            Log::warning('Certum 审核拉取未入队', ['order_id' => $orderId]);
+        }
+    }
+
     /**
-     * F2-4 证书链签名校验门禁（sync 锁外调用）。
+     * F2-4 证书链规整与签名校验门禁（sync 锁外调用）。
      *
-     * 上游返回 cert + intermediate + issuer 时，校验 intermediate 确实签发了 leaf（唯一自动写链点是
-     * Cert::setIntermediateCertAttribute mutator，无签名校验）。裁决作用于 $data（引用传入），
-     * 锁内 $cert->update($data) 写回照旧、不新增任何 exec/慢 IO。fail-open：
-     *  - 已有该 issuer 链 → 短路跳过 exec（已验过/人工管理，稳态命中率≈100%）。
-     *  - 'ok'          → 不动 $data，锁内照常写链。
-     *  - 'bad'         → unset intermediate_cert（落既有缺链→approving→重 sync 自愈闭环）+ Log::error + 告警。
-     *  - 'unverifiable' → 放行写链 + Log::error + 告警（响亮暴露环境问题，不硬阻塞交付）。
+     * 轻量精准策略（稳态零 exec、零写链、锁内零 chains 查询）：
+     *  - 已有该 issuer 链：
+     *    1) 与入参内容一致且已标记健康 → 直接 unset intermediate_cert 并返回（0 OpenSSL、0 写入）；
+     *    2) 其余情况，存量链经纯内存 inspectChain 判定未坏（ok / unverifiable）→ 保留存量、不覆盖（0 exec、0 写入）；
+     *    3) 仅当存量链被明确判定为 bad（如乱序 4 证书包或同 CN 密钥轮换）时，规整并验签新链，
+     *       确证有效才返回 true 交锁内替换一次。
+     *  - 无该 issuer 链（首次见该 CA）：
+     *    先以 ChainVerifier::normalizeChain 规整顺序并去自签根，再跑三态验签门禁：
+     *    - 'ok'           → 照常写链；
+     *    - 'bad'          → unset intermediate_cert（落缺链→approving→重 sync 自愈闭环）+ Log::error + 告警；
+     *    - 'unverifiable' → fail-open 放行写链 + Log::error + 告警。
      *
      * 告警携密安全：context 白名单仅 order_id + issuer(CN) + reason，绝不携 PEM；openssl 原始输出只进 Log::error。
-     * 新增自动写链路径必须先经本门禁。
      *
-     * @param  array<string, mixed>  $data  上游同步数据（引用：'bad' 时 unset intermediate_cert）
+     * @param  array<string, mixed>  $data  上游同步数据（引用：写入规整链，或在跳过/拒写时 unset intermediate_cert）
+     * @return bool 是否需要在锁内替换已失效的存量链
      */
-    private function guardIntermediateChain(Order $order, array &$data): void
+    private function guardIntermediateChain(Order $order, array &$data): bool
     {
         if (empty($data['cert']) || empty($data['intermediate_cert']) || empty($data['issuer'])) {
-            return;
-        }
-
-        // 已有该 issuer 链（已验过/人工管理）→ 短路跳过 exec
-        if (Chain::where('common_name', $data['issuer'])->exists()) {
-            return;
-        }
-
-        $verifier = app(ChainVerifier::class);
-        $verdict = $verifier->verifyIssued($data['cert'], $data['intermediate_cert'], $data['encryption_alg'] ?? '');
-
-        if ($verdict === 'ok') {
-            return;
+            return false;
         }
 
         $issuer = (string) $data['issuer'];
+        $alg = (string) ($data['encryption_alg'] ?? '');
+        $incomingRaw = str_replace("\r\n", "\n", (string) $data['intermediate_cert']);
+        $incomingTrimmed = trim($incomingRaw);
+
+        if ($incomingTrimmed === '') {
+            unset($data['intermediate_cert']);
+
+            return false;
+        }
+
+        // 单次唯一索引查询（锁外）；稳态命中有链时同时 unset intermediate_cert，消除锁内 mutator 重复查询
+        $existing = Chain::where('common_name', $issuer)->value('intermediate_cert');
+        if ($existing !== null) {
+            $existingTrimmed = str_replace("\r\n", "\n", trim((string) $existing));
+
+            // 轻量快路径 1（内存内容哈希命中：0 OpenSSL、0 exec、0 写入）：
+            // 同值且该存量内容已在本进程确证健康 → O(1) 直接跳过
+            if ($existingTrimmed === $incomingTrimmed && ChainVerifier::isMarkedHealthy($issuer, $existingTrimmed)) {
+                unset($data['intermediate_cert']);
+
+                return false;
+            }
+
+            // 轻量快路径 2（纯内存 inspectChain，0 exec、0 写入）：
+            // 存量链本身合法或不可判 → 记入健康哈希并保留存量；
+            // 若存量是历史乱序坏链（如 pzo.chains#53），即使未升级上游仍返回同款乱序包也会穿透到下方规整自愈
+            if (ChainVerifier::inspectChain((string) $data['cert'], (string) $existing, $alg) !== 'bad') {
+                ChainVerifier::markHealthy($issuer, $existingTrimmed);
+                unset($data['intermediate_cert']);
+
+                return false;
+            }
+
+            // 存量链明确已失效/乱序：规整新链，并仅当新链严格通过顺序与签名确证才替换一次
+            $normalized = ChainVerifier::normalizeChain((string) $data['cert'], $incomingRaw, $alg);
+            if (trim($normalized) === '' || trim($normalized) === $existingTrimmed) {
+                unset($data['intermediate_cert']);
+
+                return false;
+            }
+
+            $structureVerdict = ChainVerifier::inspectChain((string) $data['cert'], $normalized, $alg);
+            $verified = $structureVerdict === 'ok'
+                || ($structureVerdict === 'unverifiable'
+                    && app(ChainVerifier::class)->verifyIssued((string) $data['cert'], $normalized, $alg) === 'ok');
+
+            if ($verified) {
+                $data['intermediate_cert'] = $normalized;
+                ChainVerifier::markHealthy($issuer, trim($normalized));
+                Log::warning('检测到存量中间证书失效或乱序，已替换为规范证书链', [
+                    'order_id' => $order->id,
+                    'issuer' => $issuer,
+                ]);
+
+                return true;
+            }
+
+            unset($data['intermediate_cert']);
+
+            return false;
+        }
+
+        // 首次见到该 issuer：先规整顺序并剥离多余自签根，再跑签名门禁
+        $normalized = ChainVerifier::normalizeChain((string) $data['cert'], $incomingRaw, $alg);
+        $data['intermediate_cert'] = $normalized;
+
+        $verifier = app(ChainVerifier::class);
+        $verdict = $verifier->verifyIssued((string) $data['cert'], $normalized, $alg);
+        $opensslOutput = $verifier->lastOutput();
+
+        if ($verdict === 'ok' && ChainVerifier::inspectChain((string) $data['cert'], $normalized, $alg) === 'bad') {
+            $verdict = 'bad';
+            $opensslOutput = $opensslOutput !== '' ? $opensslOutput.' (chain order invalid)' : 'chain order invalid';
+        }
+
+        if ($verdict === 'ok') {
+            ChainVerifier::markHealthy($issuer, trim($normalized));
+
+            return false;
+        }
 
         if ($verdict === 'bad') {
             // 验签否决：拒写坏链，落缺链自愈路径（retrieved→approving→重 sync）
             Log::error('证书链签名校验失败：中间证书未签发叶证书，拒写 chains', [
                 'order_id' => $order->id,
                 'issuer' => $issuer,
-                'openssl_output' => $verifier->lastOutput(),
+                'openssl_output' => $opensslOutput,
             ]);
             unset($data['intermediate_cert']);
 
@@ -892,14 +1024,14 @@ class Action
                 'bad'
             );
 
-            return;
+            return false;
         }
 
         // 'unverifiable'：运行性失败（openssl 不可用/输出不可解析）→ fail-open 放行写链 + 响亮告警
         Log::error('证书链签名校验无法执行（openssl 不可用或输出不可解析），已 fail-open 放行写链', [
             'order_id' => $order->id,
             'issuer' => $issuer,
-            'openssl_output' => $verifier->lastOutput(),
+            'openssl_output' => $opensslOutput,
         ]);
 
         app(SystemAlert::class)->send(
@@ -912,6 +1044,8 @@ class Action
             24,
             'unavailable'
         );
+
+        return false;
     }
 
     /**
@@ -1690,10 +1824,10 @@ class Action
             // 更新 cert（合并上游数据 + 强制 status=cancelled + cancelled_at）
             $certData['status'] = 'cancelled';
             $certData['cancelled_at'] = now();
-            if ((int) $order->latest_cert_id === (int) $reviewCertId && array_key_exists('review_note', $certData)) {
-                $order->review_note = $certData['review_note'];
+            if ((int) $order->latest_cert_id === (int) $reviewCertId) {
+                $order->fill($this->reviewAttributes($certData));
             }
-            unset($certData['review_note']);
+            Arr::forget($certData, self::REVIEW_FIELDS);
             $cert->update($certData);
 
             // 记录取消时间

@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\BackupCommand;
 use App\Jobs\CreateBackupJob;
 use App\Services\Backup\BackupService;
 use Illuminate\Support\Facades\Artisan;
@@ -68,3 +69,20 @@ test('Artisan 抛异常时写 failed 进度', function () {
         ->and($progress['stage'])->toBe('error')
         ->and($progress['message'])->toBe('备份失败');
 });
+
+test('任务进度区分 COS 上传和本地清理结果', function (int $exitCode, string $message) {
+    Artisan::shouldReceive('call')->once()->with('schedule:backup')->andReturn($exitCode);
+    Artisan::shouldReceive('output')->once()->andReturn('仅内部可见的命令输出');
+    $service = app(BackupService::class);
+    $token = $service->newJobToken();
+
+    (new CreateBackupJob($token, adminId: 1))->handle($service);
+
+    $this->getJson('/api/admin/database/jobs/'.$token)->assertOk()
+        ->assertJsonPath('data.progress.status', 'failed')
+        ->assertJsonPath('data.progress.message', $message)
+        ->assertJsonMissingPath('data.progress.output');
+})->with([
+    [BackupCommand::COS_UPLOAD_FAILED, '本地备份已保存，腾讯云 COS 上传或完整性校验未通过'],
+    [BackupCommand::LOCAL_CLEANUP_FAILED, '备份已生成，滚动清理未完成'],
+]);

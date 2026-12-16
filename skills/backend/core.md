@@ -364,11 +364,11 @@ python3 skills/scripts/mutation-shards.py probe \
   --test-path backend/tests/Unit/Services/Acme/ActionTest.php
 ```
 
-编排器以单文件分片完整运行并缓存证据，最终按 mutant 数加权比较 `min_msi`。`probe --test-path` 会显著缩短开发期覆盖基线，但只生成指定测试文件覆盖行的 mutation，输出固定标记 `PROBE_ONLY_PARTIAL`，其分数、mutant 数和结果都不能充当完整分片或发布证据。Pest 会按局部基线耗时推导 mutant 超时预算；若局部文件过大、过滤测试组超过该预算，probe 会将任何 `timeout` 标成 `PROBE_ONLY_INVALID` 并失败，禁止把 Pest 显示的 timeout 100% 当作测试强度。此时应拆用更聚焦的测试文件，或省略 `--test-path` 改跑全量基线 probe。底层诊断不得把 `--bail` 结果写入缓存，因为它会同时改变前置 PHPUnit 基线且可能留下 `pending>0`。
+编排器以单文件分片完整运行并缓存证据，最终按 mutant 数加权比较 `min_msi`。`probe --test-path` 会显著缩短开发期覆盖基线，但只生成指定测试文件覆盖行的 mutation，输出固定标记 `PROBE_ONLY_PARTIAL`，其分数、mutant 数和结果都不能充当完整分片或发布证据。Pest 按基线耗时推导 mutant 超时预算，`test-mutate.sh` 为外层 Pest 注入 `max(实测, 90 秒)` 下限；若局部文件过大、过滤测试组仍超过该预算，probe 会将任何 `timeout` 标成 `PROBE_ONLY_INVALID` 并失败，禁止把 Pest 显示的 timeout 100% 当作测试强度。此时应拆用更聚焦的测试文件，或省略 `--test-path` 改跑全量基线 probe。底层诊断不得把 `--bail` 结果写入缓存，因为它会同时改变前置 PHPUnit 基线且可能留下 `pending>0`。
 
 **依赖（dev 容器已内置，开箱即跑）**：
 
-- 开发容器（`docker/php/Dockerfile`）已装 **jq + pcov**。pcov 默认 `pcov.enabled=0`（不拖慢普通 `make test`）；`backend/scripts/test-mutate.sh` 跑变异时创建独立临时 INI 扫描目录并通过 `PHP_INI_SCAN_DIR` 传给 paratest worker，结束由 `trap` 删除，不写共享 `conf.d`。
+- 开发容器（`docker/php/Dockerfile`）已装 **jq + pcov**。pcov 默认 `pcov.enabled=0`（不拖慢普通 `make test`）；`backend/scripts/test-mutate.sh` 只给覆盖基线开启 pcov：用临时 php 包装器加 `-d pcov.enabled=1` 启动外层 Pest，并经 `PHP_BINARY` 交给 paratest worker；mutant 子进程用普通 php，不承担 pcov 的执行钩子开销。不写共享 `conf.d`，也不用会被子进程继承的 `PHP_INI_SCAN_DIR`。
 - 容器内必锁测试库：`docker compose exec -T -e DB_DATABASE=ssl_manager_test app composer test:mutate`（否则 RefreshDatabase 清开发库）。
 - **宿主机直跑**才需自备 coverage driver（xdebug/pcov）+ jq；本机无 php/composer 时一律走容器。
 

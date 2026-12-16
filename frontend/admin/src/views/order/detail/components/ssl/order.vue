@@ -115,6 +115,17 @@
             </el-button>
           </td>
         </tr>
+        <tr v-if="order.organization_verified_until != null">
+          <td class="label">组织验证</td>
+          <td class="content">
+            有效期到
+            {{
+              dayjs(order.organization_verified_until).format(
+                "YYYY-MM-DD HH:mm:ss"
+              )
+            }}
+          </td>
+        </tr>
         <tr v-if="order.contact">
           <td class="label">联系人</td>
           <td class="content">
@@ -130,6 +141,17 @@
             >
               点击修改
             </el-button>
+          </td>
+        </tr>
+        <tr v-if="order.applicant_verified_until != null">
+          <td class="label">联系人验证</td>
+          <td class="content">
+            有效期到
+            {{
+              dayjs(order.applicant_verified_until).format(
+                "YYYY-MM-DD HH:mm:ss"
+              )
+            }}
           </td>
         </tr>
         <tr>

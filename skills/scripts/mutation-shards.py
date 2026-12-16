@@ -50,6 +50,15 @@ PROFILE_RE = re.compile(
     r"([0-9][0-9,]*(?:\.[0-9]+)?)s\s*$",
     re.IGNORECASE,
 )
+TIMEOUT_FLOOR_RE = re.compile(
+    r"(?m)^MUTATION_TIMEOUT_FLOOR floor=(\d+) baseline=([0-9]+(?:\.[0-9]+)?) "
+    r"timeout=(\d+) applied=([01])\s*$"
+)
+FORMAL_TIMEOUT_FLOOR_SECONDS = 90
+DB_REUSE_RE = re.compile(
+    r"(?m)^MUTATION_DB_REUSE enabled=([01]) checked=(\d+) reused=(\d+) "
+    r"fresh=(\d+) errors=(\d+) reset=(\d+) check_ms=([0-9]+(?:\.[0-9]+)?)\s*$"
+)
 SKIP_DIR_NAMES = {
     ".git",
     "node_modules",
@@ -181,6 +190,70 @@ def parse_mutation_output(output: str) -> Dict[str, object]:
         "duration_seconds": float(duration_matches[-1].replace(",", "")),
         "survivors": survivors,
         "slow_mutations": slow_mutations,
+    }
+
+
+def validate_timeout_floor(output: str, result: Mapping[str, object]) -> None:
+    """正式分片必须证明 mutant 超时确实采用了固定下限。
+
+    下限由 backend/scripts/mutation-timeout-floor.php 注入外层 Pest；若 Pest 升级后
+    不再读取该绑定，超时会退回极短的并行基线时长，因此缺少 applied=1 标记即拒绝。
+    """
+    plain = strip_ansi(output)
+    generated_matches = list(re.finditer(
+        r"(?m)^\s*(\d+)\s+Mutations for\s+(\d+)\s+Files created\s*$",
+        plain,
+    ))
+    attempt = plain[generated_matches[-1].start():] if generated_matches else plain
+    matches = TIMEOUT_FLOOR_RE.findall(attempt)
+    if len(matches) != 1:
+        raise ValueError("mutation 输出缺少唯一的超时下限标记")
+    floor, _baseline, timeout, applied = matches[0]
+    started = sum(int(result.get(key, 0)) for key in ("tested", "untested", "timeout"))
+    if int(floor) != FORMAL_TIMEOUT_FLOOR_SECONDS:
+        raise ValueError("mutation 超时下限不是固定 90 秒")
+    minimum_timeout = int(
+        FORMAL_TIMEOUT_FLOOR_SECONDS + max(5, FORMAL_TIMEOUT_FLOOR_SECONDS * 0.2)
+    )
+    if int(timeout) < minimum_timeout:
+        raise ValueError("mutation 超时预算低于固定下限")
+    if started and applied != "1":
+        raise ValueError("mutation 超时下限未被 Pest 采用")
+
+
+def validate_db_reuse(output: str, result: Mapping[str, object]) -> Dict[str, int]:
+    """正式分片必须证明每个 mutant 子进程都执行了测试库干净检查。
+
+    backend/scripts/mutation-db-reuse.php 只在核对表结构、精确行数、CHECKSUM 与
+    AUTO_INCREMENT 全部等于迁移后参考时才跳过 migrate:fresh。检查记录数必须等于实际
+    启动的 mutant 进程数（tested + untested + timeout）；缺失说明检查被跳过，拒绝证据。
+    """
+    plain = strip_ansi(output)
+    generated_matches = list(re.finditer(
+        r"(?m)^\s*(\d+)\s+Mutations for\s+(\d+)\s+Files created\s*$",
+        plain,
+    ))
+    attempt = plain[generated_matches[-1].start():] if generated_matches else plain
+    matches = DB_REUSE_RE.findall(attempt)
+    if len(matches) != 1:
+        raise ValueError("mutation 输出缺少唯一的测试库复用检查标记")
+    enabled, checked, reused, fresh, errors, reset, _ms = matches[0]
+    started = sum(int(result.get(key, 0)) for key in ("tested", "untested", "timeout"))
+    if int(checked) != started:
+        raise ValueError(
+            f"测试库干净检查记录数 {checked} 不等于启动的 mutant 数 {started}"
+        )
+    if int(reused) + int(fresh) != int(checked):
+        raise ValueError("测试库复用检查计数不闭合")
+    if enabled == "0" and int(reused) != 0:
+        raise ValueError("测试库复用未启用却跳过了迁移")
+    return {
+        "enabled": int(enabled),
+        "checked": int(checked),
+        "reused": int(reused),
+        "fresh": int(fresh),
+        "errors": int(errors),
+        "reset": int(reset),
     }
 
 
@@ -579,6 +652,12 @@ def collect_files(
                 ]
                 candidates.extend(directory_path / name for name in child_files)
         for path in candidates:
+            # 与隔离快照的 rsync 排除规则保持一致，不读取宿主密钥或运行产物。
+            if path.parent == ROOT / "backend" and (
+                path.name in {".env", ".phpunit.result.cache", ".upgrade-bootstrap.lock", "auth.json"}
+                or (path.name.startswith(".env.") and path.name != ".env.example")
+            ):
+                continue
             try:
                 resolved = path.resolve()
                 relative_parts = path.relative_to(ROOT).parts
@@ -887,6 +966,8 @@ def command_run(args: argparse.Namespace) -> int:
                     return return_code or 1
                 try:
                     result = parse_mutation_output(output)
+                    validate_timeout_floor(output, result)
+                    validate_db_reuse(output, result)
                 except ValueError as exc:
                     print(
                         f"mutation 分片 {shard_id} 证据无效：{exc}",
