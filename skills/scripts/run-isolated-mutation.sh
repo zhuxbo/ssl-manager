@@ -213,6 +213,8 @@ rsync -a \
     --include '/.env.example' \
     --exclude '/.env' \
     --exclude '/.env.*' \
+    --exclude '/.phpunit.result.cache' \
+    --exclude '/.upgrade-bootstrap.lock' \
     --exclude 'auth.json' \
     --exclude vendor \
     --exclude storage \
@@ -286,7 +288,8 @@ if ! mutation_positive_int "$MUTATION_DOCKER_CPUS"; then
 fi
 if [[ -z "${MUTATION_APP_CPUS:-}" ]]; then
     MUTATION_APP_CPUS=$((MUTATION_DOCKER_CPUS - 2))
-    ((MUTATION_APP_CPUS <= 6)) || MUTATION_APP_CPUS=6
+    # 大核数机器仍留两个 CPU 给宿主，限制 3 GiB 应用容器的 worker 数。
+    ((MUTATION_APP_CPUS <= 10)) || MUTATION_APP_CPUS=10
     ((MUTATION_APP_CPUS >= 1)) || MUTATION_APP_CPUS=1
 fi
 if [[ -z "${MUTATION_MYSQL_CPUS:-}" ]]; then
@@ -301,6 +304,7 @@ for cpu_value in "$MUTATION_APP_CPUS" "$MUTATION_MYSQL_CPUS"; do
     fi
 done
 export MUTATION_APP_CPUS MUTATION_MYSQL_CPUS
+printf 'Mutation CPU: docker=%s app=%s mysql=%s\n' "$MUTATION_DOCKER_CPUS" "$MUTATION_APP_CPUS" "$MUTATION_MYSQL_CPUS"
 
 # macOS 的 bind mount 适合只做一次输入。先把冻结快照复制到 Docker 原生
 # volume，正式 mutation 期间不再跨宿主文件系统读取大量 PHP/vendor 小文件。
@@ -310,8 +314,17 @@ APP_VOLUME_CREATED=1
 docker volume create "$APP_VOLUME_NAME" >/dev/null
 PLUGINS_VOLUME_CREATED=1
 docker volume create "$PLUGINS_VOLUME_NAME" >/dev/null
-SEED_CONTAINER_STARTED=1
+# 先启动一次性 MySQL，让 tmpfs 数据库初始化与快照复制重叠。
+# 等 compose 返回后才启动 seed，取消时仍只需跟踪一个前台客户端。
 DB_CONTAINER_STARTED=1
+docker compose \
+    --project-directory "$PROJECT_ROOT" \
+    --profile tools \
+    run --rm --no-deps -d \
+    --name "$DB_CONTAINER_NAME" \
+    mutation-mysql >/dev/null
+
+SEED_CONTAINER_STARTED=1
 docker compose \
     --project-directory "$PROJECT_ROOT" \
     --profile tools \
@@ -350,15 +363,6 @@ if [[ "$seed_rc" -ne 0 ]]; then
 fi
 remove_and_confirm_container "$SEED_CONTAINER_NAME"
 SEED_CONTAINER_STARTED=0
-
-# mutation 不共用开发 MySQL：每次启动一个数据目录在 tmpfs 的一次性实例。
-# 它仍使用 MySQL 8.4/InnoDB 及完整事务/外键/唯一索引语义，仅放宽崩溃耐久性。
-docker compose \
-    --project-directory "$PROJECT_ROOT" \
-    --profile tools \
-    run --rm --no-deps -d \
-    --name "$DB_CONTAINER_NAME" \
-    mutation-mysql >/dev/null
 
 db_ready=0
 for _ in $(seq 1 90); do
@@ -419,8 +423,11 @@ elif [[ "$PLUGIN_WRITE_SMOKE" == "1" ]]; then
     docker "${docker_args[@]}" \
         -lc 'exec php artisan test tests/Feature/Services/PluginManagerMigrationRollbackTest.php' &
 else
+    # storage 挂载 tmpfs 后快照里的目录被遮住，Blade 启动时需要能解析编译目录。
     docker "${docker_args[@]}" \
-        -lc 'umask 077
+        -lc 'set -e
+umask 077
+mkdir -p storage/framework/views
 php artisan migrate --force --no-interaction
 exec bash scripts/test-mutate.sh "$@"' bash "$@" &
 fi

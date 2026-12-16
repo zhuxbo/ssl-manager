@@ -652,6 +652,12 @@ def collect_files(
                 ]
                 candidates.extend(directory_path / name for name in child_files)
         for path in candidates:
+            # 与隔离快照的 rsync 排除规则保持一致，不读取宿主密钥或运行产物。
+            if path.parent == ROOT / "backend" and (
+                path.name in {".env", ".phpunit.result.cache", ".upgrade-bootstrap.lock", "auth.json"}
+                or (path.name.startswith(".env.") and path.name != ".env.example")
+            ):
+                continue
             try:
                 resolved = path.resolve()
                 relative_parts = path.relative_to(ROOT).parts

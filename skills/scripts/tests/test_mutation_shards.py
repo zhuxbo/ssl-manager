@@ -101,6 +101,25 @@ class MutationShardsTest(unittest.TestCase):
         self.assertIn(ROOT / "docker", common_roots)
         self.assertIn(ROOT / "compose.yaml", common_roots)
 
+    def test_shared_fingerprint_only_tracks_snapshot_inputs(self) -> None:
+        module = load_module()
+        registry = module.load_registry()
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            module, "ROOT", Path(directory)
+        ):
+            backend = module.ROOT / "backend"
+            backend.mkdir()
+            before = module.build_inputs(registry, registry[0])
+            for name in (".env", ".env.testing", ".phpunit.result.cache",
+                         ".upgrade-bootstrap.lock", "auth.json"):
+                (backend / name).write_text("local", encoding="utf-8")
+            self.assertEqual(before, module.build_inputs(registry, registry[0]))
+            for name in (".env.example", "phpunit.xml", "composer.lock"):
+                path = backend / name
+                path.write_text("shared", encoding="utf-8")
+                self.assertNotEqual(before, module.build_inputs(registry, registry[0]))
+                path.unlink()
+
     def test_formal_test_args_run_direct_unit_tests_before_feature_tests(self) -> None:
         module = load_module()
 

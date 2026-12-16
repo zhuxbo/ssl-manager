@@ -253,7 +253,7 @@ class MutateTargetsTest(unittest.TestCase):
         self.assertIn("--exclude '/.env.*'", wrapper)
         self.assertIn("--exclude 'auth.json'", wrapper)
         self.assertIn(
-            "php artisan migrate --force --no-interaction",
+            "mkdir -p storage/framework/views\nphp artisan migrate --force --no-interaction",
             wrapper,
         )
         self.assertNotIn("MutationTimeoutBudgetTest.php", wrapper)
@@ -310,13 +310,15 @@ class MutateTargetsTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         start_position = wrapper.index('mutation-mysql >/dev/null')
+        seed_position = wrapper.index('cp -a /source/. /native-app/')
         ready_position = wrapper.index('mysqladmin ping', start_position)
         app_position = wrapper.index('docker_args=(', ready_position)
         cleanup_position = wrapper.index(
             'remove_and_confirm_container "$DB_CONTAINER_NAME"',
         )
 
-        self.assertLess(start_position, ready_position)
+        self.assertLess(start_position, seed_position)
+        self.assertLess(seed_position, ready_position)
         self.assertLess(ready_position, app_position)
         self.assertLess(cleanup_position, start_position)
 
@@ -430,6 +432,7 @@ class MutateTargetsTest(unittest.TestCase):
                 ),
             )
             self.assertIn("mutation-app", docker_args)
+            self.assertIn("MUTATE_PROCESSES=8\n", docker_args)
             self.assertNotRegex(
                 docker_args,
                 re.compile(r"/pest-temp:/var/www/vendor/pestphp/pest/\.temp"),

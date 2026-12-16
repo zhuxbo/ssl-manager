@@ -27,6 +27,10 @@ if ($floorValue === false || preg_match('/^[1-9][0-9]{0,3}$/', $floorValue) !== 
 
 require_once __DIR__.'/../vendor/autoload.php';
 
+if (getenv('MUTATION_FORMAL_SCOPE') === '1') {
+    require __DIR__.'/mutation-generation.php';
+}
+
 if (! class_exists(TelemetryRepository::class)
     || ! class_exists(Container::class)) {
     fwrite(STDERR, "pest-plugin-mutate 缺少 TelemetryRepository，无法设置 mutation 超时下限\n");
