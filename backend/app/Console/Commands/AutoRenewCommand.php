@@ -180,7 +180,7 @@ class AutoRenewCommand extends Command
                 $this->error("订单 #{$order->id} {$action} 失败: {$e->getMessage()}");
                 $this->sendFailureNotification($order, $action, self::FALLBACK_REASON);
 
-                // pull scheduler 自动重签/续费失败：服务端自写 status=failure，交小时聚合告警
+                // pull scheduler 自动重签/续费失败：服务端自写 status=failure，交每日聚合告警
                 // （客户端零参与）。message 归一（不泄露原始异常）、以「自动{续费|重签}失败：」开头，与客户端
                 // 部署失败天然可辨。跳过类（IP/委托/缺价/余额）不进本 catch，保持既有仅用户兜底通知语义不变。
                 app(AutoDeployReportService::class)->recordServerFailure(
@@ -219,11 +219,11 @@ class AutoRenewCommand extends Command
         // 支持的 CA 在估算的 DCV 复用期内沿用原验证方式，否则仍要求有效委托。
         $reusedValidationMethod = $action === 'reissue' ? $this->reissueValidationMethod($order) : null;
         $ca = strtolower($product->ca ?? '');
-        if ($reusedValidationMethod === null && ! $this->checkDelegationValidity(
+        if ($reusedValidationMethod === null && ! app(AutoRenewService::class)->checkDelegationValidity(
             $user->id,
-            $cert->alternative_names,
+            DomainUtil::certificateDomains($cert->alternative_names, $product->toArray(), $cert->alternative_names),
             $ca,
-            is_array($cert->validation) ? $cert->validation : [],
+            (int) $product->total_max === 1,
         )) {
             $this->warn("订单 #{$order->id} 跳过：无有效委托记录");
             $this->sendFailureNotification($order, $action, '部分域名 CNAME 委托未配置或验证未通过，已跳过');
@@ -245,7 +245,7 @@ class AutoRenewCommand extends Command
                 app(SystemAlert::class)->send(
                     'missing_price',
                     '产品价格未配置（自动续费已跳过）',
-                    "product_id={$product->id} period={$order->period} 无任何价格行，该组合自动续费已跳过，请补配价格",
+                    "产品编号 {$product->id}、服务周期 {$order->period} 个月未配置价格，已跳过自动续费，请补充价格配置",
                     [
                         'product_id' => $product->id,
                         'period' => $order->period,
@@ -511,22 +511,5 @@ class AutoRenewCommand extends Command
         } catch (Throwable $e) {
             $this->error("发送通知失败: {$e->getMessage()}");
         }
-    }
-
-    /**
-     * 检查所有域名是否都有有效委托记录（即时验证）
-     */
-    private function checkDelegationValidity(
-        int $userId,
-        string $domains,
-        string $ca,
-        array $sourceValidation,
-    ): bool {
-        return app(AutoRenewService::class)->checkDelegationValidity(
-            $userId,
-            $domains,
-            $ca,
-            $sourceValidation,
-        );
     }
 }

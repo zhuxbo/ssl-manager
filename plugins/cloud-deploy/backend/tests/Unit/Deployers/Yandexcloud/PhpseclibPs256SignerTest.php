@@ -33,10 +33,21 @@ test('phpseclib 适配器生成标准 PS256 JWS，可由独立公钥配置验签
         ->withSaltLength(32);
     expect($verifier->verify("$header64.$claims64", $decode($signature64)))->toBeTrue();
 
-    $wrongSaltVerifier = $privateKey->getPublicKey()
-        ->withPadding(RSA::SIGNATURE_PSS)
-        ->withHash('sha256')
-        ->withMGFHash('sha256')
-        ->withSaltLength(20);
-    expect($wrongSaltVerifier->verify("$header64.$claims64", $decode($signature64)))->toBeFalse();
+    // 新版 phpseclib 验签默认自动识别盐长度，不按 withSaltLength 检查；临时打开严格检查，
+    // 才能证明签名用的是 PS256 规定的 32 字节盐。用完恢复原设置，不影响其他用例。
+    $saltDiscovery = new ReflectionProperty(RSA::class, 'autoSaltLength');
+    $previousSaltDiscovery = $saltDiscovery->getValue();
+    RSA::disableSaltLengthDiscovery();
+    try {
+        expect($verifier->verify("$header64.$claims64", $decode($signature64)))->toBeTrue();
+
+        $wrongSaltVerifier = $privateKey->getPublicKey()
+            ->withPadding(RSA::SIGNATURE_PSS)
+            ->withHash('sha256')
+            ->withMGFHash('sha256')
+            ->withSaltLength(20);
+        expect($wrongSaltVerifier->verify("$header64.$claims64", $decode($signature64)))->toBeFalse();
+    } finally {
+        $saltDiscovery->setValue(null, $previousSaltDiscovery);
+    }
 });

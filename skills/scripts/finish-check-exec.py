@@ -585,6 +585,8 @@ def command_run(args: argparse.Namespace) -> int:
         with os.fdopen(fd, "w", encoding="utf-8") as log_handle:
             with guard_subprocess_spawn_signals() as previous_signal_mask:
                 def restore_child_signal_mask() -> None:
+                    # 后台启动的执行器可能继承 SIG_IGN，独立会话中的部署测试需能捕获 SIGINT。
+                    signal.signal(signal.SIGINT, signal.SIG_DFL)
                     signal.pthread_sigmask(
                         signal.SIG_SETMASK,
                         previous_signal_mask,

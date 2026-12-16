@@ -4,6 +4,7 @@ use App\Exceptions\ApiResponseException;
 use App\Models\Callback;
 use App\Models\Cert;
 use App\Models\CnameDelegation;
+use App\Models\DomainValidationRecord;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Setting;
@@ -644,6 +645,106 @@ test('updateDCV processing 委托方法对上游转 txt 并创建委托任务', 
         ->and(Task::where('order_id', $order->id)->where('action', 'delegation')->count())->toBe(1);
 });
 
+test('updateDCV 单域 Certum 转委托返回两条独立绑定并冻结当前代理域', function (string $status) {
+    [$order, $cert, , $user] = orderMutationFixture($status, [], [
+        'common_name' => 'example.com',
+        'alternative_names' => 'example.com,www.example.com',
+        'csr' => 'unused-csr',
+        'dcv' => ['method' => 'cname'],
+        'validation' => [['domain' => 'example.com', 'method' => 'cname', 'value' => 'old.cname.test', 'verified' => 1]],
+    ], ['ca' => 'certum', 'total_max' => 1]);
+    $oldRoot = CnameDelegation::factory()->create([
+        'user_id' => $user->id, 'zone' => 'example.com', 'prefix' => '_certum',
+        'proxy_domain' => 'legacy.example.net', 'valid' => true,
+    ]);
+    $apiDcv = ['method' => 'txt', 'dns' => ['host' => '_certum', 'value' => 'NewToken']];
+    $api = Mockery::mock(Api::class);
+    if ($status === 'processing') {
+        $api->shouldReceive('updateDCV')->once()->with($order->id, 'txt')->andReturn([
+            'code' => 1, 'data' => ['dcv' => $apiDcv],
+        ]);
+    } else {
+        $api->shouldNotReceive('updateDCV');
+    }
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'delegation'));
+    $rows = array_column($response['data']['validation'], null, 'domain');
+    $www = CnameDelegation::where('user_id', $user->id)->where('zone', 'www.example.com')->where('prefix', '_certum')->sole();
+    $cert->refresh();
+    expect($response['data']['dcv'])->toEqual($status === 'processing' ? $apiDcv : ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true])
+        ->and($response['data']['validation'])->toEqual($cert->validation)
+        ->and($cert->dcv['is_delegate'])->toBeTrue()
+        ->and(array_keys($rows))->toBe(['example.com', 'www.example.com'])
+        ->and($oldRoot->fresh()->proxy_domain)->toBe('legacy.example.net')
+        ->and($rows['example.com']['delegation_valid'])->toBeFalse();
+    foreach ([$oldRoot, $www] as $binding) {
+        $row = $rows[$binding->zone];
+        expect($row['delegation_id'])->toBe($binding->id)
+            ->and($row['delegation_zone'])->toBe($binding->zone)
+            ->and($row['delegation_target'])->toBe($binding->label.'.proxy.example.com')
+            ->and($row['value'] ?? null)->toBe($status === 'processing' ? 'NewToken' : null)
+            ->and($row)->not->toHaveKey('verified');
+    }
+})->with(['pending', 'processing']);
+
+test('updateDCV 离开委托且上游未返回挑战时清除旧绑定及验证结果', function () {
+    [$order, $cert, , $user] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'example.com',
+        'csr' => 'unused-csr',
+        'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true],
+    ], ['ca' => 'certum', 'total_max' => 1]);
+    $bound = CnameDelegation::factory()->create([
+        'user_id' => $user->id, 'zone' => 'example.com', 'prefix' => '_certum',
+    ]);
+    $cert->update(['validation' => [[
+        'domain' => 'example.com', 'method' => 'txt', 'value' => 'PreviousToken', 'verified' => 1,
+        'is_delegate' => true, 'delegation_id' => $bound->id, 'delegation_target' => $bound->target_fqdn,
+        'delegation_zone' => $bound->zone, 'auto_txt_written' => true,
+    ]]]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('updateDCV')->once()->with($order->id, 'cname')->andReturn(['code' => 1]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'cname'));
+    $cert->refresh();
+    expect($response['data'])->toEqual([
+        'dcv' => ['method' => 'cname'], 'validation' => [['domain' => 'example.com', 'method' => 'cname']],
+    ])->and($cert->dcv)->toEqual($response['data']['dcv'])
+        ->and($cert->validation)->toEqual($response['data']['validation'])
+        ->and($bound->fresh()->target_fqdn)->toBe($bound->target_fqdn)
+        ->and(Task::where('order_id', $order->id)->where('action', 'delegation')->exists())->toBeFalse();
+});
+
+test('updateDCV 在上游没有挑战时返回由当前 CSR 和订单唯一值生成的 Sectigo CNAME', function (string $status, ?string $uniqueValue) {
+    $group = SettingGroup::firstOrCreate(['name' => 'site'], ['title' => 'Site', 'weight' => 1]);
+    Setting::updateOrCreate(['group_id' => $group->id, 'key' => 'sectigoDcv'], ['type' => 'boolean', 'value' => true, 'weight' => 0]);
+    Setting::clearGroupCache($group->id);
+    [$order, $cert] = orderMutationFixture($status, [], [
+        'alternative_names' => 'example.com', 'csr' => $this->generateTestCsr(), 'unique_value' => $uniqueValue,
+    ], ['ca' => 'sectigo', 'total_max' => 1]);
+    $api = Mockery::mock(Api::class);
+    if ($status === 'processing') {
+        $api->shouldReceive('updateDCV')->once()->with($order->id, 'cname')->andReturn(['code' => 1]);
+    } else {
+        $api->shouldNotReceive('updateDCV');
+    }
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'cname'));
+    $dns = $response['data']['dcv']['dns'];
+    $valueLabel = $uniqueValue === null ? 'cn[0-9]+' : preg_quote(strtolower($uniqueValue), '/');
+    expect($dns['type'])->toBe('CNAME')
+        ->and($dns['value'])->toMatch('/^[a-f0-9]{32}\.[a-f0-9]{32}\.'.$valueLabel.'\.sectigo\.com$/')
+        ->and($response['data']['validation'][0]['value'])->toBe($dns['value'])
+        ->and($cert->fresh()->dcv['dns'])->toEqual($dns);
+})->with([
+    '待提交沿用订单唯一值' => ['pending', 'OrderToken'],
+    '待提交缺值自动生成' => ['pending', null],
+    '处理中沿用订单唯一值' => ['processing', 'OrderToken'],
+    '处理中缺值自动生成' => ['processing', null],
+]);
+
 test('updateDCV unpaid 和 pending 都精确写入本地验证数据且不调上游', function (string $status) {
     [$order, $cert] = orderMutationFixture($status, [], [
         'alternative_names' => 'example.test',
@@ -786,6 +887,37 @@ test('commit 为 SSL DV 新单不会泄露 SMIME 组织或前驱字段', functio
     ]);
 });
 
+test('commit 单域 Certum 只收到 www 挑战时返回本地补齐的根域绑定', function () {
+    [$order, $cert] = orderMutationFixture('pending', [], [
+        'action' => 'new', 'amount' => '1.00', 'common_name' => 'example.com', 'alternative_names' => 'example.com,www.example.com',
+        'dcv' => ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true], 'validation' => [],
+    ], ['ca' => 'certum', 'total_max' => 1]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('new')->once()->andReturn(['code' => 1, 'data' => [
+        'api_id' => 'new-id', 'cert_apply_status' => 1,
+        'validation' => [['domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'SharedToken']],
+    ]]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->commit($order->id));
+    $cert->refresh();
+    $rows = array_column($response['data']['validation'], null, 'domain');
+    expect($response['data']['order_id'])->toBe($order->id)
+        ->and($response['data']['cert_apply_status'])->toBe(1)
+        ->and($cert->cert_apply_status)->toBe(1)
+        ->and($response['data']['dcv'])->toEqual(['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true])
+        ->and($response['data']['validation'])->toEqual($cert->validation)
+        ->and($rows)->toHaveCount(2)
+        ->and($rows['www.example.com']['value'])->toBe('SharedToken')
+        ->and($rows['example.com']['value'])->toBe('SharedToken')
+        ->and($rows['www.example.com']['delegation_id'])->not->toBe($rows['example.com']['delegation_id']);
+    foreach ($rows as $domain => $row) {
+        $bound = CnameDelegation::where('user_id', $order->user_id)->where('zone', $domain)->where('prefix', '_certum')->sole();
+        expect($row['delegation_id'])->toBe($bound->id)
+            ->and($row['delegation_target'])->toBe($bound->target_fqdn);
+    }
+});
+
 test('commit 上游失败精确保留消息和结构化错误', function () {
     [$order, $cert] = orderMutationFixture('pending', [], [
         'action' => 'new',
@@ -899,4 +1031,284 @@ test('commitCancel 退款期在精确边界内创建取消任务而早一秒拒�
 })->with([
     'exact boundary' => [true],
     'one second outside' => [false],
+]);
+
+test('人工触发 revalidate 强制清除已写标记并兼容大写 TXT 方法重新派发委托写入任务', function () {
+    [$order, $cert, , $user] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'example.com',
+        'dcv' => ['method' => 'TXT', 'is_delegate' => true, 'ca' => 'sectigo'],
+    ], ['ca' => 'sectigo', 'total_max' => 1]);
+    $delegation = CnameDelegation::factory()->create([
+        'user_id' => $user->id,
+        'zone' => 'example.com',
+        'prefix' => '_pki-validation',
+        'proxy_domain' => 'proxy.example.com',
+        'valid' => true,
+    ]);
+    $cert->update(['validation' => [[
+        'domain' => 'example.com',
+        'method' => 'TXT',
+        'host' => '_pki-validation',
+        'value' => 'CurrentToken',
+        'is_delegate' => true,
+        'delegation_id' => $delegation->id,
+        'delegation_zone' => 'example.com',
+        'delegation_target' => $delegation->target_fqdn,
+        'auto_txt_written' => true,
+        'auto_txt_written_at' => '2026-01-01 00:00:00',
+    ]]]);
+    DomainValidationRecord::create([
+        'order_id' => $order->id,
+        'last_check_at' => now()->subHour(),
+        'next_check_at' => now()->addHours(6),
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('revalidate')->twice()->with($order->id)->andReturn(['code' => 1]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    // 默认后台任务调用（如 ValidateCommand -> TaskJob）：保留已写标记与退避记录，不重复派发 delegation
+    orderMutationSuccess(fn () => $this->orderMutationAction->revalidate($order->id));
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeTrue()
+        ->and($cert->fresh()->validation[0]['auto_txt_written'])->toBeTrue()
+        ->and(Task::where('order_id', $order->id)->orderBy('action')->pluck('action')->all())->toBe(['sync']);
+
+    // 人工点击验证（forceRewriteTxt=true）：通过校验后重置退避并清除已写标记，强制派发 delegation
+    Cache::store('runtime')->flush();
+    Task::where('order_id', $order->id)->delete();
+    orderMutationSuccess(fn () => $this->orderMutationAction->revalidate($order->id, true));
+
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeFalse()
+        ->and($cert->fresh()->validation[0])->not->toHaveKey('auto_txt_written')
+        ->and(Task::where('order_id', $order->id)->orderBy('action')->pluck('action')->all())->toBe(['delegation', 'sync']);
+});
+
+test('sync 在待验证挑战轮换时重置验证退避记录，状态变更或挑战未变时不误删', function () {
+    [$order, $cert] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'example.com',
+        'dcv' => ['method' => 'txt'],
+        'validation' => [['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'OldToken']],
+    ]);
+    DomainValidationRecord::create([
+        'order_id' => $order->id,
+        'last_check_at' => now()->subHour(),
+        'next_check_at' => now()->addHours(12),
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->twice()->with($order->id)->andReturn(
+        ['code' => 1, 'data' => [
+            'status' => 'processing',
+            'dcv' => ['method' => 'txt'],
+            'validation' => [['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'OldToken']],
+        ]],
+        ['code' => 1, 'data' => [
+            'status' => 'processing',
+            'dcv' => ['method' => 'txt'],
+            'validation' => [['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'RotatedToken']],
+        ]],
+    );
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $this->orderMutationAction->sync($order->id, true);
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeTrue();
+
+    Cache::store('runtime')->flush();
+    $this->orderMutationAction->sync($order->id, true);
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeFalse()
+        ->and($cert->fresh()->validation[0]['value'])->toBe('RotatedToken');
+
+    // 状态同步跃迁（processing -> active）或非 processing 状态时不走退避重置分支
+    [$issuedOrder] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'example.com',
+        'dcv' => ['method' => 'txt'],
+        'validation' => [['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'Old']],
+    ]);
+    [$approvingOrder] = orderMutationFixture('approving', [], [
+        'alternative_names' => 'example.com',
+        'dcv' => ['method' => 'txt'],
+        'validation' => [['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'Old']],
+    ]);
+    DomainValidationRecord::create(['order_id' => $issuedOrder->id, 'last_check_at' => now(), 'next_check_at' => now()->addHour()]);
+    DomainValidationRecord::create(['order_id' => $approvingOrder->id, 'last_check_at' => now(), 'next_check_at' => now()->addHour()]);
+
+    $guardApi = Mockery::mock(Api::class);
+    $guardApi->shouldReceive('get')->once()->with($issuedOrder->id)->andReturn([
+        'code' => 1,
+        'data' => [
+            'status' => 'active',
+            'dcv' => ['method' => 'txt'],
+            'validation' => [['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'Changed']],
+        ],
+    ]);
+    $guardApi->shouldReceive('get')->once()->with($approvingOrder->id)->andReturn([
+        'code' => 1,
+        'data' => [
+            'status' => 'approving',
+            'dcv' => ['method' => 'txt'],
+            'validation' => [['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'Changed']],
+        ],
+    ]);
+    injectOrderMutationApi($this->orderMutationAction, $guardApi);
+
+    $this->orderMutationAction->sync($issuedOrder->id, true);
+    $this->orderMutationAction->sync($approvingOrder->id, true);
+    expect(DomainValidationRecord::where('order_id', $issuedOrder->id)->exists())->toBeTrue()
+        ->and(DomainValidationRecord::where('order_id', $approvingOrder->id)->exists())->toBeTrue();
+});
+
+test('单域名 Sectigo www 本地 CNAME 生成根域 host，且默认代理域缺失时返回统一业务错误', function () {
+    $group = SettingGroup::firstOrCreate(['name' => 'site'], ['title' => 'Site', 'weight' => 1]);
+    Setting::updateOrCreate(['group_id' => $group->id, 'key' => 'sectigoDcv'], ['type' => 'boolean', 'value' => true, 'weight' => 0]);
+    Setting::clearGroupCache($group->id);
+    [$order] = orderMutationFixture('pending', [], [
+        'alternative_names' => 'www.example.com',
+        'csr' => $this->generateTestCsr(),
+        'unique_value' => 'OrderToken',
+    ], ['ca' => 'sectigo', 'total_max' => 1]);
+
+    DomainValidationRecord::create(['order_id' => $order->id, 'last_check_at' => now(), 'next_check_at' => now()->addHour()]);
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'cname'));
+    expect($response['data']['validation'][0]['host'])->toBe($response['data']['dcv']['dns']['host'])
+        ->and(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeFalse();
+
+    DomainValidationRecord::create(['order_id' => $order->id, 'last_check_at' => now(), 'next_check_at' => now()->addHour()]);
+    Cache::store('runtime')->flush();
+    Setting::setValue('delegation', 'delegationDomain', '');
+    orderMutationError(
+        fn () => $this->orderMutationAction->updateDCV($order->id, 'delegation'),
+        '默认委托代理域未配置或配置无效',
+    );
+    expect(DomainValidationRecord::where('order_id', $order->id)->exists())->toBeTrue();
+});
+
+test('revalidate 防抖精确返回剩余秒数且按订单隔离', function () {
+    $partial = Mockery::mock(Action::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $partial->shouldReceive('checkDuplicate')->once()->with('revalidate', [456])->andReturn(42);
+    orderMutationError(
+        fn () => $partial->revalidate(456),
+        '请在 42 秒后再提交验证',
+    );
+
+    Queue::fake();
+    Carbon::setTestNow('2026-07-31 12:00:00');
+    [$first] = orderMutationFixture('processing', [], ['dcv' => ['method' => 'admin'], 'validation' => []]);
+    [$second] = orderMutationFixture('processing', [], ['dcv' => [], 'validation' => []]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('revalidate')->once()->with($first->id)->andReturn(['code' => 1]);
+    $api->shouldReceive('revalidate')->once()->with($second->id)->andReturn(['code' => 1]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    orderMutationSuccess(fn () => $this->orderMutationAction->revalidate($first->id));
+    orderMutationSuccess(fn () => $this->orderMutationAction->revalidate($second->id));
+
+    $syncTask = Task::where('order_id', $first->id)->where('action', 'sync')->sole();
+    expect($syncTask->started_at->toDateTimeString())->toBe('2026-07-31 12:00:30')
+        ->and(Task::where('order_id', $first->id)->pluck('action')->all())->toBe(['sync'])
+        ->and(Task::where('order_id', $second->id)->pluck('action')->all())->toBe(['sync']);
+});
+
+test('revalidate 对需要挑战内容的方法逐项校验就绪状态，且非委托 TXT 或非 TXT 委托不创建委托任务', function (string $method) {
+    Queue::fake();
+    [$order] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'example.com',
+        'dcv' => ['method' => $method],
+        'validation' => [['domain' => 'example.com', 'method' => $method]],
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn([
+        'code' => 1,
+        'data' => [
+            'status' => 'processing',
+            'dcv' => ['method' => $method],
+            'validation' => [['domain' => 'example.com', 'method' => $method]],
+        ],
+    ]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    orderMutationError(
+        fn () => $this->orderMutationAction->revalidate($order->id),
+        '验证记录同步中，请稍后再试',
+    );
+})->with(['txt', 'cname', 'file', 'http', 'https']);
+
+test('revalidate 非委托 TXT 与 CNAME 伪造委托标记均不派发 delegation 任务', function (array $dcv, array $row) {
+    Queue::fake();
+    [$order] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'example.com',
+        'dcv' => $dcv,
+        'validation' => [$row],
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('revalidate')->once()->with($order->id)->andReturn(['code' => 1]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    orderMutationSuccess(fn () => $this->orderMutationAction->revalidate($order->id));
+    expect(Task::where('order_id', $order->id)->pluck('action')->all())->toBe(['sync']);
+})->with([
+    'plain txt' => [['method' => 'txt'], ['domain' => 'example.com', 'method' => 'txt', 'host' => '_dnsauth', 'value' => 'Tok']],
+    'cname with delegate flag' => [['method' => 'cname', 'is_delegate' => true], ['domain' => 'example.com', 'method' => 'cname', 'host' => '_dnsauth', 'value' => 'target.test']],
+]);
+
+test('orderValidation 在 auto 与 deploy 渠道沿用根域原代理域，手工渠道使用当前默认代理域', function (string $channel, string $expectedProxy) {
+    $this->configureTestDelegationProxyDomain('legacy.proxy.test');
+    $this->configureTestDelegationProxyDomain('proxy.example.com');
+
+    [$order, $cert, , $user] = orderMutationFixture('processing', [], [
+        'channel' => $channel,
+        'alternative_names' => 'sub.example.com',
+        'dcv' => ['method' => 'txt', 'ca' => 'sectigo', 'is_delegate' => true],
+        'validation' => [],
+    ], ['ca' => 'sectigo', 'total_max' => 1]);
+    CnameDelegation::factory()->create([
+        'user_id' => $user->id,
+        'zone' => 'example.com',
+        'prefix' => '_pki-validation',
+        'proxy_domain' => 'legacy.proxy.test',
+        'valid' => false,
+    ]);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn([
+        'code' => 1,
+        'data' => [
+            'status' => 'processing',
+            'dcv' => ['method' => 'txt', 'dns' => ['host' => '_pki-validation', 'value' => 'Tok']],
+            'validation' => [['domain' => 'sub.example.com', 'method' => 'txt', 'value' => 'Tok']],
+        ],
+    ]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $this->orderMutationAction->sync($order->id, true);
+    expect($cert->fresh()->validation[0]['delegation_target'])->toEndWith('.'.$expectedProxy);
+})->with([
+    'auto' => ['auto', 'legacy.proxy.test'],
+    'deploy' => ['deploy', 'legacy.proxy.test'],
+    'web' => ['web', 'proxy.example.com'],
+]);
+
+test('updateDCV processing 按产品容量区分单域名与多域名 www 本地验证主机', function (int|string $totalMax, bool $expectsRootHost) {
+    $group = SettingGroup::firstOrCreate(['name' => 'site'], ['title' => 'Site', 'weight' => 1]);
+    Setting::updateOrCreate(['group_id' => $group->id, 'key' => 'sectigoDcv'], ['type' => 'boolean', 'value' => true, 'weight' => 0]);
+    Setting::clearGroupCache($group->id);
+
+    [$order, , $product] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'www.example.com',
+        'csr' => $this->generateTestCsr(),
+        'unique_value' => 'OrderToken',
+    ], ['ca' => 'sectigo', 'total_max' => (int) $totalMax]);
+    if (is_string($totalMax)) {
+        $product->setRawAttributes(array_merge($product->getAttributes(), ['total_max' => $totalMax]));
+    }
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('updateDCV')->once()->with($order->id, 'cname')->andReturn(['code' => 1, 'data' => []]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'cname'));
+    $prefix = $response['data']['dcv']['dns']['host'];
+    expect($response['data']['validation'][0]['host'])->toBe($expectsRootHost ? $prefix : $prefix.'.www');
+})->with([
+    'single int' => [1, true],
+    'single string' => ['1', true],
+    'multi two' => [2, false],
+    'zero max' => [0, false],
 ]);

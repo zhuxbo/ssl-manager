@@ -725,6 +725,9 @@ except Exception:
     fi
 
     # 2. 提交 AddCrontab（22 个字段，对齐截图）
+    # 必须设置 flock=0：schedule:run 由各 Laravel 子命令自管互斥；若开启宝塔 flock=1，
+    # 宝塔外层 flock -xn 不会关闭继承 FD，runInBackground() 拉起的后台子进程会持续持有 .lock，
+    # 导致后续分钟触发（含 00:00 schedule:auto-renew）被宝塔整分钟跳过。
     local form
     form="--data-urlencode 'name=$name' \
 --data-urlencode 'sType=toShell' \
@@ -739,7 +742,7 @@ except Exception:
 --data-urlencode 'datab_name=' \
 --data-urlencode 'tables_name=' \
 --data-urlencode 'keyword=' \
---data-urlencode 'flock=1' \
+--data-urlencode 'flock=0' \
 --data-urlencode 'version=' \
 --data-urlencode 'user=www' \
 --data-urlencode 'stop_site=0' \
@@ -1405,12 +1408,20 @@ try:
     if isinstance(items, dict):
         items = items.get('data', [])
     for it in items:
+        raw_flock = it.get('flock')
+        if raw_flock is True or str(raw_flock) == '1':
+            flock_val = '1'
+        elif raw_flock is False or str(raw_flock) == '0':
+            flock_val = '0'
+        else:
+            flock_val = ''
         print(json.dumps({
             'id': it.get('id'),
             'name': it.get('name', ''),
             'sBody': it.get('sBody', it.get('cmd', '')),
             'type': it.get('type', it.get('sType', '')),
             'where1': it.get('where1', ''),
+            'flock': flock_val,
         }, ensure_ascii=False))
 except Exception:
     pass

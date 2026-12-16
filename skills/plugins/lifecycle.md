@@ -98,6 +98,8 @@ bash plugins/release-plugin.sh {name} --remote --server cn
 
 新插件包应随包携带与 `composer.lock` 对齐的 `backend/vendor`，安装/更新会直接校验并复用，不再联网执行 Composer。仅兼容没有随包 vendor 的历史插件包时才运行 `composer install --no-dev --no-interaction --optimize-autoloader --no-scripts`；`PluginComposerRunner` 会为该兼容路径显式设置 `HOME`、`COMPOSER_HOME` 和 `COMPOSER_CACHE_DIR` 到 `storage/app/plugin-composer`，并在安装成功后原子刷新 `vendor/composer/.ssl-manager-lock.sha256`，不要依赖队列/FPM 环境自带 HOME。插件 `post-autoload-dump` 钩子也会在手工执行 `composer install`、`update` 或 `dump-autoload` 后刷新 marker。
 
+主系统按 `backend/composer.json` 的 `extra.aws/aws-sdk-php` 裁剪 AWS SDK，插件 vendor 挂在 SPL 栈尾，`Aws\` 共享类和服务模型优先来自主系统。插件新增 AWS 服务客户端时，必须同步加入该列表并删除 `backend/vendor/aws` 后重装；`cloud-deploy` 的 `HostAwsSdkServicesTest` 会校验该列表。
+
 插件安装/更新在包校验和下载完成后获取 `backend/.upgrade-bootstrap.lock` 独占锁，再发布插件文件、运行迁移/Seeder 并清理缓存；HTTP 请求从加载主系统 autoload 前到请求结束持共享锁。成功终局或失败回退完成后才释放独占锁，避免请求观察到半安装、半更新或暂时缺失的插件目录。
 
 在线插件包下载的 `PLUGIN_DOWNLOAD_TIMEOUT` 是单个下载器的上限，默认 120 秒：先由 curl 尝试，失败或超时后清理半包，再给 PHP HTTP 客户端完整 120 秒回退。默认插件任务总超时为 720 秒，数据库、Redis、Beanstalkd 队列的默认 `retry_after` 为 900 秒；自定义这些值时，任务预算必须覆盖两次下载、兼容 Composer、迁移/Seeder/回滚及固定余量，队列可见性超时还必须大于任务超时与安全余量之和。
@@ -129,7 +131,7 @@ php artisan route:clear && php artisan config:clear
 - ZIP 解压前检查所有条目，拒绝含 `..` 的路径
 - 公共端点仅返回 bundle/css 路径，管理端返回完整信息
 - plugin-loader 校验 URL 必须以 `/` 开头
-- 插件包 sha256：`PluginManager` 安装/更新时若 `release.json` 提供 sha256 则强校验（verify-if-present）；下载入口 `validateReleaseUrl` 对**最终下载 URL**做 SSRF 校验（https 放行 / 公网 http 拒绝 / 明文 http 仅放行 RFC1918 私网 + loopback，**link-local 169.254（含云元数据 169.254.169.254）/CGNAT/保留段一律拒绝**，由 `isPrivateOrLoopbackIp` 判定）。下载 curl/Http 重定向限 `--proto-redir =https` + 限 5 跳（Guzzle `allow_redirects.protocols=['https']`），防「校验通过的 https → 302 降级到 http 内网/元数据」绕过
+- 插件包 sha256：`PluginManager` 在线安装/更新时 `releases.json` 的 `assets[].sha256` 必须存在且一致，缺失或不一致都拒绝并删除下载文件（fail-closed，与升级包一致；发布脚本 `plugins/release-plugin.sh` 会写入；上传 ZIP 安装不经过此校验）；下载入口 `validateReleaseUrl` 对**最终下载 URL**做 SSRF 校验（https 放行 / 公网 http 拒绝 / 明文 http 仅放行 RFC1918 私网 + loopback，**link-local 169.254（含云元数据 169.254.169.254）/CGNAT/保留段一律拒绝**，由 `isPrivateOrLoopbackIp` 判定）。下载 curl/Http 重定向限 `--proto-redir =https` + 限 5 跳（Guzzle `allow_redirects.protocols=['https']`），防「校验通过的 https → 302 降级到 http 内网/元数据」绕过
 - 插件可自注册限流中间件：`easy` 插件的 `EasyRateLimiter` 对公开证书申请端点限流（中间件别名由插件自行注册）
 
 ---

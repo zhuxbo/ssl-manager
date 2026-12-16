@@ -12,6 +12,7 @@ import {
 } from "@/api/cloud-deploy";
 import { formatDateTime } from "@/utils/time";
 import SchemaFieldLabel from "@cloud-deploy/shared/SchemaFieldLabel.vue";
+import { formHelp } from "@cloud-deploy/shared/schemaLabel";
 import {
   configForVisibleSchema,
   isSchemaFieldRequired,
@@ -248,10 +249,16 @@ defineExpose({ openCreate });
       width="640px"
     >
       <el-form label-width="120px">
-        <el-form-item label="备注名"
-          ><el-input v-model="form.name"
-        /></el-form-item>
+        <el-form-item label="备注名">
+          <template #label="{ label }">
+            <SchemaFieldLabel :field="{ label, tip: formHelp.name }" />
+          </template>
+          <el-input v-model="form.name" />
+        </el-form-item>
         <el-form-item label="云厂商">
+          <template #label="{ label }">
+            <SchemaFieldLabel :field="{ label, tip: formHelp.provider }" />
+          </template>
           <el-select
             v-model="form.provider"
             style="width: 100%"

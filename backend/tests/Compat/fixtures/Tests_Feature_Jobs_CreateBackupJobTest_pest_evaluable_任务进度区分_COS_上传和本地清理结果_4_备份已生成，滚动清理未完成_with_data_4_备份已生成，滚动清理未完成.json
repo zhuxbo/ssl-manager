@@ -1,0 +1,22 @@
+{
+    "test": "P\\Tests\\Feature\\Jobs\\CreateBackupJobTest::__pest_evaluable_任务进度区分_COS_上传和本地清理结果@(4, '备份已生成，滚动清理未完成') with data (4, '备份已生成，滚动清理未完成')",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "GET",
+            "uri_pattern": "/api/admin/database/jobs/{token}",
+            "request_keys": null,
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "progress": {
+                        "status": "string",
+                        "message": "string",
+                        "updated_at": "string"
+                    }
+                }
+            }
+        }
+    ]
+}

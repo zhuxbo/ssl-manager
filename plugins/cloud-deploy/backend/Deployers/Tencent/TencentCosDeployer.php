@@ -72,7 +72,7 @@ class TencentCosDeployer extends AbstractDeployer implements HasPollBudget, Resu
         return [
             ['key' => 'endpoint', 'label' => '接口端点（选填）', 'type' => 'string', 'required' => false, 'destination' => true],
             ['key' => 'region', 'label' => '地域', 'type' => 'string', 'required' => true],
-            ['key' => 'bucket', 'label' => '存储桶名', 'type' => 'string', 'required' => true],
+            ['key' => 'bucket', 'label' => '存储桶名', 'tip' => '复制 COS 控制台中的完整桶名，包含末尾的 APPID，如 my-bucket-1250000000。', 'type' => 'string', 'required' => true],
             ['key' => 'domain', 'label' => '自定义域名（不支持泛域名）', 'type' => 'string', 'required' => true],
         ];
     }

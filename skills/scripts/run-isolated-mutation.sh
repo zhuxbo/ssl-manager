@@ -207,7 +207,15 @@ mkdir -p \
     "$PEST_MUTATIONS" \
     "$PEST_MUTATE_CACHE"
 chmod 0700 "$PEST_MUTATE_CACHE"
+# 快照不复制宿主 .env*/auth.json（.env.example 除外）：容器只用下方固定的测试专用
+# APP_KEY / JWT_SECRET，避免把开发机密钥或连接配置带进 mutation 证据。
 rsync -a \
+    --include '/.env.example' \
+    --exclude '/.env' \
+    --exclude '/.env.*' \
+    --exclude '/.phpunit.result.cache' \
+    --exclude '/.upgrade-bootstrap.lock' \
+    --exclude 'auth.json' \
     --exclude vendor \
     --exclude storage \
     --exclude 'bootstrap/cache/*.php' \
@@ -225,19 +233,11 @@ rsync -a \
     --exclude temp \
     "$PROJECT_ROOT/plugins/" "$PLUGINS_SNAPSHOT/"
 
-# 正式分片只运行其已指纹化的精确测试集。Pest 4 的 mutant 超时预算由覆盖
-# 基线总时长推导；窄测试集会把预算压到数秒并制造假 timeout。这个不覆盖业务
-# 代码的固定基线测试只保留与全树基线相当的保守预算，正式汇总仍强制 timeout=0。
+# 正式分片只运行其已指纹化的精确测试集。Pest 4 的 mutant 超时由覆盖基线时长推导；
+# 窄测试集会把预算压到数秒并制造假 timeout，因此 backend/scripts/test-mutate.sh 为外层
+# Pest 注入固定 90 秒下限（与全树基线相当的保守预算），正式汇总仍强制 timeout=0。
 if [[ "${MUTATION_FORMAL_SCOPE:-0}" == "1" ]]; then
-    TIMEOUT_BUDGET_TEST="$BACKEND_SNAPSHOT/tests/Unit/MutationTimeoutBudgetTest.php"
     MUTATION_PHPUNIT_CONFIG="$BACKEND_SNAPSHOT/phpunit.mutation.xml"
-    printf '%s\n' \
-        '<?php' \
-        '' \
-        "it('reserves a conservative mutation timeout budget', function (): void {" \
-        '    sleep(90);' \
-        '    expect(true)->toBeTrue();' \
-        '});' >"$TIMEOUT_BUDGET_TEST"
     python3 - "$BACKEND_SNAPSHOT/phpunit.xml" "$MUTATION_PHPUNIT_CONFIG" "$@" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -251,8 +251,10 @@ testsuites = root.find("testsuites")
 if testsuites is None:
     raise SystemExit("phpunit.xml 缺少 testsuites")
 testsuites.clear()
+# mutant 子进程启动时由该 bootstrap 校验并复用干净测试库（同时加载 vendor/autoload.php）。
+root.set("bootstrap", "scripts/mutation-db-reuse.php")
 suite = ET.SubElement(testsuites, "testsuite", {"name": "MutationScope"})
-for path in [*test_paths, "tests/Unit/MutationTimeoutBudgetTest.php"]:
+for path in test_paths:
     if not path.startswith("tests/") or not path.endswith("Test.php"):
         raise SystemExit(f"无效正式 mutation 测试路径: {path}")
     ET.SubElement(suite, "file").text = path
@@ -272,6 +274,38 @@ mkdir -p \
     "$BACKEND_SNAPSHOT/storage/logs" \
     "$BACKEND_SNAPSHOT/storage/pay"
 
+# 资源配额：mutation 容器不得吃满整机（Docker 资源通常与其他任务共享）。
+# Pest 的基线 worker 和并行 mutant 数跟随 CPU 配额（经 MUTATE_PROCESSES），
+# 避免进程数超过配额后互相争抢、拉长存活 mutant 的耗时。内存上限只作防失控的
+# 硬边界，容器内若发生 OOM kill，本轮证据一律作废（见 test-mutate.sh 与下方 MySQL 检查）。
+mutation_positive_int() {
+    [[ "$1" =~ ^[1-9][0-9]*$ ]]
+}
+MUTATION_DOCKER_CPUS="$(docker info --format '{{.NCPU}}' 2>/dev/null || true)"
+if ! mutation_positive_int "$MUTATION_DOCKER_CPUS"; then
+    echo "无法读取 Docker 可用 CPU 数" >&2
+    exit 1
+fi
+if [[ -z "${MUTATION_APP_CPUS:-}" ]]; then
+    MUTATION_APP_CPUS=$((MUTATION_DOCKER_CPUS - 2))
+    # 大核数机器仍留两个 CPU 给宿主，限制 3 GiB 应用容器的 worker 数。
+    ((MUTATION_APP_CPUS <= 10)) || MUTATION_APP_CPUS=10
+    ((MUTATION_APP_CPUS >= 1)) || MUTATION_APP_CPUS=1
+fi
+if [[ -z "${MUTATION_MYSQL_CPUS:-}" ]]; then
+    # 每个 Pest 进程同一时刻只在 PHP 或其 MySQL 连接上忙，MySQL 与应用同配额即可
+    # 不成为瓶颈；总占用由进程数而非两项配额之和决定。
+    MUTATION_MYSQL_CPUS="$MUTATION_APP_CPUS"
+fi
+for cpu_value in "$MUTATION_APP_CPUS" "$MUTATION_MYSQL_CPUS"; do
+    if ! mutation_positive_int "$cpu_value" || ((cpu_value > MUTATION_DOCKER_CPUS)); then
+        echo "mutation CPU 配额必须是 1-$MUTATION_DOCKER_CPUS 的整数" >&2
+        exit 2
+    fi
+done
+export MUTATION_APP_CPUS MUTATION_MYSQL_CPUS
+printf 'Mutation CPU: docker=%s app=%s mysql=%s\n' "$MUTATION_DOCKER_CPUS" "$MUTATION_APP_CPUS" "$MUTATION_MYSQL_CPUS"
+
 # macOS 的 bind mount 适合只做一次输入。先把冻结快照复制到 Docker 原生
 # volume，正式 mutation 期间不再跨宿主文件系统读取大量 PHP/vendor 小文件。
 touch "$SEED_LOG"
@@ -280,8 +314,17 @@ APP_VOLUME_CREATED=1
 docker volume create "$APP_VOLUME_NAME" >/dev/null
 PLUGINS_VOLUME_CREATED=1
 docker volume create "$PLUGINS_VOLUME_NAME" >/dev/null
-SEED_CONTAINER_STARTED=1
+# 先启动一次性 MySQL，让 tmpfs 数据库初始化与快照复制重叠。
+# 等 compose 返回后才启动 seed，取消时仍只需跟踪一个前台客户端。
 DB_CONTAINER_STARTED=1
+docker compose \
+    --project-directory "$PROJECT_ROOT" \
+    --profile tools \
+    run --rm --no-deps -d \
+    --name "$DB_CONTAINER_NAME" \
+    mutation-mysql >/dev/null
+
+SEED_CONTAINER_STARTED=1
 docker compose \
     --project-directory "$PROJECT_ROOT" \
     --profile tools \
@@ -321,15 +364,6 @@ fi
 remove_and_confirm_container "$SEED_CONTAINER_NAME"
 SEED_CONTAINER_STARTED=0
 
-# mutation 不共用开发 MySQL：每次启动一个数据目录在 tmpfs 的一次性实例。
-# 它仍使用 MySQL 8.4/InnoDB 及完整事务/外键/唯一索引语义，仅放宽崩溃耐久性。
-docker compose \
-    --project-directory "$PROJECT_ROOT" \
-    --profile tools \
-    run --rm --no-deps -d \
-    --name "$DB_CONTAINER_NAME" \
-    mutation-mysql >/dev/null
-
 db_ready=0
 for _ in $(seq 1 90); do
     if docker exec "$DB_CONTAINER_NAME" \
@@ -355,6 +389,9 @@ docker_args=(
     run --rm --no-deps
     --name "$CONTAINER_NAME"
     --entrypoint /bin/bash
+    -e APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    -e JWT_SECRET=ssl-manager-mutation-testing-only-jwt-secret-0000000000000000
+    -e DB_CONNECTION=mysql
     -e "DB_HOST=$DB_CONTAINER_NAME"
     -e DB_PORT=3306
     -e DB_DATABASE=ssl_manager_test
@@ -364,8 +401,10 @@ docker_args=(
     -e "MUTATE_TARGET_CLASSES=${MUTATE_TARGET_CLASSES:-}"
     -e "MUTATE_TARGET_PATHS=${MUTATE_TARGET_PATHS:-}"
     -e "MUTATION_FORMAL_SCOPE=${MUTATION_FORMAL_SCOPE:-0}"
+    -e "MUTATE_DB_REUSE=${MUTATION_FORMAL_SCOPE:-0}"
     -e COLUMNS=200
     -e "MUTATE_DRY_RUN=$DRY_RUN"
+    -e "MUTATE_PROCESSES=$MUTATION_APP_CPUS"
     -v "$APP_VOLUME_NAME:/var/www"
     -v "$PLUGINS_VOLUME_NAME:/var/plugins"
 )
@@ -384,8 +423,11 @@ elif [[ "$PLUGIN_WRITE_SMOKE" == "1" ]]; then
     docker "${docker_args[@]}" \
         -lc 'exec php artisan test tests/Feature/Services/PluginManagerMigrationRollbackTest.php' &
 else
+    # storage 挂载 tmpfs 后快照里的目录被遮住，Blade 启动时需要能解析编译目录。
     docker "${docker_args[@]}" \
-        -lc 'umask 077
+        -lc 'set -e
+umask 077
+mkdir -p storage/framework/views
 php artisan migrate --force --no-interaction
 exec bash scripts/test-mutate.sh "$@"' bash "$@" &
 fi
@@ -396,4 +438,16 @@ wait "$DOCKER_CLIENT_PID"
 rc=$?
 set -e
 DOCKER_CLIENT_PID=""
+
+# MySQL 在运行中被 OOM kill 或退出时，后续 mutant 会因连接失败而被 Pest 误计为击杀。
+# 因此无论 Pest 退出码如何，都要求一次性 MySQL 仍在运行且其 cgroup 未发生 OOM kill。
+if [[ -z "$LIFECYCLE_SMOKE_SECONDS" ]]; then
+    db_running="$(docker inspect -f '{{.State.Running}}' "$DB_CONTAINER_NAME" 2>/dev/null || true)"
+    db_oom_kills="$(docker exec "$DB_CONTAINER_NAME" \
+        awk '$1 == "oom_kill" { print $2 }' /sys/fs/cgroup/memory.events 2>/dev/null || true)"
+    if [[ "$db_running" != "true" ]] || [[ "$db_oom_kills" != "0" ]]; then
+        echo "mutation MySQL 运行中退出或发生 OOM kill（running=${db_running:-unknown} oom_kill=${db_oom_kills:-unknown}），本轮证据无效" >&2
+        exit 1
+    fi
+fi
 exit "$rc"

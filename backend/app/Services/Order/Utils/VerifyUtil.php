@@ -19,6 +19,9 @@ class VerifyUtil
 {
     use ApiResponseStatic;
 
+    /** 本地读取 DCV 验证文件时最多接收的字节数 */
+    private const LOCAL_VALIDATION_BODY_LIMIT = 8192;
+
     /**
      * 获取验证工具URLs
      */
@@ -149,11 +152,12 @@ class VerifyUtil
      *  - 不可判定（含邮箱验证、本地未命中或外联失败）→ code=0 + dns_tools_down=true（触发连续 N 建 sync 安全网）。
      * dnsTools 有节点应答时不打 dns_tools_down 标记；本地也未命中时保留最后一个远端失败诊断。
      */
-    public static function verifyValidation(array $validation): array
+    public static function verifyValidation(array $validation, ?string $ca = null, bool $single = false, array $dcv = [], string $domains = ''): array
     {
         $urls = self::getDnsToolsUrls();
-
-        // dnsTools 是可选增强渠道；未配置是正常的纯本地模式，不应记录故障或触发 infra-down 安全网。
+        if (in_array(strtolower($dcv['method'] ?? $validation[0]['method'] ?? ''), ['cname', 'txt'], true)) {
+            return DnsValidation::verify($validation, $ca ?? '', $single, $dcv, $domains, $urls);
+        }
         if (empty($urls)) {
             return self::localValidationResult($validation, '本地 DCV 验证未通过');
         }
@@ -235,7 +239,14 @@ class VerifyUtil
         string $failureMsg,
         bool $dnsToolsDown = false,
     ): array {
-        $local = self::verifyValidationLocal($validation);
+        $local = $validation !== [];
+        foreach ($validation as $item) {
+            $method = strtolower($item['method'] ?? '');
+            if (! in_array($method, ['file', 'http', 'https'], true) || ! self::verifyFileValidationLocal($item, $method)) {
+                $local = false;
+                break;
+            }
+        }
 
         if ($local === true) {
             // 本地 DNS 确认有效 → 走既有 revalidate 自愈（CA 权威复核，本地 false-pass 仅多一次 revalidate、不误签）
@@ -254,87 +265,6 @@ class VerifyUtil
         }
 
         return $result;
-    }
-
-    /**
-     * 本地 DCV 兜底判定（F2-1）。
-     *
-     * TXT/CNAME 钉死 DnsResolver，绝不复用会重打 dnsTools 的 queryTxtRecords；file/http/https
-     * 直接读取验证链接，拒绝私网/保留地址、跨域链接、重定向和超大响应。全部项目命中才返回 true。
-     * 邮箱验证无法从本地观测 CA 收件人是否已确认，保持不可判定并交同步任务读取 CA 权威状态。
-     *
-     * @return bool|null true=全部命中；null=不可判定
-     */
-    private static function verifyValidationLocal(array $validation): ?bool
-    {
-        $resolver = null;
-        $sawVerifiableItem = false;
-
-        foreach ($validation as $item) {
-            $method = strtolower($item['method'] ?? '');
-
-            if (in_array($method, ['file', 'http', 'https'], true)) {
-                if (! self::verifyFileValidationLocal($item, $method)) {
-                    return null;
-                }
-                $sawVerifiableItem = true;
-
-                continue;
-            }
-
-            // 邮箱/admin 等验证依赖 CA 侧确认状态，本机无法直接判定
-            if (! in_array($method, ['txt', 'cname'], true)) {
-                return null;
-            }
-
-            $resolver ??= app(DnsResolver::class);
-
-            $expected = (string) ($item['value'] ?? '');
-            $host = (string) ($item['host'] ?? '');
-            if ($expected === '' || $host === '') {
-                return null; // 缺判据 → 不可判定
-            }
-
-            // 裸前缀（无点）host 用 domain 补全成 FQDN（镜像 AutoDcvTxtService::collectTxtRecords）：
-            // 主力 CA 的 host 常为裸前缀（_<md5>/_certum/_pki-validation），dns_get_record 查单标签名
-            // 恒空 → 本地兜底对这些订单结构性失效。已是 FQDN（含点）的 host 保持不变。
-            if (! str_contains($host, '.')) {
-                $domain = ltrim((string) ($item['domain'] ?? ''), '*.');
-                if ($domain === '') {
-                    return null; // 无 domain 可补 → 不可判定（不对无意义单标签查询、不 false-negative）
-                }
-                $host = $host.'.'.$domain;
-            }
-
-            $sawVerifiableItem = true;
-
-            if ($method === 'txt') {
-                $hit = false;
-                foreach ($resolver->txt($host) as $txtValue) {
-                    if (trim((string) $txtValue) === trim($expected)) {
-                        $hit = true;
-                        break;
-                    }
-                }
-                if (! $hit) {
-                    return null; // 未命中 → 不可判定（不 false-negative）
-                }
-            } else { // cname
-                $target = strtolower(rtrim($expected, '.'));
-                $hit = false;
-                foreach ($resolver->cname($host) as $cnameTarget) {
-                    if (strtolower(rtrim((string) $cnameTarget, '.')) === $target) {
-                        $hit = true;
-                        break;
-                    }
-                }
-                if (! $hit) {
-                    return null;
-                }
-            }
-        }
-
-        return $sawVerifiableItem ? true : null;
     }
 
     /**
@@ -380,7 +310,7 @@ class VerifyUtil
                     continue;
                 }
 
-                $actual = self::readLimitedBody($response->toPsrResponse()->getBody(), 8192);
+                $actual = self::readLimitedBody($response->toPsrResponse()->getBody(), self::LOCAL_VALIDATION_BODY_LIMIT);
                 if ($actual === null) {
                     continue;
                 }
@@ -426,8 +356,8 @@ class VerifyUtil
     }
 
     /**
-     * 校验 DCV URL 并生成请求选项。域名解析结果必须全部为公网地址；有 curl 时固定首个已校验 IP，
-     * 缩小 DNS 重绑定窗口。禁止重定向，避免公网 URL 302 到内网。
+     * 校验 DCV URL 并生成请求选项。域名的 A 记录必须全部为公网地址，连接固定到第一个已检查的 IP
+     * （curl 不再自行解析，DNS 重绑定和 AAAA 记录都换不掉对端）。禁止重定向，避免公网 URL 302 到内网。
      */
     private static function publicValidationRequestOptions(string $url, string $domain, string $method): ?array
     {
@@ -450,12 +380,17 @@ class VerifyUtil
             return null;
         }
 
-        if (filter_var($host, FILTER_VALIDATE_IP)) {
-            return IpUtil::isPrivateOrReserved($host) ? null : ['allow_redirects' => false, 'stream' => true];
+        // 地址固定只对 curl 生效；没有 curl 扩展时无法保证连到已检查的 IP，直接判定不可验证
+        if (! defined('CURLOPT_XFERINFOFUNCTION')) {
+            return null;
         }
 
-        $addresses = gethostbynamel($host);
-        if ($addresses === false || $addresses === []) {
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            return IpUtil::isPrivateOrReserved($host) ? null : self::boundedCurlOptions([]);
+        }
+
+        $addresses = app(DnsResolver::class)->ipv4Addresses($host);
+        if ($addresses === []) {
             return null;
         }
 
@@ -465,12 +400,26 @@ class VerifyUtil
             }
         }
 
-        $options = ['allow_redirects' => false, 'stream' => true];
-        if (defined('CURLOPT_RESOLVE')) {
-            $options['curl'] = [CURLOPT_RESOLVE => ["{$host}:{$port}:{$addresses[0]}"]];
-        }
+        // 连接固定到已检查的第一个 IP：curl 不再自行解析域名（含 AAAA 记录），DNS 重绑定落空
+        return self::boundedCurlOptions([CURLOPT_RESOLVE => ["{$host}:{$port}:{$addresses[0]}"]]);
+    }
 
-        return $options;
+    /**
+     * 本地 DCV 请求的 Guzzle 选项：禁止重定向，并保证走 curl。
+     *
+     * 不能用 `stream => true`：Guzzle 会把流式请求交给 PHP 流处理器，CURLOPT_RESOLVE 等 curl 选项被
+     * 静默忽略，地址固定形同虚设。响应大小改由 curl 进度回调控制，下载超过上限立即中断，
+     * 与原来“最多读 8KB”的限制一致。
+     *
+     * @param  array<int, mixed>  $curl
+     * @return array<string, mixed>
+     */
+    private static function boundedCurlOptions(array $curl): array
+    {
+        $curl[CURLOPT_NOPROGRESS] = false;
+        $curl[CURLOPT_XFERINFOFUNCTION] = static fn ($handle, int $downloadTotal, int $downloaded): int => $downloaded > self::LOCAL_VALIDATION_BODY_LIMIT ? 1 : 0;
+
+        return ['allow_redirects' => false, 'curl' => $curl];
     }
 
     private static function normalizeValidationFileContent(string $content): string
@@ -514,6 +463,7 @@ class VerifyUtil
     public static function verifyCnameDelegationDetailed(string $host, string $expectedTarget): array
     {
         $observations = [];
+        $expectedNormalized = strtolower(rtrim($expectedTarget, '.'));
 
         $urls = self::getDnsToolsUrls();
         $client = ! empty($urls)
@@ -521,7 +471,11 @@ class VerifyUtil
             : null;
 
         foreach ($urls as $url) {
-            $observation = self::probeCnameViaDnsTools($client, $url, $host);
+            $observation = self::probeCnameChain(
+                fn (string $queryHost): ?array => self::probeCnameViaDnsTools($client, $url, $queryHost),
+                $host,
+                $expectedNormalized,
+            );
             if ($observation === null) {
                 continue; // 该节点未给出权威答案（HTTP/解析失败或 code≠1）
             }
@@ -535,13 +489,57 @@ class VerifyUtil
         }
 
         // 未匹配 → 本地三态兜底（钉死 cnameRecords：null=不可达 / []=权威无记录 / 非空=记录列表）
-        $localRecords = app(DnsResolver::class)->cnameRecords($host);
-        $observations[] = [
-            'authoritative' => $localRecords !== null,
-            'targets' => $localRecords ?? [],
-        ];
+        $localObservation = self::probeCnameChain(function (string $queryHost): ?array {
+            $localRecords = app(DnsResolver::class)->cnameRecords($queryHost);
+
+            return $localRecords === null ? null : ['authoritative' => true, 'targets' => $localRecords];
+        }, $host, $expectedNormalized);
+        $observations[] = $localObservation ?? ['authoritative' => false, 'targets' => []];
 
         return self::decideCnameOutcome($observations, $expectedTarget);
+    }
+
+    /**
+     * 在单渠道内追踪最多 8 跳 CNAME 链并防止循环；单跳已直接匹配或为空时不产生额外查询。
+     *
+     * @param  callable(string): ?array{authoritative: bool, targets: array<int, string>}  $probe
+     * @return array{authoritative: bool, targets: array<int, string>}|null
+     */
+    private static function probeCnameChain(callable $probe, string $host, string $expectedNormalized): ?array
+    {
+        $visited = [strtolower(rtrim($host, '.')) => true];
+        $current = $host;
+        $allTargets = [];
+
+        for ($hop = 0; $hop < 8; $hop++) {
+            $step = $probe($current);
+            if ($step === null) {
+                return null;
+            }
+            if ($step['targets'] === []) {
+                break;
+            }
+
+            $nextCandidate = null;
+            foreach ($step['targets'] as $target) {
+                $allTargets[] = $target;
+                $normalized = strtolower(rtrim((string) $target, '.'));
+                if ($normalized === $expectedNormalized) {
+                    return ['authoritative' => true, 'targets' => $allTargets];
+                }
+                if ($nextCandidate === null && $normalized !== '' && ! isset($visited[$normalized])) {
+                    $nextCandidate = $normalized;
+                }
+            }
+
+            if ($nextCandidate === null) {
+                break;
+            }
+            $visited[$nextCandidate] = true;
+            $current = $nextCandidate;
+        }
+
+        return ['authoritative' => true, 'targets' => $allTargets];
     }
 
     /**

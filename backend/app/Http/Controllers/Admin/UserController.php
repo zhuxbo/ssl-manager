@@ -15,6 +15,8 @@ use App\Services\Notification\DTOs\NotificationIntent;
 use App\Services\Notification\NotificationCenter;
 use App\Utils\Random;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
 use Tymon\JWTAuth\JWTAuth;
 
@@ -203,6 +205,31 @@ class UserController extends BaseController
     }
 
     /**
+     * 清除用户各登录标识的锁定和失败计数。
+     */
+    public function unlock(int $id): void
+    {
+        $user = User::find($id);
+        if (! $user) {
+            $this->error('用户不存在');
+        }
+
+        foreach ([$user->username, $user->email, $user->mobile] as $account) {
+            $account = mb_strtolower(trim((string) $account));
+            if ($account === '') {
+                continue;
+            }
+
+            $key = 'user:'.$account;
+            RateLimiter::clear($key);
+            RateLimiter::clear($key.':lockout');
+            Cache::store('runtime')->forget($key.'_locked');
+        }
+
+        $this->success();
+    }
+
+    /**
      * 删除用户
      */
     public function destroy($id): void
@@ -272,8 +299,9 @@ class UserController extends BaseController
             $this->error('会员中心网址未配置');
         }
 
-        // 构建登录URL，将token作为参数传递
-        $directLoginUrl = rtrim($siteUrl, '/').'/user/login?auto_token='.$accessToken;
+        // 构建登录URL：令牌放在 # 片段里。片段不会随请求发给服务器，不进 Nginx access log，也不进 Referer
+        // （访问令牌是全权限凭据，不能拼进 URL 查询参数）
+        $directLoginUrl = rtrim($siteUrl, '/').'/user/login#auto_token='.$accessToken;
 
         $this->success([
             'access_token' => $accessToken,

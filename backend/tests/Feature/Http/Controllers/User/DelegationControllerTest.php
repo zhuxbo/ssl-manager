@@ -38,7 +38,6 @@ test('创建委托', function () {
     $mockService = Mockery::mock(CnameDelegationService::class);
     $delegation = CnameDelegation::factory()->create(['user_id' => $user->id]);
     // 控制器按 ca 选择：resolveZone 派生 zone、createOrGet 收 prefix
-    $mockService->shouldReceive('resolveZone')->once()->andReturn('example.com');
     $mockService->shouldReceive('createOrGet')
         ->once()
         ->with($user->id, 'example.com', '_dnsauth')
@@ -108,17 +107,20 @@ test('批量创建委托', function () {
     $mockService = Mockery::mock(CnameDelegationService::class);
     $delegation = CnameDelegation::factory()->create(['user_id' => $user->id]);
     // 控制器按 ca 选择：resolveZone 派生每个 zone、createOrGet 收 prefix
-    $mockService->shouldReceive('resolveZone')->andReturn('example.com');
     $mockService->shouldReceive('createOrGet')
-        ->twice()
-        ->with($user->id, 'example.com', '_dnsauth')
+        ->once()
+        ->with($user->id, 'www.example.com', '_dnsauth')
+        ->andReturn($delegation);
+    $mockService->shouldReceive('createOrGet')
+        ->once()
+        ->with($user->id, 'api.example.com', '_dnsauth')
         ->andReturn($delegation);
     $mockService->shouldReceive('withCnameGuide')->twice()->andReturn($delegation->toArray());
     app()->instance(CnameDelegationService::class, $mockService);
 
     $this->actingAsUser($user)
         ->postJson('/api/delegation/batch-store', [
-            'zones' => "example1.com\nexample2.com",
+            'zones' => "www.example.com\napi.example.com",
             'ca' => 'digicert',
         ])
         ->assertOk()

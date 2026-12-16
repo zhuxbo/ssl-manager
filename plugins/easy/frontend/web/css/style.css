@@ -182,9 +182,62 @@ body {
   flex: none;
 }
 
-#dns-type {
+#dns-type,
+.record-type-input {
   width: 100px;
   flex: none;
+}
+
+.dns-record-group + .dns-record-group {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-lighter);
+}
+
+.validation-form .form-group.dns-hosts-group {
+  align-items: flex-start;
+}
+
+.validation-form .form-group.dns-hosts-group > label {
+  line-height: 40px;
+}
+
+.dns-record-hosts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.input-with-append {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.input-with-append input {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.input-with-append input.no-append {
+  border-radius: 4px;
+}
+
+.input-append {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 12px;
+  height: 40px;
+  box-sizing: border-box;
+  border: 1px solid var(--border-base);
+  border-left: 0;
+  border-radius: 0 4px 4px 0;
+  background-color: var(--border-extra-light);
+  color: var(--text-secondary);
+  font-size: 14px;
+  white-space: nowrap;
 }
 
 .form-group input:focus,
@@ -794,6 +847,10 @@ body {
 
   .button-group button {
     width: 100%;
+  }
+
+  .validation-form .form-group.dns-hosts-group > label {
+    line-height: normal;
   }
 
   /* 移动端表格优化 */

@@ -1,19 +1,28 @@
 <?php
 
 use App\Jobs\CreateBackupJob;
+use App\Jobs\PrepareCosRestoreJob;
 use App\Jobs\RestoreBackupJob;
 use App\Models\Admin;
 use App\Models\AdminLog;
 use App\Services\Backup\BackupService;
+use App\Services\Backup\CosBackupUploader;
+use App\Services\Backup\CosCrc64;
+use App\Services\Backup\CosRestorePreparation;
 use App\Services\Backup\Restore\RestorePreflight;
 use App\Services\Backup\Restore\RestoreRequest;
 use App\Services\Binary\BinaryLocator;
 use App\Services\Binary\Exceptions\BinaryNotFoundException;
+use Aws\S3\S3Client;
 use Carbon\Carbon;
+use Dotenv\Dotenv;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Psr\Http\Message\RequestInterface;
 use Tests\Traits\ActsAsAdmin;
 
 uses(ActsAsAdmin::class);
@@ -90,6 +99,301 @@ test('列表返回所有备份及配套 schema 标记', function () {
         ->and($byId['backup_20260424_120000']['prefix'])->toBe('backup')
         ->and($byId['pre_restore_20260424_130000']['has_schema'])->toBeFalse()
         ->and($byId['pre_restore_20260424_130000']['prefix'])->toBe('pre_restore');
+});
+
+test('COS 列表分页读取配置前缀，按同一目录配对 Schema', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    $path = app()->environmentFilePath();
+    file_put_contents($path, implode("\n", [
+        'DB_BACKUP_COS_ENABLED=false',
+        'DB_BACKUP_COS_REGION=ap-guangzhou',
+        'DB_BACKUP_COS_BUCKET=archive-1250000000',
+        'DB_BACKUP_COS_PREFIX=备份',
+        'DB_BACKUP_COS_SECRET_ID=sampleid',
+        'DB_BACKUP_COS_SECRET_KEY=samplekey',
+    ]));
+    $queries = [];
+    $denied = false;
+    $id = 'backup_20260424_120000';
+    $stem = "备份/$id-0123456789abcdef/$id";
+    app()->bind(S3Client::class, function ($app, array $parameters) use (&$queries, &$denied, $id, $stem): S3Client {
+        return new S3Client($parameters['args'] + [
+            'http_handler' => function (RequestInterface $request) use (&$queries, &$denied, $id, $stem) {
+                parse_str($request->getUri()->getQuery(), $query);
+                $queries[] = [$request->getMethod(), $request->getUri()->getHost(), $query];
+                if ($denied) {
+                    return Create::rejectionFor([
+                        'response' => new Response(403, [], '<Error><Code>AccessDenied</Code><Message>内部错误正文</Message></Error>'),
+                        'exception' => new RuntimeException('内部连接详情'),
+                    ]);
+                }
+
+                $object = static function (string $key, int $size): string {
+                    $key = rawurlencode($key);
+
+                    return "<Contents><Key>$key</Key><LastModified>2026-04-24T12:01:02Z</LastModified><Size>$size</Size></Contents>";
+                };
+                $contents = isset($query['marker'])
+                    ? '<IsTruncated>false</IsTruncated>'
+                        .$object("$stem.sql.gz", 4096)
+                        .$object("备份/$id.sql.gz", 1024)
+                        .$object("其它/$id.sql.gz", 512)
+                        .$object('备份/backup_20260424_130000.schema.json', 8)
+                    : '<IsTruncated>true</IsTruncated><NextMarker>'.rawurlencode("$stem.schema.json").'</NextMarker>'
+                        .$object("$stem.schema.json", 128);
+
+                return new Response(200, ['Content-Type' => 'application/xml'], '<ListBucketResult><EncodingType>url</EncodingType>'.$contents.'</ListBucketResult>');
+            },
+        ]);
+    });
+
+    $url = '/api/admin/database/backups/cos';
+    $this->actingAsAdmin($this->admin);
+    $response = $this->getJson($url)->assertJsonPath('data.total', 2);
+    $items = collect($response->json('data.items'))->keyBy('path');
+    expect($items["$stem.sql.gz"]['filename'])->toBe("$id.sql.gz")
+        ->and($items["$stem.sql.gz"]['has_schema'])->toBeTrue()
+        ->and($items["$stem.sql.gz"]['schema_size'])->toBe(128)
+        ->and($items["备份/$id.sql.gz"]['has_schema'])->toBeFalse()
+        ->and($items["$stem.sql.gz"]['id'])->not->toBe($items["备份/$id.sql.gz"]['id'])
+        ->and($queries)->toHaveCount(2)
+        ->and($queries[0][0])->toBe('GET')
+        ->and($queries[0][1])->toBe('archive-1250000000.cos.ap-guangzhou.myqcloud.com')
+        ->and($queries[0][2]['prefix'])->toBe('备份/')
+        ->and($queries[1][2]['marker'])->toBe("$stem.schema.json");
+
+    $denied = true;
+    $this->getJson($url)->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', '无法列出 COS 备份，请检查密钥及 cos:GetBucket 权限')
+        ->assertDontSee('内部错误正文');
+    file_put_contents($path, 'DB_BACKUP_COS_ENABLED=false');
+    $this->getJson($url)->assertJsonPath('data.total', 0);
+    expect($queries)->toHaveCount(3);
+});
+
+test('管理员可保存备份设置，保留其它 env 配置和已有密钥', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    $path = app()->environmentFilePath();
+    $unrelated = "OTHER=\"line1\r\nDB_BACKUP_KEEP_DAYS=818\r\nline3\"\r\n# 保留注释\r\n";
+    $bom = "\xEF\xBB\xBF";
+    file_put_contents($path, $bom.$unrelated."DB_BACKUP_KEEP_DAYS=7\r\nexport DB_BACKUP_KEEP_DAYS = 9\r\n");
+    $url = '/api/admin/database/backup-settings';
+    $this->actingAsAdmin($this->admin);
+
+    $prefix = '备份/环境-$${OTHER}-"A"';
+    $this->patchJson($url, [
+        'keep_days' => 21,
+        'min_keep' => 2,
+        'cos_keep_days' => 25,
+        'cos_min_keep' => 4,
+        'cos_keep_local' => false,
+        'cos_enabled' => true,
+        'cos_region' => 'ap-guangzhou',
+        'cos_bucket' => 'archive-1250000000',
+        'cos_prefix' => $prefix,
+        'cos_secret_id' => 'sampleid',
+        'cos_secret_key' => 'samplekey',
+    ])->assertJsonPath('code', 1);
+    $this->patchJson($url, ['cos_secret_id' => '', 'cos_secret_key' => '', 'keep_days' => 15, 'APP_KEY' => 'ignored'])
+        ->assertJsonPath('code', 1);
+    $saved = file_get_contents($path);
+    foreach ([
+        'cos_bucket' => null, 'cos_prefix' => ' / / ', 'cos_region' => '',
+        'keep_days' => null, 'min_keep' => -1, 'cos_min_keep' => -1, 'cos_enabled' => 'yes',
+        'cos_secret_id' => 'invalid id', 'cos_secret_key' => 'invalid key',
+    ] as $field => $value) {
+        $this->patchJson($url, [$field => $value])->assertJsonPath('code', 0)
+            ->assertJsonStructure(['errors' => [$field]]);
+    }
+    expect(file_get_contents($path))->toBe($saved);
+
+    $this->getJson($url)->assertJsonPath('data.cos_enabled', true)
+        ->assertJsonPath('data.keep_days', 15)
+        ->assertJsonPath('data.min_keep', 2)
+        ->assertJsonPath('data.cos_keep_days', 25)
+        ->assertJsonPath('data.cos_min_keep', 4)
+        ->assertJsonPath('data.cos_keep_local', false)
+        ->assertJsonPath('data.cos_prefix', $prefix)
+        ->assertJsonPath('data.cos_configured', true)
+        ->assertJsonMissingPath('data.cos_secret_id')
+        ->assertJsonMissingPath('data.cos_secret_key');
+
+    $content = file_get_contents($path);
+    $env = Dotenv::parse(substr($content, strlen($bom)));
+    expect($content)->toStartWith($bom.$unrelated)->not->toContain('export DB_BACKUP_KEEP_DAYS', 'ignored')
+        ->and($env['DB_BACKUP_COS_SECRET_ID'])->toBe('sampleid')
+        ->and($env['DB_BACKUP_COS_SECRET_KEY'])->toBe('samplekey')
+        ->and(fileperms($path) & 0777)->toBe(0600);
+    $audit = AdminLog::query()->where('url', 'like', '%/database/backup-settings')->pluck('params')->toJson();
+    expect($audit)->toContain('******')->not->toContain('sampleid', 'samplekey');
+});
+
+test('从 COS 准备恢复副本并仅删除选定的云端对象', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    $env = implode("\n", [
+        'DB_BACKUP_COS_ENABLED=true', 'DB_BACKUP_COS_REGION=ap-guangzhou', 'DB_BACKUP_COS_BUCKET=archive-1250000000',
+        'DB_BACKUP_COS_PREFIX=archive', 'DB_BACKUP_COS_SECRET_ID=sampleid', 'DB_BACKUP_COS_SECRET_KEY=samplekey',
+    ]);
+    file_put_contents(app()->environmentFilePath(), $env);
+
+    $name = 'backup_20260424_120000';
+    $key = "archive/$name-0123456789abcdef/$name.sql.gz";
+    $schemaKey = substr($key, 0, -strlen('.sql.gz')).'.schema.json';
+    $cloudId = 'cos:'.hash('sha256', "ap-guangzhou\0archive-1250000000\0".$key);
+    $base = '/api/admin/database/backups/cos/'.rawurlencode($cloudId);
+    $this->actingAsAdmin($this->admin);
+    config(['queue.default' => 'database']);
+    Queue::fake();
+    createFakeBackup($this->testDir, $name);
+    $remoteSql = gzencode("-- 云端副本\n");
+    $requests = [];
+    $schemaDeleteStatus = 204;
+    $downloadBody = $remoteSql;
+    app()->bind(S3Client::class, function ($app, array $parameters) use (&$requests, &$schemaDeleteStatus, &$downloadBody, $schemaKey): S3Client {
+        return new S3Client($parameters['args'] + [
+            'http_handler' => function (RequestInterface $request, array $options) use (&$requests, &$schemaDeleteStatus, &$downloadBody, $schemaKey): Response {
+                $method = $request->getMethod();
+                $key = ltrim($request->getUri()->getPath(), '/');
+                $requests[] = [$method, $key];
+                if ($method === 'DELETE') {
+                    return new Response($key === $schemaKey ? $schemaDeleteStatus : 204);
+                }
+
+                $body = $key === $schemaKey ? '{"tables":[]}' : $downloadBody;
+                file_put_contents($options['sink'], $body);
+
+                return new Response(200, ['Content-Length' => strlen($body)], $body);
+            },
+        ]);
+    });
+
+    $prepare = function () use ($base, $key): array {
+        $response = $this->postJson($base.'/prepare-restore', ['path' => $key])->assertJsonPath('code', 1);
+        $token = $response->json('data.token');
+        $job = Queue::pushed(PrepareCosRestoreJob::class, fn (PrepareCosRestoreJob $job) => $job->token === $token)->sole();
+        $this->getJson('/api/admin/database/jobs/'.$token)->assertJsonPath('data.progress.status', 'queued');
+        $job->handle(app(CosRestorePreparation::class));
+
+        return $this->getJson('/api/admin/database/jobs/'.$token)->json('data.progress');
+    };
+    $firstToken = $this->postJson($base.'/prepare-restore', ['path' => $key])->assertJsonPath('code', 1)->json('data.token');
+    $this->postJson($base.'/prepare-restore', ['path' => $schemaKey])
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', 'COS 备份位置已变更，请刷新列表')
+        ->assertJsonMissingPath('data.token');
+    $schemaId = 'cos:'.hash('sha256', "ap-guangzhou\0archive-1250000000\0".$schemaKey);
+    $this->postJson('/api/admin/database/backups/cos/'.rawurlencode($schemaId).'/prepare-restore', ['path' => $schemaKey])
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', 'COS 备份对象无效，请刷新列表');
+    file_put_contents(app()->environmentFilePath(), 'DB_BACKUP_COS_ENABLED=true');
+    $this->postJson($base.'/prepare-restore', ['path' => $key])
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', '请检查备份设置');
+    Queue::assertPushed(PrepareCosRestoreJob::class, 1);
+    expect($requests)->toBe([]);
+    file_put_contents(app()->environmentFilePath(), $env);
+
+    Queue::pushed(PrepareCosRestoreJob::class, fn (PrepareCosRestoreJob $job) => $job->token === $firstToken)
+        ->sole()->handle(app(CosRestorePreparation::class));
+    $localId = $this->getJson('/api/admin/database/jobs/'.$firstToken)
+        ->assertJsonPath('data.progress.status', 'completed')->json('data.progress.backup_id');
+    expect($localId)->toStartWith('backup_cos_')
+        ->and(file_get_contents($this->testDir.'/'.$localId.'.sql.gz'))->toBe($remoteSql)
+        ->and(gzdecode(file_get_contents($this->testDir.'/'.$name.'.sql.gz')))->toBe("-- fake\n")
+        ->and(glob($this->testDir.'/.cos-restore-*'))->toBe([]);
+    Queue::assertNotPushed(RestoreBackupJob::class);
+    expect($prepare()['backup_id'])->toBe($localId);
+    $downloadBody = '损坏的压缩文件';
+    expect($prepare()['status'])->toBe('failed');
+    expect(glob($this->testDir.'/.cos-restore-*'))->toBe([])
+        ->and(glob($this->testDir.'/backup_cos_*.sql.gz'))->toHaveCount(1);
+
+    $preflight = new Task11RestorePreflightFake;
+    app()->instance(RestorePreflight::class, $preflight);
+    $this->getJson("/api/admin/database/backups/$localId/restore-preflight")
+        ->assertJsonPath('data.artifact.id', $localId);
+    $this->postJson("/api/admin/database/backups/$localId/restore", ['allow_schema_difference' => false])
+        ->assertJsonPath('code', 1);
+    Queue::assertPushed(RestoreBackupJob::class, fn (RestoreBackupJob $job) => $job->backupId === $localId);
+    expect(array_column($preflight->requests, 'backupId'))->toBe([$localId, $localId]);
+
+    $this->deleteJson($base, ['path' => $key])->assertJsonPath('code', 1);
+    expect(array_slice($requests, -2))->toBe([['DELETE', $key], ['DELETE', $schemaKey]]);
+    $schemaDeleteStatus = 403;
+    $this->deleteJson($base, ['path' => $key])->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', 'COS 已删除 SQL 备份，Schema 删除未获确认，请重试');
+    $count = count($requests);
+    $this->deleteJson($base, ['path' => str_replace('archive/', 'elsewhere/', $key)])->assertJsonPath('code', 0);
+    file_put_contents(app()->environmentFilePath(), str_replace('archive-1250000000', 'other-1250000000', $env));
+    $this->deleteJson($base, ['path' => $key])->assertJsonPath('code', 0);
+    expect($requests)->toHaveCount($count)
+        ->and(is_file($this->testDir.'/'.$name.'.sql.gz'))->toBeTrue()
+        ->and(is_file($this->testDir.'/'.$localId.'.sql.gz'))->toBeTrue();
+});
+
+test('保存前使用表单配置测试 COS，沿用空白密钥且不写入 env', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    $path = app()->environmentFilePath();
+    $saved = "DB_BACKUP_COS_ENABLED=false\nDB_BACKUP_COS_SECRET_ID=savedid\nDB_BACKUP_COS_SECRET_KEY=savedkey\n";
+    file_put_contents($path, $saved);
+    $calls = [];
+    $status = 200;
+    $listStatus = 200;
+    app()->bind(S3Client::class, function ($app, array $parameters) use (&$calls, &$status, &$listStatus): S3Client {
+        return new S3Client($parameters['args'] + [
+            'http_handler' => function (RequestInterface $request) use (&$calls, &$status, &$listStatus): Response {
+                $calls[] = [$request->getMethod(), (string) $request->getUri(), $request->getHeaderLine('Authorization')];
+                if ($request->getMethod() === 'GET') {
+                    parse_str($request->getUri()->getQuery(), $query);
+                    expect($query['max-keys'])->toBe('1')->and($query['prefix'])->toBe('draft/');
+
+                    return $listStatus === 200
+                        ? new Response(200, [], '<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>')
+                        : new Response(403, [], '内部错误敏感信息');
+                }
+
+                return new Response($status, [], $status === 200 ? '' : '内部错误敏感信息');
+            },
+        ]);
+    });
+
+    $url = '/api/admin/database/backup-settings/test-connection';
+    $this->actingAsAdmin($this->admin);
+    $draft = ['cos_region' => 'ap-shanghai', 'cos_bucket' => 'draft-1250000000', 'cos_prefix' => 'draft', 'cos_secret_id' => 'draftid', 'cos_secret_key' => ''];
+    $this->postJson($url, $draft)->assertJsonPath('code', 1);
+    $listStatus = 403;
+    $this->postJson($url, $draft + ['cos_keep_days' => 1])->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', '启用云端轮转需要 cos:GetBucket 权限')
+        ->assertDontSee('内部错误敏感信息');
+    $this->postJson($url, $draft + ['cos_keep_days' => 0])->assertJsonPath('code', 1);
+    $status = 403;
+    $this->postJson($url, $draft)->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', '腾讯云 COS 拒绝访问，请核对密钥和 cos:HeadBucket 权限')
+        ->assertDontSee('内部错误敏感信息');
+    $this->postJson($url, array_replace($draft, ['cos_region' => 'https://example.com']))
+        ->assertJsonPath('code', 0)->assertJsonStructure(['errors' => ['cos_region']]);
+    $this->postJson($url, array_replace($draft, ['cos_prefix' => '///']))
+        ->assertJsonPath('code', 0)->assertJsonStructure(['errors' => ['cos_prefix']]);
+    expect(array_column($calls, 0))->toBe(['HEAD', 'GET', 'HEAD', 'GET', 'HEAD', 'HEAD'])
+        ->and($calls[0][0])->toBe('HEAD')
+        ->and($calls[0][1])->toBe('https://draft-1250000000.cos.ap-shanghai.myqcloud.com/')
+        ->and($calls[0][2])->toContain('Credential=draftid/')
+        ->and(file_get_contents($path))->toBe($saved)
+        ->and(AdminLog::query()->where('url', 'like', '%/test-connection')->pluck('params')->toJson())
+        ->toContain('******')->not->toContain('draftid', 'savedkey');
+});
+
+test('备份保留设置的空值和非法值回到默认值，显式零仍生效', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    $path = app()->environmentFilePath();
+    file_put_contents($path, "DB_BACKUP_KEEP_DAYS=\nDB_BACKUP_MIN_KEEP=oops\nDB_BACKUP_COS_KEEP_DAYS=-1\nDB_BACKUP_COS_MIN_KEEP=36501");
+    $url = '/api/admin/database/backup-settings';
+    $this->actingAsAdmin($this->admin)->getJson($url)
+        ->assertJsonPath('data.keep_days', 30)->assertJsonPath('data.min_keep', 3)
+        ->assertJsonPath('data.cos_keep_days', 30)->assertJsonPath('data.cos_min_keep', 3);
+    file_put_contents($path, "DB_BACKUP_KEEP_DAYS=0\nDB_BACKUP_MIN_KEEP=0\nDB_BACKUP_COS_KEEP_DAYS=0\nDB_BACKUP_COS_MIN_KEEP=0");
+    $this->getJson($url)->assertJsonPath('data.keep_days', 0)->assertJsonPath('data.min_keep', 0)
+        ->assertJsonPath('data.cos_keep_days', 0)->assertJsonPath('data.cos_min_keep', 0);
 });
 
 test('store 入队 CreateBackupJob 并返回 token', function () {
@@ -196,6 +500,90 @@ test('下载 token 签发后可一次性消费', function () {
 
     // 第二次下载同 token 应 404（已核销）
     $this->get('/api/admin/database/backups/download?token='.$token)->assertNotFound();
+});
+
+test('COS 下载先核对本地副本，缺失或不匹配时后台准备', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    file_put_contents(app()->environmentFilePath(), implode("\n", [
+        'DB_BACKUP_COS_ENABLED=true', 'DB_BACKUP_COS_REGION=ap-guangzhou', 'DB_BACKUP_COS_BUCKET=archive-1250000000',
+        'DB_BACKUP_COS_PREFIX=archive', 'DB_BACKUP_COS_SECRET_ID=sampleid', 'DB_BACKUP_COS_SECRET_KEY=samplekey',
+    ]));
+    config(['queue.default' => 'database']);
+    Queue::fake();
+    $this->actingAsAdmin($this->admin);
+
+    $name = 'backup_20260424_120000';
+    $key = "archive/$name-0123456789abcdef/$name.sql.gz";
+    $cloudId = 'cos:'.hash('sha256', "ap-guangzhou\0archive-1250000000\0".$key);
+    $url = '/api/admin/database/backups/cos/'.rawurlencode($cloudId).'/download-token';
+    $sql = $this->testDir.'/'.$name.'.sql.gz';
+    $contents = gzencode("-- 备份 A\n");
+    file_put_contents($sql, $contents);
+    $crc = CosCrc64::file($sql);
+    $downloadCrc = $crc;
+    $requests = [];
+    app()->bind(S3Client::class, function ($app, array $parameters) use (&$requests, $contents, $crc, &$downloadCrc): S3Client {
+        return new S3Client($parameters['args'] + [
+            'http_handler' => function (RequestInterface $request, array $options) use (&$requests, $contents, $crc, &$downloadCrc): Response {
+                $method = $request->getMethod();
+                $requests[] = $method;
+                $headers = ['Content-Length' => (string) strlen($contents), 'x-amz-hash-crc64ecma' => $method === 'HEAD' ? $crc : $downloadCrc];
+                if ($method === 'HEAD') {
+                    return new Response(200, $headers);
+                }
+                if (str_ends_with($request->getUri()->getPath(), '.schema.json')) {
+                    return new Response(404);
+                }
+
+                file_put_contents($options['sink'], $contents);
+
+                return new Response(200, $headers, $contents);
+            },
+        ]);
+    });
+
+    $response = $this->postJson($url, ['path' => $key])->assertJsonPath('code', 1);
+    $token = $response->json('data.token');
+    expect($requests)->toBe(['HEAD']);
+    Queue::assertNotPushed(PrepareCosRestoreJob::class);
+    $download = $this->get('/api/admin/database/backups/download?token='.$token)->assertOk();
+    expect($download->baseResponse->getFile()->getPathname())->toBe($sql);
+    $this->get('/api/admin/database/backups/download?token='.$token)->assertNotFound();
+
+    $different = gzencode("-- 备份 B\n");
+    expect(strlen($different))->toBe(strlen($contents));
+    file_put_contents($sql, $different);
+    $response = $this->postJson($url, ['path' => $key])->assertJsonPath('code', 1);
+    expect($requests)->toBe(['HEAD', 'HEAD']);
+    $preparationToken = $response->json('data.preparation_token');
+    $job = Queue::pushed(PrepareCosRestoreJob::class)->sole();
+    expect($job->token)->toBe($preparationToken)->and($job->forDownload)->toBeTrue();
+    $job->handle(app(CosRestorePreparation::class));
+    $status = $this->getJson('/api/admin/database/jobs/'.$preparationToken)
+        ->assertJsonPath('data.progress.status', 'completed');
+    $localId = $status->json('data.progress.backup_id');
+    expect($localId)->not->toBe($name);
+    $localPath = $this->testDir.'/'.$localId.'.sql.gz';
+    expect(file_get_contents($localPath))->toBe($contents)
+        ->and(file_get_contents($sql))->toBe($different)
+        ->and($requests)->toBe(['HEAD', 'HEAD', 'GET', 'GET']);
+
+    $cached = $this->postJson($url, ['path' => $key])->assertJsonPath('code', 1);
+    $download = $this->get('/api/admin/database/backups/download?token='.$cached->json('data.token'))->assertOk();
+    expect($download->baseResponse->getFile()->getPathname())->toBe($localPath);
+    Queue::assertPushed(PrepareCosRestoreJob::class, 1);
+
+    // 位置无效时与恢复接口返回同样的提示，且不访问 COS、不入队。
+    $requestCount = count($requests);
+    $this->postJson($url, ['path' => "archive/$name-fedcba9876543210/$name.sql.gz"])
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', 'COS 备份位置已变更，请刷新列表');
+    expect($requests)->toHaveCount($requestCount);
+    Queue::assertPushed(PrepareCosRestoreJob::class, 1);
+
+    $downloadCrc = '0';
+    expect(fn () => app(CosBackupUploader::class)->downloadBackup($cloudId, $key, $this->testDir, allowMissingSchema: true))
+        ->toThrow(RuntimeException::class, 'COS 下载文件 CRC64 校验未通过');
 });
 
 test('非法/过期下载 token 返回 404', function () {

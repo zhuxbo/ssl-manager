@@ -250,6 +250,7 @@ test('install 在线路径通过共享的插件包安装流程正常落地', fun
                 'assets' => [[
                     'name' => 'online-plugin-plugin-1.0.0.zip',
                     'browser_download_url' => 'https://example.com/online-plugin.zip',
+                    'sha256' => hash_file('sha256', $this->zip),
                 ]],
             ]];
         }
@@ -273,6 +274,54 @@ test('install 在线路径通过共享的插件包安装流程正常落地', fun
 
     expect($result['version'])->toBe('1.0.0')
         ->and(is_file("$pluginsPath/online-plugin/plugin.json"))->toBeTrue();
+});
+
+test('install 在线路径遇到缺少 sha256 的发布条目时拒绝安装，不落地插件也不留下载文件', function () {
+    $runner = Mockery::mock(PluginComposerRunner::class);
+    $runner->shouldNotReceive('install');
+    $versionManager = Mockery::mock(VersionManager::class);
+    $versionManager->shouldReceive('getVersionString')->andReturn('1.0.0');
+    $zip = makePluginZip('nohash-plugin', withComposer: false, manifest: ['requires' => '>=0.6.3']);
+
+    $manager = new class($versionManager, $runner, $zip) extends PluginManager
+    {
+        public function __construct($versionManager, $runner, private string $zip)
+        {
+            parent::__construct($versionManager, $runner);
+        }
+
+        protected function fetchRemoteReleases(string $baseUrl): array
+        {
+            // 旧条目或第三方源：没有 assets[].sha256
+            return [[
+                'tag_name' => 'v1.0.0',
+                'requires' => '>=0.6.3',
+                'assets' => [[
+                    'name' => 'nohash-plugin-plugin-1.0.0.zip',
+                    'browser_download_url' => 'https://example.com/nohash-plugin.zip',
+                ]],
+            ]];
+        }
+
+        protected function downloadPlugin(string $url, string $savePath): void
+        {
+            copy($this->zip, $savePath);
+        }
+    };
+
+    $pluginsPath = sys_get_temp_dir().'/pmch-plugins-'.uniqid();
+    $downloadPath = sys_get_temp_dir().'/pmch-dl-'.uniqid();
+    mkdir($pluginsPath, 0755, true);
+    mkdir($downloadPath, 0755, true);
+    $reflection = new ReflectionClass(PluginManager::class);
+    $reflection->getProperty('pluginsPath')->setValue($manager, $pluginsPath);
+    $reflection->getProperty('downloadPath')->setValue($manager, $downloadPath);
+
+    expect(fn () => $manager->install('nohash-plugin', 'https://example.com/plugins/nohash-plugin'))
+        ->toThrow(RuntimeException::class, '缺少插件包的 sha256 校验值');
+
+    expect(is_dir("$pluginsPath/nohash-plugin"))->toBeFalse()
+        ->and(glob("$downloadPath/*") ?: [])->toBe([]);
 });
 
 // ==================== installPluginComposerDeps（install 路径共用）跳过 / 触发 ====================
@@ -392,7 +441,11 @@ function makeUpdateManager(
         // 拦网络：返回 2.0.0 release
         protected function fetchRemoteReleases(string $baseUrl): array
         {
-            return [['tag_name' => 'v2.0.0', 'assets' => [['name' => 'lock-plugin-plugin-2.0.0.zip', 'browser_download_url' => 'https://example.com/lock-plugin-plugin-2.0.0.zip']]]];
+            return [['tag_name' => 'v2.0.0', 'assets' => [[
+                'name' => 'lock-plugin-plugin-2.0.0.zip',
+                'browser_download_url' => 'https://example.com/lock-plugin-plugin-2.0.0.zip',
+                'sha256' => hash_file('sha256', $this->newZip),
+            ]]]];
         }
 
         // 拦下载：把预备好的新版 zip 拷到目标路径
@@ -555,7 +608,11 @@ test('update 迁移回滚不干净时隔离失败新目录并恢复旧目录', f
 
         protected function fetchRemoteReleases(string $baseUrl): array
         {
-            return [['tag_name' => 'v2.0.0', 'assets' => [['name' => 'lock-plugin-plugin-2.0.0.zip', 'browser_download_url' => 'https://example.com/lock-plugin-plugin-2.0.0.zip']]]];
+            return [['tag_name' => 'v2.0.0', 'assets' => [[
+                'name' => 'lock-plugin-plugin-2.0.0.zip',
+                'browser_download_url' => 'https://example.com/lock-plugin-plugin-2.0.0.zip',
+                'sha256' => hash_file('sha256', $this->newZip),
+            ]]]];
         }
 
         protected function downloadPlugin(string $url, string $savePath): void

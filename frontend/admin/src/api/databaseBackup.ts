@@ -11,6 +11,58 @@ export interface BackupItem {
   schema_size: number;
 }
 
+export interface BackupSettings {
+  keep_days: number;
+  min_keep: number;
+  cos_keep_days: number;
+  cos_min_keep: number;
+  cos_keep_local: boolean;
+  cos_enabled: boolean;
+  cos_region: string;
+  cos_bucket: string;
+  cos_prefix: string;
+  cos_configured: boolean;
+}
+
+export type BackupSettingsUpdate = Omit<BackupSettings, "cos_configured"> & {
+  cos_secret_id: string;
+  cos_secret_key: string;
+};
+
+export function getBackupSettings(): Promise<BaseResponse<BackupSettings>> {
+  return http.request<BaseResponse<BackupSettings>>(
+    "get",
+    "/database/backup-settings"
+  );
+}
+
+export function updateBackupSettings(
+  data: BackupSettingsUpdate
+): Promise<BaseResponse> {
+  return http.request<BaseResponse>("patch", "/database/backup-settings", {
+    data
+  });
+}
+
+export function testBackupConnection(
+  data: Pick<
+    BackupSettingsUpdate,
+    | "cos_bucket"
+    | "cos_region"
+    | "cos_prefix"
+    | "cos_keep_days"
+    | "cos_secret_id"
+    | "cos_secret_key"
+  >
+): Promise<BaseResponse> {
+  return http.request<BaseResponse>(
+    "post",
+    "/database/backup-settings/test-connection",
+    { data },
+    { timeout: 20000, suppressErrorMessage: true }
+  );
+}
+
 export interface JobProgress {
   status: "queued" | "running" | "completed" | "failed";
   stage?: string;
@@ -94,6 +146,46 @@ export function listBackups(): Promise<
   return http.request<BaseResponse<{ items: BackupItem[]; total: number }>>(
     "get",
     "/database/backups"
+  );
+}
+
+export function listCosBackups(): Promise<
+  BaseResponse<{ items: BackupItem[]; total: number }>
+> {
+  return http.request<BaseResponse<{ items: BackupItem[]; total: number }>>(
+    "get",
+    "/database/backups/cos",
+    undefined,
+    { timeout: 35000, suppressErrorMessage: true }
+  );
+}
+
+export function prepareCosRestore(
+  backup: BackupItem
+): Promise<BaseResponse<{ token: string }>> {
+  return http.request<BaseResponse<{ token: string }>>(
+    "post",
+    `/database/backups/cos/${encodeURIComponent(backup.id)}/prepare-restore`,
+    { data: { path: backup.path } }
+  );
+}
+
+export function issueCosDownloadToken(
+  backup: BackupItem
+): Promise<BaseResponse<{ url: string } | { preparation_token: string }>> {
+  return http.request(
+    "post",
+    `/database/backups/cos/${encodeURIComponent(backup.id)}/download-token`,
+    { data: { path: backup.path }, timeout: 20000 }
+  );
+}
+
+export function deleteCosBackup(backup: BackupItem): Promise<BaseResponse> {
+  return http.request<BaseResponse>(
+    "delete",
+    `/database/backups/cos/${encodeURIComponent(backup.id)}`,
+    { data: { path: backup.path } },
+    { timeout: 20000 }
   );
 }
 

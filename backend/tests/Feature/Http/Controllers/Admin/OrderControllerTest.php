@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\TaskJob;
 use App\Models\Admin;
 use App\Models\AutoDeployReport;
 use App\Models\Cert;
@@ -8,12 +9,15 @@ use App\Models\Product;
 use App\Models\ProductPrice;
 use App\Models\Setting;
 use App\Models\SettingGroup;
+use App\Models\Task;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\Notification\NotificationCenter;
 use App\Services\Order\Action;
 use App\Services\Order\Api\Api;
+use App\Services\Order\Utils\CsrUtil;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Queue;
 use Tests\Traits\ActsAsAdmin;
 use Tests\Traits\CreatesTestData;
 use Tests\Traits\MocksExternalApis;
@@ -780,4 +784,257 @@ test('管理员发送激活邮件：旧 GET 入口已下线（副作用端点不
     $this->actingAsAdmin($this->admin)
         ->getJson("/api/admin/order/send-active/$order->id")
         ->assertStatus(405);
+});
+
+test('管理员支持单笔和批量撤回超时取消订单', function () {
+    Queue::fake();
+    [$order, $cert] = createOrderWithCert('cancelling', [], ['updated_at' => now()->subMinutes(2)]);
+    $this->actingAsAdmin($this->admin)->getJson('/api/admin/order')->assertOk()
+        ->assertJsonPath('data.items.0.latest_cert.updated_at', $cert->toArray()['updated_at']);
+    $this->actingAsAdmin($this->admin)->postJson("/api/admin/order/revoke-cancel/$order->id")
+        ->assertOk()->assertJson(['code' => 1]);
+    expect($cert->fresh()->status)->toBe('approving');
+    [$batch, $batchCert] = createOrderWithCert('cancelling', [], ['updated_at' => now()->subMinutes(2)]);
+    $this->actingAsAdmin($this->admin)->postJson('/api/admin/order/batch-revoke-cancel', ['ids' => [$batch->id]])
+        ->assertOk()->assertJson(['code' => 1]);
+    expect($batchCert->fresh()->status)->toBe('approving');
+});
+
+test('管理员详情可重试取消并创建缺失任务', function () {
+    Queue::fake();
+    [$order] = createOrderWithCert('cancelling', [], ['updated_at' => now()->subMinutes(2)]);
+    $this->actingAsAdmin($this->admin)->postJson("/api/admin/order/retry-cancel/$order->id")
+        ->assertOk()->assertJson(['code' => 1]);
+    expect(Task::where('order_id', $order->id)->where('action', 'cancel')->where('status', 'executing')->count())->toBe(1);
+    Queue::assertPushed(TaskJob::class, 1);
+});
+
+test('管理员批量重签沿用原域名与验证方式，跳过不可重签订单', function () {
+    ProductPrice::firstOrCreate(
+        ['product_id' => $this->product->id, 'level_code' => 'standard', 'period' => 12],
+        ['price' => '10.00', 'alternative_standard_price' => '10.00', 'alternative_wildcard_price' => '20.00'],
+    );
+    $this->mockSdk();
+
+    [$order, $cert] = createOrderWithCert('active', [], [
+        'alternative_names' => 'batch-reissue.example.com',
+        'common_name' => 'batch-reissue.example.com',
+        'dcv' => ['method' => 'http'],
+    ]);
+    [$pendingOrder, $pendingCert] = createOrderWithCert('pending');
+    $noReissueProduct = Product::factory()->create(['reissue' => 0]);
+    [$noReissueOrder, $noReissueCert] = createOrderWithCert('active', ['product_id' => $noReissueProduct->id]);
+
+    $response = $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', ['ids' => [$order->id, $pendingOrder->id, $noReissueOrder->id]])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    $order->refresh();
+    $newCert = Cert::find($order->latest_cert_id);
+
+    expect(array_map('intval', $response->json('data.succeeded')))->toBe([$order->id])
+        ->and($response->json('data.failed'))->toBe([])
+        ->and($cert->fresh()->status)->toBe('reissued')
+        ->and($newCert->id)->not->toBe($cert->id)
+        ->and($newCert->action)->toBe('reissue')
+        ->and($newCert->channel)->toBe('admin')
+        ->and($newCert->status)->toBe('pending')
+        ->and($newCert->amount)->toBe('0.00')
+        ->and($newCert->alternative_names)->toBe('batch-reissue.example.com')
+        ->and($newCert->dcv['method'] ?? null)->toBe('http')
+        ->and($pendingCert->fresh()->status)->toBe('pending')
+        ->and($noReissueCert->fresh()->status)->toBe('active');
+});
+
+test('管理员批量重签单条失败不影响其他订单并返回失败明细', function () {
+    ProductPrice::firstOrCreate(
+        ['product_id' => $this->product->id, 'level_code' => 'standard', 'period' => 12],
+        ['price' => '10.00', 'alternative_standard_price' => '10.00', 'alternative_wildcard_price' => '20.00'],
+    );
+    $this->mockSdk();
+
+    [$okOrder, $okCert] = createOrderWithCert('active', [], ['alternative_names' => 'ok.example.com']);
+    // 产品没有可用验证方式：重签参数校验必然失败
+    $brokenProduct = Product::factory()->create(['validation_methods' => []]);
+    [$badOrder, $badCert] = createOrderWithCert('active', ['product_id' => $brokenProduct->id]);
+
+    $response = $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', ['ids' => [$okOrder->id, $badOrder->id]])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    expect(array_map('intval', $response->json('data.succeeded')))->toBe([$okOrder->id])
+        ->and((int) $response->json('data.failed.0.id'))->toBe($badOrder->id)
+        ->and($response->json('data.failed.0.msg'))->toContain('验证方法')
+        ->and($okCert->fresh()->status)->toBe('reissued')
+        ->and($badCert->fresh()->status)->toBe('active');
+});
+
+test('管理员批量重签全部失败时返回具体错误', function () {
+    $brokenProduct = Product::factory()->create(['validation_methods' => []]);
+    [$order1] = createOrderWithCert('active', ['product_id' => $brokenProduct->id]);
+    [$order2] = createOrderWithCert('active', ['product_id' => $brokenProduct->id]);
+
+    $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', ['ids' => [$order1->id]])
+        ->assertOk()
+        ->assertJson(['code' => 0])
+        ->assertJsonPath('msg', fn (string $msg) => str_contains($msg, '验证方法'));
+
+    $multiResponse = $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', ['ids' => [$order1->id, $order2->id]])
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => '全部订单重签失败']);
+
+    expect($multiResponse->json('errors'))
+        ->toBeArray()
+        ->toHaveCount(2)
+        ->and($multiResponse->json('errors.0'))->toContain("订单 #{$order1->id}：")
+        ->and($multiResponse->json('errors.1'))->toContain("订单 #{$order2->id}：");
+});
+
+test('管理员批量重签复用 CSR 时保留原私钥，不可复用时重新生成', function () {
+    $this->mockSdk();
+    $pair = CsrUtil::generate([
+        'domains' => 'reuse.example.com',
+        'product' => ['product_type' => Product::TYPE_SSL],
+    ]);
+
+    $reuseProduct = Product::factory()->create(['reuse_csr' => 1]);
+    [$reuseOrder, $reuseCert] = createOrderWithCert('active', ['product_id' => $reuseProduct->id], [
+        'common_name' => 'reuse.example.com',
+        'alternative_names' => 'reuse.example.com',
+        'csr' => $pair['csr'],
+        'private_key' => $pair['private_key'],
+        'dcv' => ['method' => 'TXT'],
+    ]);
+
+    $freshProduct = Product::factory()->create(['reuse_csr' => 0]);
+    [$freshOrder, $freshCert] = createOrderWithCert('active', ['product_id' => $freshProduct->id], [
+        'common_name' => 'fresh.example.com',
+        'alternative_names' => 'fresh.example.com',
+        'csr' => $pair['csr'],
+        'private_key' => $pair['private_key'],
+        'dcv' => ['method' => 'txt'],
+    ]);
+
+    $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', ['ids' => [$reuseOrder->id, $freshOrder->id]])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    $newReuseCert = Cert::find($reuseOrder->fresh()->latest_cert_id);
+    $newFreshCert = Cert::find($freshOrder->fresh()->latest_cert_id);
+
+    expect($newReuseCert->csr)->toBe($pair['csr'])
+        ->and($newReuseCert->private_key)->toBe($pair['private_key'])
+        ->and($newReuseCert->dcv['method'] ?? null)->toBe('txt')
+        ->and($newFreshCert->csr)->not->toBe($pair['csr'])
+        ->and($newFreshCert->private_key)->not->toBe($pair['private_key'])
+        ->and($newFreshCert->private_key)->not->toBeNull();
+});
+
+test('管理员批量重签按域名类型安全回退验证方式并跳过非 SSL 产品', function () {
+    $this->mockSdk();
+
+    // IP 证书：产品支持 delegation/txt/http，原方式缺失时必须回退到 http
+    $ipProduct = Product::factory()->create([
+        'common_name_types' => ['ipv4'],
+        'alternative_name_types' => ['ipv4'],
+        'validation_methods' => ['delegation', 'txt', 'http'],
+        'reuse_csr' => 0,
+    ]);
+    [$ipOrder] = createOrderWithCert('active', ['product_id' => $ipProduct->id], [
+        'common_name' => '1.2.3.4',
+        'alternative_names' => '1.2.3.4',
+        'dcv' => ['method' => 'https'],
+    ]);
+
+    // 通配符证书：产品仅支持 http/admin，原方式不可用时避开 http 回退到 admin
+    $wildcardProduct = Product::factory()->create([
+        'common_name_types' => ['wildcard'],
+        'alternative_name_types' => ['wildcard'],
+        'validation_methods' => ['http', 'admin'],
+        'reuse_csr' => 0,
+    ]);
+    [$wildcardOrder] = createOrderWithCert('active', [
+        'product_id' => $wildcardProduct->id,
+        'purchased_standard_count' => 0,
+        'purchased_wildcard_count' => 1,
+    ], [
+        'common_name' => '*.wild.example.com',
+        'alternative_names' => '*.wild.example.com',
+        'standard_count' => 0,
+        'wildcard_count' => 1,
+        'dcv' => ['method' => 'cname'],
+    ]);
+
+    // 普通域名非委托订单：原方式 cname 已下线，回退优先 txt 而不是 delegation
+    $plainProduct = Product::factory()->create([
+        'validation_methods' => ['delegation', 'txt'],
+        'reuse_csr' => 0,
+    ]);
+    [$plainOrder] = createOrderWithCert('active', ['product_id' => $plainProduct->id], [
+        'common_name' => 'plain.example.com',
+        'alternative_names' => 'plain.example.com',
+        'dcv' => ['method' => 'cname'],
+    ]);
+
+    // 非 SSL 产品（SMIME）会被静默跳过
+    $smimeProduct = Product::factory()->create(['product_type' => Product::TYPE_SMIME]);
+    [$smimeOrder, $smimeCert] = createOrderWithCert('active', ['product_id' => $smimeProduct->id]);
+
+    $response = $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', [
+            'ids' => [$ipOrder->id, $wildcardOrder->id, $plainOrder->id, $smimeOrder->id],
+        ])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    expect(array_map('intval', $response->json('data.succeeded')))->toEqualCanonicalizing([
+        $ipOrder->id,
+        $wildcardOrder->id,
+        $plainOrder->id,
+    ])
+        ->and($response->json('data.failed'))->toBe([])
+        ->and(Cert::find($ipOrder->fresh()->latest_cert_id)->dcv['method'] ?? null)->toBe('http')
+        ->and(Cert::find($wildcardOrder->fresh()->latest_cert_id)->dcv['method'] ?? null)->toBe('admin')
+        ->and(Cert::find($plainOrder->fresh()->latest_cert_id)->dcv['method'] ?? null)->toBe('txt')
+        ->and(Cert::find($plainOrder->fresh()->latest_cert_id)->dcv['is_delegate'] ?? false)->toBeFalse()
+        ->and($smimeCert->fresh()->status)->toBe('active');
+});
+
+test('管理员批量重签超过上限时返回错误', function () {
+    $max = (int) config('batch.max_upstream');
+    $ids = [];
+    for ($i = 0; $i <= $max; $i++) {
+        [$order] = createOrderWithCert('active');
+        $ids[] = $order->id;
+    }
+
+    $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', ['ids' => $ids])
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => "订单数量不能超过{$max}"]);
+});
+
+test('管理员批量重签没有可重签订单时返回错误', function () {
+    [$order, $cert] = createOrderWithCert('processing');
+    [$expiredOrder, $expiredCert] = createOrderWithCert('active', ['period_till' => now()->subDay()]);
+
+    $this->actingAsAdmin($this->admin)
+        ->postJson('/api/admin/order/batch-reissue', ['ids' => [$order->id, $expiredOrder->id]])
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => '没有可以重签的订单']);
+
+    expect($cert->fresh()->status)->toBe('processing')
+        ->and($expiredCert->fresh()->status)->toBe('active');
+});
+
+test('未认证请求无法调用管理员批量重签', function () {
+    [$order] = createOrderWithCert('active');
+
+    $this->postJson('/api/admin/order/batch-reissue', ['ids' => [$order->id]])
+        ->assertUnauthorized();
 });

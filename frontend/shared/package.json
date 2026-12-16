@@ -39,6 +39,7 @@
     "localforage": "^1.10.0",
     "mitt": "^3.0.1",
     "nprogress": "^0.2.0",
+    "pdf-lib": "^1.17.1",
     "qs": "^6.15.2",
     "responsive-storage": "^2.2.0",
     "vue-types": "^6.0.0"

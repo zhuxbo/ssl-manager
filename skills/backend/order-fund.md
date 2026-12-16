@@ -23,6 +23,11 @@
 - V1/V2 与 Deploy 连续申请流程只对 `unpaid` 调支付；V1/V2 零元路径仍执行显式请求的 `issue_verify`，提交上游仍在外层事务之后。
 - 取消零元待提交重签沿用 `cancelPending`，不要求零元付款流水，不生成退款流水，恢复前驱证书。
 
+## 订单归档与撤销
+
+- 用户端不显示归档按钮；管理员可归档处理中或已签发订单，并通过 `POST /api/admin/order/revoke-archive/{id}` 撤销已归档订单。
+- 撤销归档使用 task→order 锁序及本地事务重试，将状态置为 `approving` 并创建提交后派发的同步任务，由上游确认实际状态；不直接假定证书仍有效，不恢复自动续费或自动重签，不改资金。
+
 ## order 级互斥锁（方案 C：根治 3+ 并发 1205）
 
 > **背景**：点 1（Sdk 锁内超时 28/10/10）把单次持锁压到 ≤48s 后，同一订单 **3+ 并发** commit/cancel 仍会在 DB 行锁上**排队累计** >`innodb_lock_wait_timeout`(已固化 session=50，见 `config/database.php` PDO `MYSQL_ATTR_INIT_COMMAND`) → 偶发 `1205 Lock wait timeout`。方案 C 在**进 DB 锁之前**加一把按订单 id 的 Cache 互斥锁，把"DB 锁等待 1205"转成"Cache 抢锁立即失败"。
@@ -118,7 +123,7 @@ withMutex(string $key, Closure $cb, int $ttl = 60): mixed
 - **M1 — 拆事务**：外层 `DB::transaction` 只包 `new + pay(commit=false)`（扣费 `charge` 作嵌套 savepoint 落 `pending`，随外层原子提交）。`commit`（调上游）移到 `DB::commit()` **之后**独立调用。commit 超时/失败/抢锁忙不回滚、不报错，订单停 `pending`（`api_id=NULL`）、扣费保留，返回下游既有 `processing` 展示态（`get` 出口的内存转换，DB 仍 pending）。**扣费必须仍嵌套在 new+pay 外层事务内**——不可改独立顶层 tx/独立 connection，否则「扣费独立提交但 new 回滚」→ 孤儿 order transaction。
 - **`getData($action, $params)` 分流**：仅 `$action === 'commit'` 时吞 `code=0`（`return []`）与 `MutationBusyException`（不外抛 503）；`new/renew/reissue/pay` 段保持原样冒泡（建单/扣费失败照常报错）。`get` 出口对 `pending` 的内联 `commit()` 同步 `catch (ApiResponseException|MutationBusyException)`，抢锁忙不冒 503。reissue 的跨用户所有权校验**保留在事务内** `throw`，触发整笔回滚（reissue 建的证书一起撤销）。
 - **M4 — 卡单对账**：`ReconcilePendingCommand`（`schedule:reconcile-pending`，`routes/console.php` 每 5 分钟 `withoutOverlapping`+`skip($skipWhenFrozen)`）扫「`status=pending` 且 `api_id=NULL` 且 `created_at` 超 `reconcile.pending_stale_minutes`」的卡单，`createTask(id,'commit')` 重发（`createTask` 内置 executing 幂等）。带重试上限（`reconcile.max_attempts`，按**失败 commit task 的行数 = 失败对账周期数**判定，**不 sum 单个 task 的 worker 级 `attempts`**——否则单任务被 worker 重试到 attempts≥max 就在约一个周期后误判到顶、过早转人工）+ 退避（`retry_delay_minutes`，倍率随对账周期数增长）+ 超限走 `NotificationCenter` 的 `task_failed` admin 告警（`task.result.reconcile_alerted_at` 去重、不重复告警）。配置 `config/reconcile.php`（env `RECONCILE_*`）。**manager 卡单态是 `pending`（上游是 `processing`）——任何对账/幂等判定严禁照抄上游的 processing。**
-- **M5 — `resolveReferId`（原 `checkReferId`）**：同 `refer_id` 命中订单时不再硬拒，改幂等推进——仅当 `! api_id && status === 'pending'`（manager 卡单态）重提 `commit`，否则直接幂等返回既有 oid（守卫天然排除 cancelled/revoked 等终态、不复活）。并发同 refer_id 由 `certs.refer_id` 唯一索引兜底。**ACME 侧仍走 `Refer id already exists` 硬拒（DB unique 翻译），与 Order 的分歧是有意的**。
+- **M5 — `resolveReferId`（原 `checkReferId`）**：同 `refer_id` 命中且通过校验时幂等推进——仅当 `! api_id && status === 'pending'`（manager 卡单态）重提 `commit`，否则直接幂等返回既有 oid（守卫天然排除 cancelled/revoked 等终态、不复活）。V2 `new/renew/reissue` 共用校验，仅允许 `pending/processing/approving/active` 命中返回，其他状态或提交的 CSR 与原订单不一致均返回 `Refer id already exists`；CSR 比较统一 CRLF/LF 并去除首尾空白，自动生成 CSR 的请求可省略 CSR 重试。V1 保持原行为。并发同 refer_id 由 `certs.refer_id` 唯一索引兜底。**ACME 侧仍走 `Refer id already exists` 硬拒（DB unique 翻译），与 Order 的分歧是有意的**。
 - **`bootstrap/resilient.php`（同批附带）**：`bootstrap/cache` 的 `services.php`/`packages.php` 在多进程并发首次编译 / 升级 optimize 窗口 / VirtioFS 非原子 rename 下偶发 TOCTOU「Failed to open stream」。该错误在框架 bootstrap 极早期（异常处理器未注册），故用兜底重试器包裹启动：仅识别这两个清单的读失败 → 清半态缓存 + 退避重试（≤3 次），其余异常原样抛。落点 `public/index.php` / `artisan` / `tests/TestCase::createApplication`。
 
 **测试**：`tests/Feature/Http/Controllers/{V1,V2}/ApiControllerCommitResilienceTest`（超时保 pending+扣费/崩溃模拟/refer_id 幂等/跨用户回滚/getData 分流单测）、`tests/Feature/Commands/ReconcilePendingCommandTest`、`tests/Unit/Bootstrap/ResilientBootstrapTest`、`tests/Unit/Services/Order/Api/DefaultSdkCatchScrubTest`。SDK 层脱敏见 `skills/backend/source-api.md` 的「Sdk catch 脱敏」章节。
@@ -179,7 +184,7 @@ active 续费分支**完整移植** V2 范式（非「只包事务」）：
 
 ### O4 schedule:sweep-orphan-orders 孤儿清理
 
-`SweepOrphanOrdersCommand`（每小时）清理 `channel=auto` 卡死的孤儿续费/重签单：
+`SweepOrphanOrdersCommand`（每小时）清理 `channel=auto` 且 `action != reissue` 的卡死孤儿单；unpaid/pending 重签均保留证书链、任务和资金记录供人工处理，不自动撤回。重签继续参与 reconcile 转人工通知和每日管理员快照：
 
 - **unpaid 分支**（`RECONCILE_ORPHAN_UNPAID_ENABLED` 默认 **true**）：stale > `orphan.unpaid_stale_minutes`（默认 60）→ `Action::delete`（恢复旧证书 active、删新单，无退款无流水；锁内只放行 unpaid，并发变更报错跳过无害）。
 - **pending 分支无开关**：消费 `PendingReconcileQuery::maxedAndNotProductMissing`（到顶 ∩ 非产品缺失）+ 镜像 reconcile 排除 executing commit task。此时订单已扣费、`api_id=null`、无执行中 commit，确认未提交上游，必须调用 `Action::cancelPending` 退款并恢复旧证书；锁内二次校验 status=pending，late-commit 推 processing 即早退不误退款。
@@ -199,7 +204,7 @@ active 续费分支**完整移植** V2 范式（非「只包事务」）：
 
 - **队头前移**：到顶/产品缺失单经 `actionable()` 在主扫描 SQL 内排除，**不占 limit 名额**——否则批量产品下线/持续失败挤满窗口、饿死真正可动作卡单（队头阻塞）。
 - **两段式原子**：前移后主扫描 (a) 内不再触发到顶告警，必须由 handle 末尾转人工扫描 (b) `alertMaxedOrders` 承载（同一 handle 原子落地，否则「前移已落、告警丢失」）。(b) 消费 `maxedOrProductMissing`、不占 limit（候选=卡单终局态总量、有界）。
-- **user 逐单 + admin 每日快照**：user 复刻 C2（channel=auto+email gate、单周期一封、`task.result.reconcile_user_alerted_at` 去重、dispatch 成功后落键），文案中性化——产品缺失走「请重新选购」可行动文案、其余走「正在处理；长时间未完成将自动取消并退款」不承诺重试（因 O4 会自动取消退款）；admin 每日快照 SystemAlert `reconcile_maxed` **fingerprint 含当天日期**（吸收 M5，见 `skills/backend/notification.md`）。
+- **user 逐单 + admin 每日快照**：user 复刻 C2（channel=auto+email gate、单周期一封、`task.result.reconcile_user_alerted_at` 去重、dispatch 成功后落键），文案中性化——产品缺失走「所选产品暂不可用，请联系技术支持处理」、其余走「证书提交上游多次未成功，我们正在处理」，不承诺自动取消、退款或重试；admin 每日快照 SystemAlert `reconcile_maxed` **fingerprint 含当天日期**（吸收 M5，见 `skills/backend/notification.md`）。
 
 **测试**：`AutoRenewAtomicityTest`（O1 回滚）、`Deploy/UpdateAtomicityTest`（O3）、`SweepOrphanOrdersCommandTest`（O4 双开关 + GUARD PROBE 反向变异）、`SweepStaleTasksCommandTest`（T1 DELETE jobs 注入范式）、`ReconcilePendingCommandTest`（T5 前移 + 护栏 channel 不变式）、`Admin/TaskControllerTest`（T3 delay）。守门三独立文件登记 `tests/Support/FundAuditGuard.php`。
 
@@ -384,15 +389,15 @@ DB 部分唯一索引 `WHERE type != 'order'` 与此一致，覆盖应用层漏�
 ### 限定条件
 
 - `cert.status = 'processing'`
-- `cert.action IN ('new', 'renew', 'reissue')`（**B3/审计 P1-12**：reissue 原被排除致退款期到期卡 processing、无兜底取消；现纳入，退款由 `cancelLocked` reissue 分支处理，processing+ 已提交上游不再恢复前驱、置 cancelled 终结，见下节）
+- 自动取消仅 `cert.action IN ('new', 'renew')`；reissue 保留人工处理，不因临近退款期限自动撤回。
 - `products.refund_period >= 5`（退款期 < 5 天的产品跳过）
 
 ### 实现位置
 
-`backend/app/Console/Commands/PurgeCommand.php` 两段 query 的 `whereHas('latestCert', ...)` 闭包同时加 `whereIn('action', ['new','renew','reissue'])`：
+`backend/app/Console/Commands/PurgeCommand.php` 按职责区分两段查询：
 
-- 预同步 query（refund_period - 4 ~ refund_period - 2 天的订单创建 sync 预热任务）
-- 取消 query（refund_period - 2 ~ refund_period 天的订单走 sync + cancel）
+- 预同步 query 保留 new/renew/reissue（refund_period - 4 ~ refund_period - 2 天的订单创建 sync 预热任务）。
+- 取消 query 只纳入 new/renew（refund_period - 2 ~ refund_period 天的订单走 sync + cancel）。
 
 ### 取消路径锁序对齐（P3 包R）
 
@@ -471,7 +476,7 @@ DB 部分唯一索引 `WHERE type != 'order'` 与此一致，覆盖应用层漏�
 ### 测试覆盖
 
 - `tests/Feature/Services/Order/SyncedCancelRefundTest.php`：20 个用例覆盖开关开/关 / status / action（含 **reissue 订单全额退款 + 通知**）/ 0 元订单 / 并发幂等 / 已退款防重 / revoked 不触发 / **通用写回通知收口**（开关关 renew·reissue 有前驱发通知不退款 + 防重）
-- `tests/Feature/Commands/PurgeCommandTest.php`：编排断言 reissue 取消（置 cancelling + cancel task）/ new 仍取消（不跑资金）
+- `tests/Feature/Commands/PurgeCommandTest.php`：编排断言 reissue 保留且不建 cancel task / new 仍取消（不跑资金）
 - `tests/Unit/Services/Order/ActionTest.php`：cancelLocked reissue 分支资金断言（订单/证书/交易总额 120 时退 120 / reissue 增量为 0 仍退订单全额 / 订单终结门 / last_cert_id 保留 / F1 二次预检 / 上游失败回滚）以及 cancelPending reissue 增量退款恢复路径，落 `fundAuditGuardedTestPaths()` 守门
 
 ### TaskJob 取消告警幂等判据（②，与 sync 收口互补）

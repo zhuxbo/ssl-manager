@@ -93,6 +93,20 @@ test('有引用时全局检测并把命中的委托域交给 CAS 落库', functi
     expect($delegation->fresh())->not->toBeNull();
 });
 
+test('签发后仅保留裸域 SAN 的 Certum 单域名订单仍引用独立 www 委托', function () {
+    $user = User::factory()->create();
+    $delegation = checkDelegationRow($user, ['zone' => 'www.example.com', 'prefix' => '_certum']);
+    $cert = checkReferencedCert($user, 'example.com');
+    $cert->order->product->update(['ca' => 'certum', 'total_max' => 1]);
+
+    $this->delegationService->shouldReceive('probeConfiguredDomains')->once()
+        ->andReturn(['outcome' => 'valid', 'proxy_domain' => 'proxy.example.net']);
+    $this->delegationService->shouldReceive('applyProbeOutcomeIfUnchanged')->once()->andReturnTrue();
+    $this->artisan('delegation:check')->assertSuccessful();
+
+    expect($delegation->fresh())->not->toBeNull();
+});
+
 test('有引用但全局检测无效时仍保留委托记录', function () {
     $user = User::factory()->create();
     $delegation = checkDelegationRow($user, [

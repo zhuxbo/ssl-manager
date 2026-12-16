@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\TaskJob;
 use App\Models\AutoDeployReport;
 use App\Models\Cert;
 use App\Models\Contact;
@@ -155,6 +156,7 @@ test('获取订单列表-按证书到期区间过滤默认活动中状态集并�
 });
 
 test('获取订单详情', function () {
+    expectsBreakingChange('security-2026-12: 会员端订单详情的 latest_cert 不再返回 last_cert_id / params / csr_md5（原 makeHidden 点号写法对关联不生效）');
     $user = User::factory()->create();
     $product = Product::factory()->create();
     $order = Order::factory()->create([
@@ -614,6 +616,7 @@ test('不可替换 SAN 产品合并后按完整域名集合扣除赠送根域名
 });
 
 test('批量获取订单详情', function () {
+    expectsBreakingChange('security-2026-12: 会员端批量订单详情不再返回 admin_remark，latest_cert 不再返回 last_cert_id / params / csr_md5');
     $user = User::factory()->create();
     $product = Product::factory()->create();
 
@@ -670,6 +673,40 @@ test('批量获取订单详情', function () {
     }
 
     expect($response->json('data.items.0'))->not->toHaveKey('auto_deploy_reports');
+});
+
+test('订单详情与批量详情都不返回内部字段和管理员备注，保留上游订单号', function () {
+    $user = User::factory()->create();
+    $product = Product::factory()->create();
+    $order = Order::factory()->create([
+        'user_id' => $user->id,
+        'product_id' => $product->id,
+        'admin_remark' => '内部备注：客户要求加急',
+        'plus' => 1,
+    ]);
+    $previous = Cert::factory()->active()->create(['order_id' => $order->id]);
+    $cert = Cert::factory()->active()->create([
+        'order_id' => $order->id,
+        'last_cert_id' => $previous->id,
+        'params' => ['upstream' => 'internal'],
+    ]);
+    $order->update(['latest_cert_id' => $cert->id]);
+
+    $show = $this->actingAsUser($user)
+        ->getJson("/api/order/$order->id")
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+    $batch = $this->actingAsUser($user)
+        ->getJson("/api/order/batch?ids=$order->id")
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    foreach ([$show->json('data'), $batch->json('data.items.0')] as $data) {
+        expect($data)->not->toHaveKeys(['user_id', 'plus', 'admin_remark'])
+            ->and($data['latest_cert'])->not->toHaveKeys(['last_cert_id', 'params', 'csr_md5'])
+            // 会员端“重发激活邮件”按钮依赖 api_id 判断是否已有上游订单
+            ->and($data['latest_cert']['api_id'])->toBe($cert->api_id);
+    }
 });
 
 test('批量获取订单详情-全为其他用户订单返回不存在', function () {
@@ -1076,4 +1113,103 @@ test('用户发送激活邮件-旧 GET 入口已下线（副作用端点不挂 G
     $this->actingAsUser($user)
         ->getJson("/api/order/send-active/$order->id")
         ->assertStatus(405);
+});
+
+test('用户撤回取消校验一分钟并返回列表计时字段', function () {
+    Queue::fake();
+    $user = User::factory()->create();
+    $order = Order::factory()->create(['user_id' => $user->id]);
+    $cert = Cert::factory()->create(['order_id' => $order->id, 'status' => 'cancelling', 'updated_at' => now()]);
+    $order->update(['latest_cert_id' => $cert->id]);
+    $this->actingAsUser($user)->postJson("/api/order/revoke-cancel/$order->id")
+        ->assertOk()->assertJson(['code' => 0]);
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    $this->actingAsUser($user)->getJson('/api/order')->assertOk()
+        ->assertJsonPath('data.items.0.latest_cert.updated_at', $cert->fresh()->toArray()['updated_at']);
+    $this->actingAsUser($user)->postJson("/api/order/revoke-cancel/$order->id")
+        ->assertOk()->assertJson(['code' => 1]);
+    expect($cert->fresh()->status)->toBe('approving');
+});
+
+test('用户批量撤回仅处理自己的超时取消订单', function () {
+    Queue::fake();
+    $user = User::factory()->create();
+    $orders = [];
+    $certs = [];
+    foreach ([$user->id, User::factory()->create()->id] as $userId) {
+        $order = Order::factory()->create(['user_id' => $userId]);
+        $cert = Cert::factory()->create(['order_id' => $order->id, 'status' => 'cancelling', 'updated_at' => now()->subMinutes(2)]);
+        $order->update(['latest_cert_id' => $cert->id]);
+        $orders[] = $order->id;
+        $certs[] = $cert;
+    }
+    $this->actingAsUser($user)->postJson('/api/order/batch-revoke-cancel', ['ids' => $orders])
+        ->assertOk()->assertJson(['code' => 1]);
+    expect($certs[0]->fresh()->status)->toBe('approving')
+        ->and($certs[1]->fresh()->status)->toBe('cancelling');
+});
+
+test('用户不能撤回他人的取消申请', function () {
+    Queue::fake();
+    $owner = User::factory()->create();
+    $order = Order::factory()->create(['user_id' => $owner->id]);
+    $cert = Cert::factory()->create(['order_id' => $order->id, 'status' => 'cancelling', 'updated_at' => now()->subMinutes(2)]);
+    $order->update(['latest_cert_id' => $cert->id]);
+    $this->actingAsUser(User::factory()->create())->postJson("/api/order/revoke-cancel/$order->id")
+        ->assertOk()->assertJson(['code' => 0]);
+    expect($cert->fresh()->status)->toBe('cancelling');
+    expect(Task::where('order_id', $order->id)->where('action', 'sync')->exists())->toBeFalse();
+});
+
+test('用户可重试自己的取消任务且不能重试他人订单', function (bool $own) {
+    Queue::fake();
+    $user = User::factory()->create();
+    $order = Order::factory()->create(['user_id' => $own ? $user->id : User::factory()->create()->id]);
+    $cert = Cert::factory()->create(['order_id' => $order->id, 'status' => 'cancelling', 'updated_at' => now()->subMinutes(2)]);
+    $order->update(['latest_cert_id' => $cert->id]);
+    $task = Task::factory()->create(['order_id' => $order->id, 'action' => 'cancel', 'status' => 'failed']);
+    $this->actingAsUser($user)->postJson("/api/order/retry-cancel/$order->id")
+        ->assertOk()->assertJson(['code' => $own ? 1 : 0]);
+    expect($task->fresh()->status)->toBe($own ? 'executing' : 'failed');
+    if ($own) {
+        Queue::assertPushed(TaskJob::class, 1);
+    } else {
+        Queue::assertNothingPushed();
+    }
+})->with([true, false]);
+
+test('会员批量重签仅处理自己的订单', function () {
+    $user = User::factory()->withBalance('1000.00')->create();
+    $otherUser = User::factory()->create();
+    $product = Product::factory()->create();
+    ensureOrderProductPrice($product);
+
+    $order = Order::factory()->create(['user_id' => $user->id, 'product_id' => $product->id]);
+    $cert = Cert::factory()->active()->create(['order_id' => $order->id, 'alternative_names' => 'mine.example.com']);
+    $order->update(['latest_cert_id' => $cert->id]);
+
+    $otherOrder = Order::factory()->create(['user_id' => $otherUser->id, 'product_id' => $product->id]);
+    $otherCert = Cert::factory()->active()->create(['order_id' => $otherOrder->id]);
+    $otherOrder->update(['latest_cert_id' => $otherCert->id]);
+
+    $this->mockSdk();
+
+    $response = $this->actingAsUser($user)
+        ->postJson('/api/order/batch-reissue', ['ids' => [$order->id, $otherOrder->id]])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    $newCert = Cert::withoutGlobalScopes()->find($order->fresh()->latest_cert_id);
+
+    expect(array_map('intval', $response->json('data.succeeded')))->toBe([$order->id])
+        ->and($cert->fresh()->status)->toBe('reissued')
+        ->and($newCert->channel)->toBe('web')
+        ->and($newCert->status)->toBe('pending')
+        ->and($newCert->alternative_names)->toBe('mine.example.com')
+        ->and(Cert::withoutGlobalScopes()->find($otherCert->id)->status)->toBe('active');
+});
+
+test('未认证请求无法调用会员批量重签', function () {
+    $this->postJson('/api/order/batch-reissue', ['ids' => [1]])
+        ->assertUnauthorized();
 });

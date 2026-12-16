@@ -26,11 +26,14 @@
                                 "id": "integer",
                                 "name": "string",
                                 "product_type": "string",
+                                "ca": "string",
+                                "total_max": "integer",
                                 "refund_period": "integer"
                             },
                             "latest_cert": {
                                 "id": "integer",
                                 "common_name": "string",
+                                "alternative_names": "string",
                                 "channel": "string",
                                 "action": "string",
                                 "dcv": {
@@ -40,6 +43,7 @@
                                     }
                                 },
                                 "validation": "array<unknown>",
+                                "updated_at": "string",
                                 "status": "string",
                                 "amount": "string",
                                 "issued_at": "string",

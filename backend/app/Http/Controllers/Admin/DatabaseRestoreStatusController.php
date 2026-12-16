@@ -20,6 +20,8 @@ final class DatabaseRestoreStatusController extends Controller
     ];
 
     private const STAGES = [
+        'cos_download' => '正在下载 COS 备份',
+        'cos_verify' => '正在校验并保存 COS 备份副本',
         'preflight' => '正在检查恢复前提',
         'freeze' => '正在冻结写入和队列',
         'create_shadow' => '正在创建影子表',
@@ -63,6 +65,14 @@ final class DatabaseRestoreStatusController extends Controller
                 ? self::STAGES[$stage]
                 : self::STATUSES[$status],
         ];
+        if ($status === 'failed') {
+            $safeProgress['message'] = match ($progress['stage'] ?? null) {
+                'backup_cos_failed' => '本地备份已保存，腾讯云 COS 上传或完整性校验未通过',
+                'backup_local_cleanup_failed' => '备份已生成，滚动清理未完成',
+                'cos_prepare_failed' => '无法准备 COS 备份副本，请检查对象完整性、读取权限、下载超时或本地磁盘空间',
+                default => $safeProgress['message'],
+            };
+        }
         if ($stage !== null) {
             $safeProgress['stage'] = $stage;
         }

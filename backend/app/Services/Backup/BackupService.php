@@ -4,6 +4,7 @@ namespace App\Services\Backup;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -160,6 +161,51 @@ class BackupService
         if (! is_dir($path) && ! mkdir($path, 0755, true) && ! is_dir($path)) {
             throw new RuntimeException("无法创建备份目录: $path");
         }
+    }
+
+    /** 调用方须持有数据库备份和恢复互斥锁。 */
+    public function purgeAbandonedFiles(string $directory): int
+    {
+        $cutoff = time() - 86400;
+        $removed = 0;
+        foreach (glob($directory.'/backup_*.schema.json') ?: [] as $schema) {
+            if (! preg_match('/\Abackup_(?:[a-z_]+_)?\d{8}_\d{6}\.schema\.json\z/', basename($schema))
+                || ! $this->isStaleBackupPath($schema, $cutoff)) {
+                continue;
+            }
+            $sql = substr($schema, 0, -strlen('.schema.json')).'.sql.gz';
+            if (! file_exists($sql) && ! is_link($sql) && @unlink($schema)) {
+                $removed++;
+            }
+        }
+
+        foreach (glob($directory.'/.cos-restore-*', GLOB_ONLYDIR) ?: [] as $stage) {
+            if (! preg_match('/\A\.cos-restore-[a-f0-9]{32}\z/', basename($stage))
+                || ! $this->isStaleBackupPath($stage, $cutoff)
+                || is_link($stage.'/.lock')) {
+                continue;
+            }
+            $lock = @fopen($stage.'/.lock', 'c');
+            if ($lock === false) {
+                continue;
+            }
+            try {
+                if (flock($lock, LOCK_EX | LOCK_NB) && File::deleteDirectory($stage)) {
+                    $removed++;
+                }
+            } finally {
+                fclose($lock);
+            }
+        }
+
+        return $removed;
+    }
+
+    private function isStaleBackupPath(string $path, int $cutoff): bool
+    {
+        $modified = @filemtime($path);
+
+        return $modified !== false && $modified < $cutoff && ! is_link($path);
     }
 
     /** 动态日志表不进入备份 artifact，恢复时保留目标库现状。 @return list<string> */

@@ -11,6 +11,7 @@ use App\Services\Order\Action;
 use App\Services\Order\AutoDeployReportService;
 use App\Services\Order\AutoRenewService;
 use App\Services\Order\OrderCommitResilience;
+use App\Services\Order\Utils\DomainUtil;
 use App\Services\Order\Utils\OrderUtil;
 use App\Support\ApiErrorCode;
 use App\Support\MutexLock;
@@ -275,13 +276,20 @@ class ApiController extends Controller
                 $updateParams['validation_method'] = $resolved;
             }
 
-            if ($validationMethod === 'delegation' && ! app(AutoRenewService::class)->checkDelegationValidity(
-                $order->user_id,
-                $updateParams['domains'],
-                strtolower((string) ($order->product->ca ?? '')),
-                is_array($cert->validation) ? $cert->validation : [],
-            )) {
-                $this->error('部分域名 CNAME 委托未配置或验证未通过');
+            if ($validationMethod === 'delegation') {
+                try {
+                    $delegationValid = app(AutoRenewService::class)->checkDelegationValidity(
+                        $order->user_id,
+                        DomainUtil::certificateDomains($updateParams['domains'], $order->product->toArray(), $cert->alternative_names),
+                        strtolower((string) ($order->product->ca ?? '')),
+                        (int) $order->product->total_max === 1,
+                    );
+                } catch (\RuntimeException $e) {
+                    $this->error($e->getMessage());
+                }
+                if (! $delegationValid) {
+                    $this->error('部分域名 CNAME 委托未配置或验证未通过');
+                }
             }
 
             // 如果订单到期时间小于 15 天则续费，否则重签

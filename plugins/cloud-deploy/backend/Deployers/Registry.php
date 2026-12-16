@@ -86,7 +86,7 @@ class Registry
             $deployersByProvider[$providerKey][] = [
                 'product' => $deployer->product(),
                 'label' => $deployer->label(),
-                'configSchema' => $deployer->configSchema(),
+                'configSchema' => SchemaFieldHelp::forCatalog($providerKey, $deployer->configSchema()),
             ];
         }
 
@@ -95,7 +95,7 @@ class Registry
             $providers[] = [
                 'key' => $provider->key(),
                 'label' => $provider->label(),
-                'credentialSchema' => $provider->credentialSchema(),
+                'credentialSchema' => SchemaFieldHelp::forCatalog($providerKey, $provider->credentialSchema()),
                 'products' => $deployersByProvider[$providerKey] ?? [],
             ];
         }

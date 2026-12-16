@@ -33,6 +33,7 @@ use App\Http\Controllers\Admin\UpgradeController;
 use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Admin\UserLevelController;
 use App\Http\Controllers\Admin\ZipcodeLookupController;
+use App\Http\Controllers\CertumReviewTimelineController;
 use App\Http\Middleware\AdminAuthenticate;
 use App\Utils\RouteHelper;
 use Illuminate\Support\Facades\Route;
@@ -84,6 +85,7 @@ Route::prefix('admin')->middleware('api.admin')->group(function () {
     RouteHelper::registerResourceRoutes('user', UserController::class);
     Route::prefix('user')->group(function () {
         Route::post('direct-login', [UserController::class, 'directLogin']);
+        Route::post('unlock/{id}', [UserController::class, 'unlock'])->whereNumber('id');
         Route::post('create-user', [UserController::class, 'createUser']);
         Route::patch('remark/{id}', [UserController::class, 'remark'])->whereNumber('id');
     });
@@ -131,9 +133,13 @@ Route::prefix('admin')->middleware('api.admin')->group(function () {
         Route::post('commit/{id}', [OrderController::class, 'commit'])->where('id', '[0-9]+');
         Route::post('revalidate/{id}', [OrderController::class, 'revalidate'])->where('id', '[0-9]+');
         Route::post('update-dcv/{id}', [OrderController::class, 'updateDCV'])->where('id', '[0-9]+');
+        Route::post('regain-access/{id}', [OrderController::class, 'regainAccess'])->where('id', '[0-9]+');
         Route::post('sync/{id}', [OrderController::class, 'sync'])->where('id', '[0-9]+');
         Route::post('commit-cancel/{id}', [OrderController::class, 'commitCancel'])->where('id', '[0-9]+');
+        Route::post('revoke-cancel/{id}', [OrderController::class, 'revokeCancel'])->where('id', '[0-9]+');
+        Route::post('retry-cancel/{id}', [OrderController::class, 'retryCancel'])->where('id', '[0-9]+');
         Route::post('archive/{id}', [OrderController::class, 'archive'])->where('id', '[0-9]+');
+        Route::post('revoke-archive/{id}', [OrderController::class, 'revokeArchive'])->where('id', '[0-9]+');
         Route::post('remark/{id}', [OrderController::class, 'remark'])->where('id', '[0-9]+');
         Route::get('download', [OrderController::class, 'download']);
         Route::get('download-validate-file/{id}', [OrderController::class, 'downloadValidateFile'])->where('id', '[0-9]+');
@@ -142,7 +148,9 @@ Route::prefix('admin')->middleware('api.admin')->group(function () {
         Route::post('batch-commit', [OrderController::class, 'batchCommit']);
         Route::post('batch-revalidate', [OrderController::class, 'batchRevalidate']);
         Route::post('batch-sync', [OrderController::class, 'batchSync']);
+        Route::post('batch-reissue', [OrderController::class, 'batchReissue']);
         Route::post('batch-commit-cancel', [OrderController::class, 'batchCommitCancel']);
+        Route::post('batch-revoke-cancel', [OrderController::class, 'batchRevokeCancel']);
         Route::patch('auto-settings/{id}', [OrderController::class, 'updateAutoSettings'])->where('id', '[0-9]+');
         Route::patch('amount/{id}', [OrderController::class, 'updateAmount'])->where('id', '[0-9]+');
         Route::patch('applicant/{id}', [OrderController::class, 'updateApplicant'])->where('id', '[0-9]+');
@@ -157,6 +165,7 @@ Route::prefix('admin')->middleware('api.admin')->group(function () {
             ->name('admin.order.document-preview');
         // 取预览/下载短时签名 URL（走 JWT header 鉴权，admin 全局可为任意 docId 生成）
         Route::get('document-preview-url/{id}', [OrderController::class, 'previewDocumentUrl'])->where('id', '[0-9]+');
+        Route::get('certum-review-timeline/{id}', [CertumReviewTimelineController::class, 'admin'])->whereNumber('id');
         Route::get('documents/{id}', [OrderController::class, 'getDocuments'])->where('id', '[0-9]+');
         Route::patch('document/{id}', [OrderController::class, 'updateDocument'])->where('id', '[0-9]+');
         Route::delete('document/{id}', [OrderController::class, 'deleteDocument'])->where('id', '[0-9]+');
@@ -277,7 +286,17 @@ Route::prefix('admin')->middleware('api.admin')->group(function () {
     // 数据库备份管理
     Route::prefix('database')->group(function () {
         Route::get('backups', [DatabaseBackupController::class, 'index']);
+        Route::get('backups/cos', [DatabaseBackupController::class, 'cosBackups']);
+        Route::post('backups/cos/{backupId}/prepare-restore', [DatabaseBackupController::class, 'prepareCosRestore'])
+            ->where('backupId', 'cos:[a-f0-9]{64}');
+        Route::post('backups/cos/{backupId}/download-token', [DatabaseBackupController::class, 'downloadCosToken'])
+            ->where('backupId', 'cos:[a-f0-9]{64}');
+        Route::delete('backups/cos/{backupId}', [DatabaseBackupController::class, 'destroyCos'])
+            ->where('backupId', 'cos:[a-f0-9]{64}');
         Route::post('backups', [DatabaseBackupController::class, 'store']);
+        Route::get('backup-settings', [DatabaseBackupController::class, 'settings']);
+        Route::patch('backup-settings', [DatabaseBackupController::class, 'updateSettings']);
+        Route::post('backup-settings/test-connection', [DatabaseBackupController::class, 'testBackupConnection']);
         Route::delete('backups/{backupId}', [DatabaseBackupController::class, 'destroy'])
             ->where('backupId', '[a-z_]+_[0-9]{8}_[0-9]{6}');
         Route::get('backups/{backupId}/restore-preflight', [DatabaseBackupController::class, 'restorePreflight'])

@@ -1,5 +1,16 @@
 <template>
   <div v-if="props.placement === 'toolbar'" class="order-actions">
+    <template v-if="canRegainAccess">
+      <el-button
+        size="small"
+        type="primary"
+        plain
+        :loading="regainingAccess"
+        @click="regainAccess"
+        >重发激活邮件</el-button
+      >
+      <el-divider direction="vertical" class="order-actions-divider" />
+    </template>
     <el-button size="small" @click="get(true)">刷新</el-button>
     <el-button
       v-if="['processing', 'active', 'approving'].includes(status)"
@@ -20,20 +31,29 @@
       >续费</el-button
     >
     <el-button
-      v-if="['processing', 'active'].includes(status)"
-      type="warning"
-      plain
-      size="small"
-      @click="archive"
-      >归档</el-button
-    >
-    <el-button
       v-if="allowCancel"
       type="danger"
       plain
       size="small"
       @click="commitCancel"
       >取消</el-button
+    >
+    <el-button
+      v-if="canRevokeOrderCancellation(order, now.getTime())"
+      type="warning"
+      plain
+      size="small"
+      @click="revokeCancel"
+      >撤回</el-button
+    >
+    <el-button
+      v-if="canRevokeOrderCancellation(order, now.getTime())"
+      type="warning"
+      plain
+      size="small"
+      :loading="retryingCancel"
+      @click="retryCancel"
+      >重试</el-button
     >
   </div>
   <el-button
@@ -52,7 +72,7 @@
     >发送邮件</el-button
   >
   <el-dialog v-model="sendEmailDialog" title="发送邮件">
-    <el-form-item label="邮箱" :label-width="100">
+    <el-form-item label="邮箱" :label-width="50">
       <el-input v-model="email" autocomplete="off" />
     </el-form-item>
     <template #footer>
@@ -71,6 +91,15 @@
 </template>
 
 <script setup lang="ts">
+import { useNow } from "@vueuse/core";
+import { ElMessageBox } from "element-plus";
+import { canRevokeOrderCancellation } from "@shared/utils/orderCancellation";
+import {
+  canRegainOrderAccess,
+  REGAIN_ACCESS_CONFIRM_MESSAGE,
+  REGAIN_ACCESS_CONFIRM_TITLE,
+  REGAIN_ACCESS_SUCCESS_MESSAGE
+} from "@shared/utils/orderRegainAccess";
 import { ref, inject, reactive, computed } from "vue";
 import { buildUUID } from "@pureadmin/utils";
 import router from "@/router";
@@ -84,10 +113,10 @@ import { useDetail } from "@/views/order/detail";
 import dayjs from "dayjs";
 import {
   cancellationMessage,
-  confirmOrderAction,
-  confirmOrderCancellation,
-  archiveMessage
+  confirmOrderCancellation
 } from "@shared/utils/orderConfirmation";
+
+const now = useNow({ interval: 1000 });
 
 const props = withDefaults(
   defineProps<{ placement?: "toolbar" | "send" | "transfer" | "commit" }>(),
@@ -133,6 +162,32 @@ const canRenew = computed(
     withinPeriod.value &&
     dayjs(order.period_till).diff(dayjs(), "day") <= 30
 );
+
+const canRegainAccess = computed(() => canRegainOrderAccess(order));
+const regainingAccess = ref(false);
+const regainAccess = async () => {
+  if (regainingAccess.value || !canRegainAccess.value) return;
+  try {
+    await ElMessageBox.confirm(
+      REGAIN_ACCESS_CONFIRM_MESSAGE,
+      REGAIN_ACCESS_CONFIRM_TITLE,
+      {
+        confirmButtonText: "确认发送",
+        cancelButtonText: "取消",
+        type: "warning"
+      }
+    );
+  } catch {
+    return;
+  }
+  regainingAccess.value = true;
+  try {
+    await OrderApi.regainAccess(order.id);
+    message(REGAIN_ACCESS_SUCCESS_MESSAGE, { type: "success" });
+  } finally {
+    regainingAccess.value = false;
+  }
+};
 
 // 打开操作抽屉
 const { action, openAction } = useOrderAction();
@@ -184,14 +239,21 @@ const commitCancel = async () => {
   }
 };
 
-const archive = async () => {
-  if (
-    await confirmOrderAction("archive", archiveMessage, () =>
-      OrderApi.archive(order.id)
-    )
-  ) {
-    message("归档成功", { type: "success" });
-    get(true);
+const revokeCancel = async () => {
+  await OrderApi.revokeCancel(order.id);
+  message("撤回取消成功，正在同步订单状态", { type: "success" });
+  get(true);
+};
+const retryingCancel = ref(false);
+const retryCancel = async () => {
+  if (retryingCancel.value) return;
+  retryingCancel.value = true;
+  try {
+    await OrderApi.retryCancel(order.id);
+    message("取消任务已重新提交", { type: "success" });
+    await get(true);
+  } finally {
+    retryingCancel.value = false;
   }
 };
 </script>
@@ -207,6 +269,11 @@ const archive = async () => {
 
   .el-button {
     margin: 0;
+  }
+
+  .order-actions-divider {
+    height: 16px;
+    margin: 0 2px;
   }
 }
 </style>

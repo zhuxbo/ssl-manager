@@ -132,6 +132,51 @@ test('重置密码成功', function () {
     expect($user->logout_at)->not->toBeNull();
 });
 
+test('重置密码-数据库判为相同的同形邮箱不会改掉他人密码', function (string $lookalike) {
+    $user = User::factory()->create([
+        'email' => 'victim@example.com',
+        'password' => 'original-password',
+        'token_version' => 0,
+    ]);
+    // 前提：数据库排序规则确实把同形邮箱当成同一个（CI 的 unicode_520_ci 与 0900_ai_ci 都成立）
+    expect(User::where('email', $lookalike)->exists())->toBeTrue();
+
+    // 验证码发到同形邮箱，攻击者能收到
+    Cache::store('runtime')->put('verify_code_reset_'.$lookalike, '654321', 600);
+
+    // 对外仍是统一的成功式响应，不暴露邮箱是否注册
+    $this->postJson('/api/reset-password', [
+        'email' => $lookalike,
+        'password' => 'attacker-password',
+        'code' => '654321',
+    ])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    $user->refresh();
+    expect(Hash::check('original-password', $user->password))->toBeTrue()
+        ->and(Hash::check('attacker-password', $user->password))->toBeFalse()
+        ->and($user->token_version)->toBe(0);
+})->with([
+    '域名带重音' => ['victim@exämple.com'],
+    '用户名带重音' => ['víctim@example.com'],
+]);
+
+test('重置密码-大小写不同的同一邮箱仍可正常重置', function () {
+    $user = User::factory()->create(['email' => 'reset@example.com']);
+    Cache::store('runtime')->put('verify_code_reset_Reset@Example.COM', '123456', 600);
+
+    $this->postJson('/api/reset-password', [
+        'email' => 'Reset@Example.COM',
+        'password' => 'newpassword123',
+        'code' => '123456',
+    ])
+        ->assertOk()
+        ->assertJson(['code' => 1]);
+
+    expect(Hash::check('newpassword123', $user->fresh()->password))->toBeTrue();
+});
+
 test('重置密码-验证码无效返回错误', function () {
     // 安全修复：去掉 exists:users,email 校验（不再通过 errors.email 暴露邮箱是否注册）
     expectsBreakingChange('audit-2026-06: reset-password 移除 exists:users,email 枚举校验，未注册邮箱不再返回 errors.email');

@@ -1,0 +1,22 @@
+{
+    "test": "P\\Tests\\Feature\\Jobs\\CreateBackupJobTest::__pest_evaluable_任务进度区分_COS_上传和本地清理结果@(3, '本地备份已保存，腾讯云 COS 上传或完整性校验未通过') with data (3, '本地备份已保存，腾讯云 COS 上传或完整性校验未通过')",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "GET",
+            "uri_pattern": "/api/admin/database/jobs/{token}",
+            "request_keys": null,
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "progress": {
+                        "status": "string",
+                        "message": "string",
+                        "updated_at": "string"
+                    }
+                }
+            }
+        }
+    ]
+}

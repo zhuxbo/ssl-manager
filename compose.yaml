@@ -84,6 +84,10 @@ services:
       MYSQL_ROOT_PASSWORD: password
       MYSQL_DATABASE: ssl_manager_test
       TZ: Asia/Shanghai
+    # CPU 配额由 skills/scripts/run-isolated-mutation.sh 按 Docker 可用 CPU 计算；
+    # 内存上限只防失控，运行中 OOM kill 会使本轮证据作废。
+    cpus: ${MUTATION_MYSQL_CPUS:-6}
+    mem_limit: 2560m
     tmpfs:
       - /var/lib/mysql:size=1g,mode=1777
 
@@ -93,6 +97,9 @@ services:
     image: ssl-manager-app:php${PHP_VERSION:-8.4}
     profiles: ["tools"]
     read_only: true
+    # Pest 并行进程数跟随该 CPU 配额（MUTATE_PROCESSES）；容器内 OOM kill 使证据作废。
+    cpus: ${MUTATION_APP_CPUS:-6}
+    mem_limit: 3g
     tmpfs:
       - /tmp:size=256m,mode=1777,nosuid,nodev
       - /var/backups:size=1g,mode=1777,nosuid,nodev

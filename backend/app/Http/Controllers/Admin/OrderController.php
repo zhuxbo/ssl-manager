@@ -10,6 +10,7 @@ use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\Order\Action;
+use App\Services\Order\Document\ReviewSource;
 use App\Services\Order\Utils\FilterUtil;
 use App\Services\Order\Utils\OrderUtil;
 use Illuminate\Http\Request;
@@ -30,6 +31,11 @@ class OrderController extends BaseController
     }
 
     use \App\Http\Traits\OrderController;
+
+    public function revokeArchive(int $id): void
+    {
+        $this->action->revokeArchive($id);
+    }
 
     /**
      * 获取订单列表
@@ -134,9 +140,9 @@ class OrderController extends BaseController
             'user' => function ($query) {
                 $query->select(['id', 'username']);
             }, 'product' => function ($query) {
-                $query->select(['id', 'name', 'product_type', 'refund_period']);
+                $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period']);
             }, 'latestCert' => function ($query) {
-                $query->select(['id', 'common_name', 'channel', 'action', 'dcv', 'validation', 'status', 'amount', 'issuer', 'issued_at', 'expires_at']);
+                $query->select(['id', 'common_name', 'alternative_names', 'channel', 'action', 'dcv', 'validation', 'updated_at', 'status', 'amount', 'issuer', 'issued_at', 'expires_at']);
             },
         ])
             ->select(['id', 'user_id', 'product_id', 'latest_cert_id', 'period', 'amount', 'period_from', 'period_till', 'created_at'])
@@ -184,9 +190,9 @@ class OrderController extends BaseController
             'user' => function ($query) {
                 $query->select(['id', 'username', 'email', 'mobile']);
             }, 'product' => function ($query) {
-                $query->select(['id', 'name', 'product_type', 'ca', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
+                $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
             }, 'latestCert',
-        ])->find($id);
+        ])->withExists(['product as review_candidate' => ReviewSource::candidates(...)])->find($id);
 
         if (! $order) {
             $this->error('订单不存在');
@@ -207,9 +213,10 @@ class OrderController extends BaseController
                 'user' => function ($query) {
                     $query->select(['id', 'username', 'email', 'mobile']);
                 }, 'product' => function ($query) {
-                    $query->select(['id', 'name', 'product_type', 'ca', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
+                    $query->select(['id', 'name', 'product_type', 'ca', 'total_max', 'refund_period', 'renew', 'reissue', 'status', 'validation_methods', 'validation_type', 'common_name_types', 'alternative_name_types']);
                 }, 'latestCert',
             ])
+            ->withExists(['product as review_candidate' => ReviewSource::candidates(...)])
             ->get();
         if ($orders->isEmpty()) {
             $this->error('订单不存在');
@@ -269,6 +276,14 @@ class OrderController extends BaseController
         $params['action'] = 'reissue';
         $params['channel'] = 'admin';
         $this->action->reissue($params);
+    }
+
+    /**
+     * 批量重签的订单渠道
+     */
+    protected function batchReissueChannel(): string
+    {
+        return 'admin';
     }
 
     /**

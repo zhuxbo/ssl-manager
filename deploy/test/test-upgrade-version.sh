@@ -60,8 +60,9 @@ PHP_CMD=php_dispatch
 php_ver_compact=84
 site_domain=test.local
 bt_reload_php_fpm() {
+    # 宿主刚执行 mv -f，经 stdin 传入文件内容避免 macOS Docker VirtioFS 容器侧旧 dentry 偶发 ENOENT
     if [ "$1" = 84 ] && [ "$2" = test.local ] &&
-        "$TEST_PHP_BIN" -r 'exit(json_decode(file_get_contents($argv[1]), true)["version"] === "0.6.9-beta.19" ? 0 : 1);' "$INSTALL_DIR/version.json"; then
+        "$TEST_PHP_BIN" -r 'exit(json_decode(stream_get_contents(STDIN), true)["version"] === "0.6.9-beta.19" ? 0 : 1);' <"$INSTALL_DIR/version.json"; then
         echo pass >>"$INSTALL_DIR/reload-result"
     else
         echo fail >>"$INSTALL_DIR/reload-result"
@@ -91,11 +92,11 @@ for FAIL_AT in up migrate config:clear permissions invalid cache success; do
         [ "$rc" -eq 0 ]
         [ "$(cat "$INSTALL_DIR/reload-result")" = pass ]
         "$TEST_PHP_BIN" -r '
-$d = json_decode(file_get_contents($argv[1]), true);
+$d = json_decode(stream_get_contents(STDIN), true);
 exit($d["version"] === "0.6.9-beta.19" && $d["network"] === "cn"
     && $d["release_url"] === "https://custom.example/a?x=1&y=2"
     && $d["build_time"] === "new-build" ? 0 : 1);
-' "$INSTALL_DIR/version.json"
+' <"$INSTALL_DIR/version.json"
     else
         case "$FAIL_AT" in
             up | migrate | config:clear) [ "$rc" -eq 17 ] ;;
@@ -108,11 +109,13 @@ exit($d["version"] === "0.6.9-beta.19" && $d["network"] === "cn"
 done
 
 FAIL_AT=success
+url_idx=0
 for original_url in \
     https://release-cn.cnssl.com https://release-cn.cnssl.com/ \
     https://release.cnssl.com https://release.cnssl.com/ \
     https://release-cn.cnssl.com/manager https://custom.example \
     https://release-cn.cnssl.com/custom; do
+    url_idx=$((url_idx + 1))
     case "$original_url" in
         https://release-cn.cnssl.com | https://release-cn.cnssl.com/)
             expected_url=https://release-cn.cnssl.com/manager
@@ -124,17 +127,17 @@ for original_url in \
     esac
     [ "$(_normalize_release_url "$original_url")" = "$expected_url" ]
     for location in root backend; do
-        INSTALL_DIR="$TEST_DIR/url-$location"
+        # 每轮使用独立目录 + stdin 校验，避免复用同名路径触发 macOS Docker VirtioFS dentry 缓存 ENOENT
+        INSTALL_DIR="$TEST_DIR/url-${location}-${url_idx}"
         mkdir -p "$INSTALL_DIR/backend"
-        rm -f "$INSTALL_DIR/version.json" "$INSTALL_DIR/backend/version.json"
         old_file="$INSTALL_DIR/version.json"
         [ "$location" != backend ] || old_file="$INSTALL_DIR/backend/version.json"
         printf '{"version":"0.6.8","release_url":"%s","network":"cn"}\n' "$original_url" >"$old_file"
         _publish_upgrade_version "$src_dir/version.json"
         "$TEST_PHP_BIN" -r '
-$d = json_decode(file_get_contents($argv[1]), true);
-exit($d["release_url"] === $argv[2] && $d["network"] === "cn" ? 0 : 1);
-' "$INSTALL_DIR/version.json" "$expected_url"
+$d = json_decode(stream_get_contents(STDIN), true);
+exit($d["release_url"] === $argv[1] && $d["network"] === "cn" ? 0 : 1);
+' "$expected_url" <"$INSTALL_DIR/version.json"
     done
     echo "✓ 发布地址迁移: $original_url"
 done

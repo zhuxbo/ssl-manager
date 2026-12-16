@@ -44,7 +44,7 @@ class UpyunFileDeployer extends AbstractDeployer
     {
         return [
             ['key' => 'domain', 'label' => '自定义域名', 'type' => 'string', 'required' => true],
-            ['key' => 'bucket', 'label' => '存储桶名（选填）', 'type' => 'string', 'required' => false],
+            ['key' => 'bucket', 'label' => '存储桶名（选填）', 'tip' => '可留空。文件服务按自定义域名绑定证书，桶名不参与匹配。', 'type' => 'string', 'required' => false],
         ];
     }
 

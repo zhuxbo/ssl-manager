@@ -12,6 +12,7 @@ import {
 } from "@/api/cloud-deploy";
 import { formatDateTime } from "@/utils/time";
 import SchemaFieldLabel from "@cloud-deploy/shared/SchemaFieldLabel.vue";
+import { formHelp } from "@cloud-deploy/shared/schemaLabel";
 import {
   configForVisibleSchema,
   isSchemaFieldRequired,
@@ -288,6 +289,9 @@ defineExpose({ openCreate });
     >
       <el-form label-width="120px">
         <el-form-item label="用户">
+          <template #label="{ label }">
+            <SchemaFieldLabel :field="{ label, tip: formHelp.user }" />
+          </template>
           <re-remote-select
             v-model="form.user_id"
             uri="/user"
@@ -302,9 +306,15 @@ defineExpose({ openCreate });
           />
         </el-form-item>
         <el-form-item label="凭证名">
+          <template #label="{ label }">
+            <SchemaFieldLabel :field="{ label, tip: formHelp.name }" />
+          </template>
           <el-input v-model="form.name" />
         </el-form-item>
         <el-form-item label="云平台">
+          <template #label="{ label }">
+            <SchemaFieldLabel :field="{ label, tip: formHelp.provider }" />
+          </template>
           <el-select
             v-model="form.provider"
             style="width: 100%"

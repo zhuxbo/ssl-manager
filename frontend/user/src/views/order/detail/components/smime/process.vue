@@ -31,17 +31,20 @@
           </td>
           <td class="content">企业验证</td>
         </tr>
-        <tr
-          v-if="
-            order.product.validation_type !== 'dv' &&
-            order.product.ca?.toLowerCase() === 'certum' &&
-            cert?.status === 'processing'
-          "
-        >
+        <tr v-if="showReviewDocuments || showReviewTimeline">
           <td class="label" />
           <td class="content">
-            <Documents v-if="hasDocuments" />
-            <DocumentUpload />
+            <template v-if="showReviewDocuments">
+              <OrderReviewNote :note="order.review_note" />
+              <Documents v-if="hasDocuments" />
+              <DocumentUpload />
+            </template>
+            <CertumReviewTimeline
+              v-if="showReviewTimeline"
+              :order-id="order.id"
+              :cert-id="cert?.id"
+              :sync-key="order.sync"
+            />
           </td>
         </tr>
         <tr>
@@ -80,11 +83,21 @@ import Operate from "../operate.vue";
 import SmimeValidation from "./validation.vue";
 import SmimeInstall from "./install.vue";
 import Documents from "../documents.vue";
+import CertumReviewTimeline from "@shared/components/CertumReviewTimeline.vue";
+import OrderReviewNote from "@shared/components/OrderReviewNote.vue";
 import DocumentUpload from "../documentUpload.vue";
 import { Select } from "@element-plus/icons-vue";
 
 const order = inject("order") as any;
 const cert = inject("cert") as any;
+
+const showReviewDocuments = computed(
+  () =>
+    order.product.validation_type !== "dv" &&
+    order.product.ca?.toLowerCase() === "certum" &&
+    cert.value?.status === "processing"
+);
+const showReviewTimeline = computed(() => order.id && order.review_candidate);
 
 const hasDocuments = computed(() => {
   const docs = cert.value?.documents;

@@ -34,13 +34,18 @@ export const useDelegationStore = (
         placeholder: "例如: example.com"
       },
       renderExtra: () =>
-        h("div", {
-          style: {
-            fontSize: "12px",
-            color: "#909399",
-            marginTop: "5px"
-          }
-        })
+        h(
+          "div",
+          {
+            style: {
+              fontSize: "12px",
+              color: "#909399",
+              marginTop: "5px",
+              lineHeight: "1.5"
+            }
+          },
+          "单域名证书：其他品牌 www 回落根域（填 example.com），Certum 委托 www 不回落（需分别添加 example.com 与 www.example.com）；其他子域与多域名按实际域名填写"
+        )
     },
     {
       label: "CA",
@@ -124,10 +129,11 @@ export const useDelegationStore = (
             style: {
               fontSize: "12px",
               color: "#909399",
-              marginTop: "5px"
+              marginTop: "5px",
+              lineHeight: "1.5"
             }
           },
-          "支持逗号、换行符分隔多个域名"
+          "支持逗号、换行符分隔多个域名；单域名其他品牌 www 回落根域，Certum 委托 www 不回落（需同时填根域与 www）"
         )
     },
     {

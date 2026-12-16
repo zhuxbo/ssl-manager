@@ -37,6 +37,9 @@ class Order extends BaseModel
         'cancelled_at',
         'admin_remark',
         'remark',
+        'review_note',
+        'organization_verified_until',
+        'applicant_verified_until',
         'auto_renew',
         'auto_reissue',
     ];
@@ -49,6 +52,8 @@ class Order extends BaseModel
         'contact' => 'json',
         'period_from' => 'datetime',
         'period_till' => 'datetime',
+        'organization_verified_until' => 'datetime',
+        'applicant_verified_until' => 'datetime',
         'cancelled_at' => 'datetime',
     ];
 

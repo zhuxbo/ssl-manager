@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import SchemaFieldLabel from "./SchemaFieldLabel.vue";
+import { formHelp } from "./schemaLabel";
 import {
   configForVisibleSchema,
   isSchemaFieldRequired,
@@ -15,8 +16,8 @@ export interface CredentialField {
   type?: "string" | "number" | "select" | "bool" | "boolean";
   required?: boolean;
   default?: unknown;
-  required_when?: { key: string; equals: unknown };
-  visible_when?: { key: string; equals: unknown };
+  required_when?: import("./schemaConditions").SchemaCondition;
+  visible_when?: import("./schemaConditions").SchemaCondition;
   options?: Array<{ label: string; value: string }>;
   secret?: boolean;
   description?: string;
@@ -107,10 +108,7 @@ function open() {
     setForm({
       name: props.access.name,
       provider: props.access.provider,
-      credentials: configForVisibleSchema(
-        provider?.credentialSchema ?? [],
-        {}
-      )
+      credentials: configForVisibleSchema(provider?.credentialSchema ?? [], {})
     });
     return;
   }
@@ -211,9 +209,15 @@ async function submit() {
   >
     <el-form label-width="120px">
       <el-form-item label="凭证名">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.name }" />
+        </template>
         <el-input v-model="form.name" />
       </el-form-item>
       <el-form-item label="云平台">
+        <template #label="{ label }">
+          <SchemaFieldLabel :field="{ label, tip: formHelp.provider }" />
+        </template>
         <el-select
           v-model="form.provider"
           style="width: 100%"

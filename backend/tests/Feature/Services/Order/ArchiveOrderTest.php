@@ -53,15 +53,13 @@ test('归档拒绝处理中和已签发以外的状态', function (string $statu
     expect($cert->fresh()->status)->toBe($status);
 })->with(['unpaid', 'pending', 'approving', 'cancelling', 'cancelled', 'expired', 'renewed', 'reissued', 'revoked', 'archived']);
 
-test('归档不允许访问他人订单，旧已续及撤回入口已关闭', function () {
+test('归档不允许访问他人订单，旧已续入口已关闭', function () {
     [$owner, $order, $cert] = $this->archiveFixture;
     $this->actingAsUser($this->createTestUser());
     $this->postJson("/api/order/archive/$order->id")->assertOk()->assertJsonPath('code', 0);
     expect($cert->fresh()->status)->toBe('active');
     $this->actingAsUser($owner);
-    foreach (["mark-renewed/$order->id", "revoke-cancel/$order->id", 'batch-revoke-cancel'] as $route) {
-        $this->postJson("/api/order/$route")->assertNotFound();
-    }
+    $this->postJson("/api/order/mark-renewed/$order->id")->assertNotFound();
 });
 
 test('同步在途期间归档不被上游 active 覆盖，归档不作为续期停滞', function (string $status) {
@@ -160,4 +158,52 @@ test('待审核订单提交取消也立即创建任务', function () {
     $task = Task::where('order_id', $order->id)->where('action', 'cancel')->sole();
     expect($cert->fresh()->status)->toBe('cancelling')
         ->and($task->started_at->lte(now()))->toBeTrue();
+});
+
+test('管理员撤销归档只恢复同步且不动资金或自动续费设置', function (string $upstreamStatus) {
+    Queue::fake();
+    [$user, $order, $cert] = $this->archiveFixture;
+    $this->actingAsAdmin()->postJson("/api/admin/order/archive/$order->id")
+        ->assertOk()->assertJsonPath('code', 1);
+    $balance = $user->fresh()->balance;
+    $transactions = Transaction::count();
+    $this->postJson("/api/admin/order/revoke-archive/$order->id")
+        ->assertOk()->assertJsonPath('code', 1);
+    expect($cert->fresh()->status)->toBe('approving')
+        ->and($order->fresh()->auto_renew)->toBeFalse()
+        ->and($order->fresh()->auto_reissue)->toBeFalse();
+    $task = Task::where('order_id', $order->id)->sole();
+    expect($task->action)->toBe('sync');
+    $this->postJson("/api/admin/order/revoke-archive/$order->id")
+        ->assertOk()->assertJsonPath('code', 0);
+    expect(Task::where('order_id', $order->id)->count())->toBe(1);
+
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->andReturn([
+        'code' => 1, 'data' => ['status' => $upstreamStatus],
+    ]);
+    $this->app->instance(Api::class, $api);
+    app(Action::class)->sync($order->id, true);
+    expect($cert->fresh()->status)->toBe($upstreamStatus)
+        ->and($user->fresh()->balance)->toBe($balance)
+        ->and(Transaction::count())->toBe($transactions);
+})->with(['processing', 'active', 'expired', 'revoked']);
+
+test('撤销归档拒绝其他状态且不创建任务', function (string $status) {
+    [, $order, $cert] = $this->archiveFixture;
+    $cert->update(['status' => $status]);
+    $this->actingAsAdmin()->postJson("/api/admin/order/revoke-archive/$order->id")
+        ->assertOk()->assertJsonPath('code', 0);
+    expect($cert->fresh()->status)->toBe($status)
+        ->and(Task::where('order_id', $order->id)->count())->toBe(0);
+})->with(['unpaid', 'pending', 'processing', 'approving', 'active', 'cancelling', 'cancelled', 'expired', 'renewed', 'reissued', 'revoked']);
+
+test('用户不能撤销归档', function () {
+    [$user, $order, $cert] = $this->archiveFixture;
+    $cert->update(['status' => 'archived']);
+    $this->actingAsUser($user);
+    $this->postJson("/api/order/revoke-archive/$order->id")->assertNotFound();
+    $this->postJson("/api/admin/order/revoke-archive/$order->id")->assertUnauthorized();
+    expect($cert->fresh()->status)->toBe('archived')
+        ->and(Task::where('order_id', $order->id)->count())->toBe(0);
 });

@@ -21,22 +21,39 @@ import { message } from "@shared/utils";
 import { usePolling } from "@shared/hooks";
 import {
   listBackups,
+  listCosBackups,
+  prepareCosRestore,
   createBackup,
   getJobStatus,
   getRestorePreflight,
   restoreBackup,
   deleteBackup,
+  deleteCosBackup,
   issueDownloadToken,
+  issueCosDownloadToken,
   type BackupItem,
   type JobProgress,
   type RestorePreflightMessage,
   type RestorePreflightResult
 } from "@/api/databaseBackup";
+import BackupSettingsDialog from "./BackupSettingsDialog.vue";
 
 defineOptions({ name: "DatabaseBackup" });
 
-const items = ref<BackupItem[]>([]);
+type BackupRow = BackupItem & { source: "local" | "cos" };
+
+const localItems = ref<BackupItem[]>([]);
+const cosItems = ref<BackupItem[]>([]);
+const items = computed<BackupRow[]>(() =>
+  [
+    ...localItems.value.map(item => ({ ...item, source: "local" as const })),
+    ...cosItems.value.map(item => ({ ...item, source: "cos" as const }))
+  ].sort((a, b) => b.created_at.localeCompare(a.created_at))
+);
 const loading = ref(false);
+const cosLoading = ref(false);
+const cosListError = ref("");
+let cosRequestId = 0;
 
 // 当前运行的 Job（创建 or 恢复）
 const activeJob = reactive({
@@ -54,7 +71,11 @@ const jobRunning = computed(
 // 恢复弹窗状态
 const restoreDialog = reactive({
   visible: false,
-  backup: null as BackupItem | null,
+  backup: null as BackupRow | null,
+  localBackupId: "",
+  preparationToken: "",
+  preparationMessage: "",
+  preparationError: "",
   loadingPreflight: false,
   preflight: null as RestorePreflightResult | null,
   allowSchemaDifference: false,
@@ -90,16 +111,40 @@ function formatSize(bytes: number): string {
   return `${v.toFixed(2)} ${units[i]}`;
 }
 
-async function load() {
+async function loadLocal() {
   loading.value = true;
   try {
     const resp = await listBackups();
-    items.value = resp.data?.items ?? [];
+    localItems.value = resp.data?.items ?? [];
   } catch {
     message("加载备份列表失败", { type: "error" });
   } finally {
     loading.value = false;
   }
+}
+
+async function loadCos() {
+  const requestId = ++cosRequestId;
+  cosLoading.value = true;
+  cosItems.value = [];
+  cosListError.value = "";
+  try {
+    const resp = await listCosBackups();
+    if (requestId === cosRequestId) cosItems.value = resp.data?.items ?? [];
+  } catch (error) {
+    if (requestId === cosRequestId) {
+      const response = (error as { response?: { data?: BaseResponse } })
+        ?.response;
+      cosListError.value =
+        response?.data?.msg || "无法加载 COS 备份，请刷新重试";
+    }
+  } finally {
+    if (requestId === cosRequestId) cosLoading.value = false;
+  }
+}
+
+function load() {
+  return Promise.all([loadLocal(), loadCos()]);
 }
 
 function startPolling(
@@ -156,9 +201,13 @@ async function handleCreate() {
   }
 }
 
-async function handleDelete(backup: BackupItem) {
+async function handleDelete(backup: BackupRow) {
   try {
-    await deleteBackup(backup.id);
+    if (backup.source === "cos") {
+      await deleteCosBackup(backup);
+    } else {
+      await deleteBackup(backup.id);
+    }
     message("已删除", { type: "success" });
     load();
   } catch {
@@ -166,20 +215,105 @@ async function handleDelete(backup: BackupItem) {
   }
 }
 
-async function handleDownload(backup: BackupItem) {
+async function localDownloadUrl(backupId: string) {
+  const resp = await issueDownloadToken(backupId);
+  const url = resp.data?.url;
+  if (!url) throw new Error("无下载链接");
+  return url;
+}
+
+const cosDownload = reactive({
+  name: "",
+  token: "",
+  localId: "",
+  message: "",
+  failed: false,
+  requesting: false
+});
+
+async function handleDownload(backup: BackupRow) {
+  if (backup.source === "local") {
+    try {
+      window.open(await localDownloadUrl(backup.id), "_blank");
+    } catch {
+      message("获取下载链接失败", { type: "error" });
+    }
+    return;
+  }
+  if (cosDownload.requesting || cosDownload.token) return;
+  Object.assign(cosDownload, {
+    name: backup.filename,
+    localId: "",
+    message: "正在查找对应的本地副本",
+    failed: false,
+    requesting: true
+  });
   try {
-    const resp = await issueDownloadToken(backup.id);
-    const url = resp.data?.url;
-    if (!url) throw new Error("无下载链接");
-    // 浏览器原生流式下载：新开标签，内容直接写磁盘
-    window.open(url, "_blank");
+    const { data } = await issueCosDownloadToken(backup);
+    if (data && "url" in data) {
+      cosDownload.name = "";
+      window.location.assign(data.url);
+    } else if (data && "preparation_token" in data) {
+      cosDownload.token = data.preparation_token;
+      cosDownload.message = "COS 下载准备任务已入队";
+    } else {
+      throw new Error("无法准备下载");
+    }
   } catch {
-    message("获取下载链接失败", { type: "error" });
+    cosDownload.message = "无法准备 COS 下载";
+    cosDownload.failed = true;
+  } finally {
+    cosDownload.requesting = false;
   }
 }
 
-function openRestore(backup: BackupItem) {
+let pollingCosDownload = false;
+async function pollCosDownload() {
+  const token = cosDownload.token;
+  if (!token || pollingCosDownload) return;
+  pollingCosDownload = true;
+  try {
+    const { data } = await getJobStatus(token);
+    const progress = data?.progress;
+    cosDownload.message = progress?.message || "COS 下载任务状态暂不可用";
+    if (progress?.status === "queued" || progress?.status === "running") return;
+
+    cosDownload.token = "";
+    if (progress?.status === "completed" && progress.backup_id) {
+      cosDownload.localId = progress.backup_id;
+      cosDownload.message = "备份已就绪";
+      void loadLocal();
+    } else {
+      cosDownload.failed = true;
+    }
+  } catch {
+    cosDownload.token = "";
+    cosDownload.message = "无法读取 COS 下载任务状态";
+    cosDownload.failed = true;
+  } finally {
+    pollingCosDownload = false;
+  }
+}
+
+usePolling(pollCosDownload, {
+  interval: 2500,
+  shouldSkip: () => !cosDownload.token
+});
+
+async function downloadPreparedCopy() {
+  try {
+    window.location.assign(await localDownloadUrl(cosDownload.localId));
+  } catch {
+    message("获取下载链接失败，请重新选择备份", { type: "error" });
+  }
+}
+
+function openRestore(backup: BackupRow) {
   restoreDialog.backup = backup;
+  restoreDialog.localBackupId = "";
+  restoreDialog.preparationToken = "";
+  restoreDialog.preparationMessage = "";
+  restoreDialog.preparationError = "";
   restoreDialog.preflight = null;
   restoreDialog.allowSchemaDifference = false;
   restoreDetailSections.value = [];
@@ -188,16 +322,28 @@ function openRestore(backup: BackupItem) {
 }
 
 async function loadPreflight() {
-  if (!restoreDialog.backup) return;
-  const backupId = restoreDialog.backup.id;
+  const backup = restoreDialog.backup;
+  if (!backup) return;
+  const backupId = backup.id;
   const requestId = ++restorePreflightRequestId;
   const isCurrentRequest = () =>
     requestId === restorePreflightRequestId &&
     restoreDialog.visible &&
     restoreDialog.backup?.id === backupId;
   restoreDialog.loadingPreflight = true;
+  restoreDialog.preparationError = "";
   try {
-    const resp = await getRestorePreflight(backupId);
+    if (backup.source === "cos" && !restoreDialog.localBackupId) {
+      const response = await prepareCosRestore(backup);
+      if (!isCurrentRequest()) return;
+      const token = response.data?.token;
+      if (!token) throw new Error("缺少恢复准备任务标识");
+      restoreDialog.preparationToken = token;
+      restoreDialog.preparationMessage = "COS 恢复准备任务已入队";
+      return;
+    }
+    restoreDialog.localBackupId ||= backupId;
+    const resp = await getRestorePreflight(restoreDialog.localBackupId);
     if (!isCurrentRequest()) return;
     restoreDialog.preflight = resp.data ?? null;
   } catch {
@@ -205,14 +351,56 @@ async function loadPreflight() {
     restoreDialog.preflight = null;
     message("加载恢复预检失败", { type: "error" });
   } finally {
-    if (isCurrentRequest()) {
+    if (isCurrentRequest() && !restoreDialog.preparationToken) {
       restoreDialog.loadingPreflight = false;
     }
   }
 }
 
+let pollingPreparation = false;
+async function pollCosPreparation() {
+  const token = restoreDialog.preparationToken;
+  if (pollingPreparation || !token) return;
+  const isCurrentTask = () =>
+    restoreDialog.visible && restoreDialog.preparationToken === token;
+  pollingPreparation = true;
+  try {
+    const { data } = await getJobStatus(token);
+    if (!isCurrentTask()) return;
+    const progress = data?.progress;
+    if (progress?.status === "queued" || progress?.status === "running") {
+      restoreDialog.preparationMessage = progress.message;
+      return;
+    }
+
+    restoreDialog.preparationToken = "";
+    if (progress?.status === "completed" && progress.backup_id) {
+      restoreDialog.localBackupId = progress.backup_id;
+      void loadLocal();
+      void loadPreflight();
+    } else {
+      restoreDialog.loadingPreflight = false;
+      restoreDialog.preparationError =
+        progress?.message || "COS 恢复准备任务状态暂不可用";
+    }
+  } catch {
+    if (isCurrentTask()) {
+      restoreDialog.preparationToken = "";
+      restoreDialog.loadingPreflight = false;
+      restoreDialog.preparationError = "无法读取 COS 恢复准备任务状态";
+    }
+  } finally {
+    pollingPreparation = false;
+  }
+}
+
+usePolling(pollCosPreparation, {
+  interval: 2500,
+  shouldSkip: () => !restoreDialog.visible || !restoreDialog.preparationToken
+});
+
 async function submitRestore() {
-  if (!restoreDialog.backup) return;
+  if (!restoreDialog.localBackupId) return;
 
   if (!canSubmitRestore.value) return;
   try {
@@ -231,7 +419,7 @@ async function submitRestore() {
 
   restoreDialog.submitting = true;
   try {
-    const backupId = restoreDialog.backup.id;
+    const backupId = restoreDialog.localBackupId;
     const allowSchemaDifference = restoreDialog.allowSchemaDifference;
     const resp = await restoreBackup(backupId, allowSchemaDifference);
     const token = resp.data?.token;
@@ -373,7 +561,7 @@ onMounted(load);
       <template #header>
         <div class="flex items-center justify-between">
           <span class="text-base font-medium">数据库备份</span>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap justify-end gap-2">
             <el-button
               type="primary"
               :disabled="jobRunning"
@@ -381,7 +569,10 @@ onMounted(load);
             >
               创建备份
             </el-button>
-            <el-button :loading="loading" @click="load">刷新</el-button>
+            <el-button :loading="loading || cosLoading" @click="load"
+              >刷新</el-button
+            >
+            <BackupSettingsDialog @saved="loadCos" />
           </div>
         </div>
       </template>
@@ -389,7 +580,11 @@ onMounted(load);
       <!-- 当前任务进度 -->
       <el-alert
         v-if="activeJob.progress && activeJob.token"
-        :title="`${progressStage(activeJob.progress.stage)}：${activeJob.progress.message}`"
+        :title="
+          activeJob.progress.stage
+            ? `${progressStage(activeJob.progress.stage)}：${activeJob.progress.message}`
+            : activeJob.progress.message
+        "
         :type="
           activeJob.progress.status === 'failed'
             ? 'error'
@@ -410,15 +605,59 @@ onMounted(load);
         <code class="text-xs">{{ retryCommand() }}</code>
       </el-alert>
 
-      <el-table v-loading="loading" :data="items" empty-text="暂无备份" stripe>
-        <el-table-column prop="filename" label="文件名" min-width="260" />
-        <el-table-column label="类型" width="110">
+      <el-alert
+        v-if="cosListError"
+        :title="cosListError"
+        type="warning"
+        :closable="false"
+        class="mb-3"
+      />
+      <el-alert
+        v-if="cosDownload.name"
+        :type="
+          cosDownload.failed
+            ? 'error'
+            : cosDownload.localId
+              ? 'success'
+              : 'info'
+        "
+        :closable="!cosDownload.token && !cosDownload.requesting"
+        class="mb-3"
+        @close="cosDownload.name = ''"
+      >
+        <template #title>
+          {{ cosDownload.name }} · {{ cosDownload.message }}
+          <el-button
+            v-if="cosDownload.localId"
+            link
+            type="primary"
+            @click="downloadPreparedCopy"
+          >
+            下载文件
+          </el-button>
+        </template>
+      </el-alert>
+      <el-table
+        v-loading="loading"
+        :data="items"
+        :empty-text="cosLoading ? '正在查询 COS 备份' : '暂无备份'"
+        row-key="id"
+        stripe
+      >
+        <el-table-column prop="filename" label="文件名" min-width="260">
+          <template #default="{ row }">
+            <span :title="row.source === 'cos' ? row.path : undefined">{{
+              row.filename
+            }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="存储位置" width="100">
           <template #default="{ row }">
             <el-tag
-              :type="row.prefix === 'pre_restore' ? 'warning' : 'success'"
+              :type="row.source === 'cos' ? 'primary' : 'info'"
               size="small"
             >
-              {{ row.prefix === "pre_restore" ? "历史恢复快照" : "常规备份" }}
+              {{ row.source === "cos" ? "COS" : "本地" }}
             </el-tag>
           </template>
         </el-table-column>
@@ -439,16 +678,34 @@ onMounted(load);
             <el-button
               size="small"
               type="primary"
-              :disabled="jobRunning"
+              :disabled="
+                jobRunning || (row.source === 'cos' && !row.has_schema)
+              "
+              :title="
+                row.source === 'cos' && !row.has_schema
+                  ? 'COS 恢复需要配套 Schema'
+                  : undefined
+              "
               @click="openRestore(row)"
             >
               恢复
             </el-button>
-            <el-button size="small" @click="handleDownload(row)">
+            <el-button
+              size="small"
+              :disabled="
+                row.source === 'cos' &&
+                (cosDownload.requesting || !!cosDownload.token)
+              "
+              @click="handleDownload(row)"
+            >
               下载
             </el-button>
             <el-popconfirm
-              title="确定删除该备份（含 schema.json）？"
+              :title="
+                row.source === 'cos'
+                  ? '确定删除 COS 上的 SQL 和 Schema？'
+                  : '确定删除该备份（含 schema.json）？'
+              "
               @confirm="handleDelete(row)"
             >
               <template #reference>
@@ -461,7 +718,9 @@ onMounted(load);
         </el-table-column>
 
         <template #empty>
-          <el-empty description="暂无备份数据" />
+          <el-empty
+            :description="cosLoading ? '正在查询 COS 备份' : '暂无备份数据'"
+          />
         </template>
       </el-table>
     </el-card>
@@ -478,7 +737,8 @@ onMounted(load);
         <div class="mb-3 text-sm">
           将从 <b>{{ restoreDialog.backup.filename }}</b> 恢复
           <span class="text-gray-400">
-            ({{ formatSize(restoreDialog.backup.size) }} ·
+            ({{ restoreDialog.backup.source === "cos" ? "COS" : "本地" }} ·
+            {{ formatSize(restoreDialog.backup.size) }} ·
             {{ restoreDialog.backup.created_at }})
           </span>
         </div>
@@ -490,8 +750,20 @@ onMounted(load);
             v-if="restoreDialog.loadingPreflight"
             class="text-gray-400 text-sm"
           >
-            正在检查备份完整性、工具链和 Schema...
+            {{
+              restoreDialog.backup.source === "cos" &&
+              !restoreDialog.localBackupId
+                ? restoreDialog.preparationMessage ||
+                  "正在提交 COS 恢复准备任务..."
+                : "正在检查备份完整性、工具链和 Schema..."
+            }}
           </div>
+          <el-alert
+            v-else-if="restoreDialog.preparationError"
+            :title="restoreDialog.preparationError"
+            type="error"
+            :closable="false"
+          />
           <template v-else-if="restoreDialog.preflight">
             <el-alert
               :type="

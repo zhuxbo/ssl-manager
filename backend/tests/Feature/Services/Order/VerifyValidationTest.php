@@ -26,8 +26,10 @@ function setDnsToolsUrls(array $urls): void
 function stubDnsResolver(array $txt = [], array $cname = []): void
 {
     $mock = Mockery::mock(DnsResolver::class);
-    $mock->shouldReceive('txt')->andReturn($txt);
-    $mock->shouldReceive('cname')->andReturn($cname);
+    $mock->shouldReceive('queryRecords')->andReturnUsing(fn ($host, $type) => array_map(
+        fn ($value) => ['name' => $host, 'type' => $type, 'value' => $value],
+        $type === 'TXT' ? $txt : $cname,
+    ));
     app()->instance(DnsResolver::class, $mock);
 }
 
@@ -81,8 +83,8 @@ test('dnsTools 全挂 + 本地不可判定 → code=0 且 dns_tools_down=true', 
 test('5xx 故障转移：首节点 500 被跳过，取次节点 200 结果', function () {
     Http::preventStrayRequests();
     Http::fake([
-        'dnstool1.test/*' => Http::response(['code' => 1, 'msg' => 'from-5xx-node'], 500),
-        'dnstool2.test/*' => Http::response(['code' => 1, 'msg' => 'from-200-node'], 200),
+        'dnstool1.test/*' => Http::response(['code' => 1, 'data' => ['records' => [['name' => '_dnsauth.example.com', 'type' => 'TXT', 'value' => 'tok']]]], 500),
+        'dnstool2.test/*' => Http::response(['code' => 1, 'data' => ['records' => [['name' => '_dnsauth.example.com', 'type' => 'TXT', 'value' => 'tok']]]], 200),
     ]);
 
     $validation = [
@@ -93,7 +95,7 @@ test('5xx 故障转移：首节点 500 被跳过，取次节点 200 结果', fun
 
     // 取自次节点（200），5xx 节点响应体不被采信；无 infra-down（有节点应答）
     expect($result['code'])->toBe(1)
-        ->and($result['msg'])->toBe('from-200-node')
+        ->and(Http::recorded())->toHaveCount(2)
         ->and($result['dns_tools_down'] ?? false)->toBeFalse();
 });
 
@@ -101,7 +103,7 @@ test('dnsTools 首节点未通过时继续轮询，采用下一节点成功结�
     Http::preventStrayRequests();
     Http::fake([
         'dnstool1.test/*' => Http::response(['code' => 0, 'msg' => 'DNS 未就绪', 'errors' => []], 200),
-        'dnstool2.test/*' => Http::response(['code' => 1, 'msg' => '第二节点通过', 'errors' => []], 200),
+        'dnstool2.test/*' => Http::response(['code' => 1, 'data' => ['records' => [['name' => '_dnsauth.example.com', 'type' => 'TXT', 'value' => 'tok']]]], 200),
     ]);
 
     $validation = [
@@ -111,7 +113,7 @@ test('dnsTools 首节点未通过时继续轮询，采用下一节点成功结�
     $result = VerifyUtil::verifyValidation($validation);
 
     expect($result['code'])->toBe(1)
-        ->and($result['msg'])->toBe('第二节点通过')
+        ->and(Http::recorded())->toHaveCount(2)
         ->and($result['dns_tools_down'] ?? false)->toBeFalse();
 });
 
@@ -119,7 +121,7 @@ test('dnsTools 均返回未通过但本地实时命中时采用本地结果', fu
     Http::preventStrayRequests();
     Http::fake([
         'dnstool1.test/*' => Http::response(['code' => 0, 'msg' => '节点一缓存未更新', 'errors' => []], 200),
-        'dnstool2.test/*' => Http::response(['code' => 0, 'msg' => '节点二缓存未更新', 'errors' => []], 200),
+        'dnstool2.test/*' => Http::response(['code' => 1, 'data' => ['records' => []]], 200),
     ]);
     stubDnsResolver(txt: ['tok']);
 
@@ -131,7 +133,6 @@ test('dnsTools 均返回未通过但本地实时命中时采用本地结果', fu
     ]]);
 
     expect($result['code'])->toBe(1)
-        ->and($result['msg'])->toBe('本地 DCV 验证通过')
         ->and($result['dns_tools_down'] ?? false)->toBeFalse();
 });
 
@@ -140,7 +141,7 @@ test('dnsTools 均未通过且本地未命中 → code=0 无 dns_tools_down 标�
     Http::preventStrayRequests();
     Http::fake([
         'dnstool1.test/*' => Http::response(['code' => 0, 'msg' => '节点一未就绪', 'errors' => []], 200),
-        'dnstool2.test/*' => Http::response(['code' => 0, 'msg' => '节点二未就绪', 'errors' => []], 200),
+        'dnstool2.test/*' => Http::response(['code' => 1, 'data' => ['records' => []]], 200),
     ]);
     stubDnsResolver(txt: []);
 
@@ -152,7 +153,7 @@ test('dnsTools 均未通过且本地未命中 → code=0 无 dns_tools_down 标�
     ]]);
 
     expect($result['code'])->toBe(0)
-        ->and($result['msg'])->toBe('节点二未就绪')
+        ->and($result['msg'])->toContain('_dnsauth.example.com')
         ->and($result['dns_tools_down'] ?? false)->toBeFalse();
 });
 
@@ -162,10 +163,10 @@ test('dnsTools 未配置时直接本地检测且不标记基础设施故障', fu
     Http::fake();
 
     $mock = Mockery::mock(DnsResolver::class);
-    $mock->shouldReceive('txt')
+    $mock->shouldReceive('queryRecords')
         ->twice()
-        ->with('_dnsauth.example.com')
-        ->andReturn(['expected-token']);
+        ->with('_dnsauth.example.com', 'TXT')
+        ->andReturn([['name' => '_dnsauth.example.com', 'type' => 'TXT', 'value' => 'expected-token']]);
     app()->instance(DnsResolver::class, $mock);
 
     $validation = [
@@ -197,7 +198,7 @@ test('dnsTools 未配置且本地未命中时正常返回待验证而非节点�
     ]]);
 
     expect($result['code'])->toBe(0)
-        ->and($result['msg'])->toBe('本地 DCV 验证未通过')
+        ->and($result['msg'])->toContain('_dnsauth.example.com')
         ->and($result['dns_tools_down'] ?? false)->toBeFalse();
     Http::assertNothingSent();
 });
@@ -334,9 +335,8 @@ test('裸前缀 host txt 用 domain 补全成 FQDN 后命中 → code=1（堵裸
 
     // 桩校验 host 实参：仅补全后的 _certum.example.com 命中，裸前缀 _certum 返回空
     $mock = Mockery::mock(DnsResolver::class);
-    $mock->shouldReceive('txt')->andReturnUsing(
-        fn (string $host) => $host === '_certum.example.com' ? ['expected-token'] : []
-    );
+    $mock->shouldReceive('queryRecords')->once()->with('_certum.example.com', 'TXT')
+        ->andReturn([['name' => '_certum.example.com', 'type' => 'TXT', 'value' => 'expected-token']]);
     app()->instance(DnsResolver::class, $mock);
 
     $validation = [
@@ -358,9 +358,8 @@ test('裸前缀 host cname 用 domain 补全成 FQDN 后命中 → code=1', func
     ]);
 
     $mock = Mockery::mock(DnsResolver::class);
-    $mock->shouldReceive('cname')->andReturnUsing(
-        fn (string $host) => $host === '_dnsauth.example.com' ? ['target.proxy.example.com'] : []
-    );
+    $mock->shouldReceive('queryRecords')->once()->with('_dnsauth.example.com', 'CNAME')
+        ->andReturn([['name' => '_dnsauth.example.com', 'type' => 'CNAME', 'value' => 'target.proxy.example.com']]);
     app()->instance(DnsResolver::class, $mock);
 
     $validation = [
@@ -382,9 +381,8 @@ test('裸前缀 host + 通配符 domain 补全去 *. 前缀后命中 → code=1'
     ]);
 
     $mock = Mockery::mock(DnsResolver::class);
-    $mock->shouldReceive('txt')->andReturnUsing(
-        fn (string $host) => $host === '_certum.example.com' ? ['wild-token'] : []
-    );
+    $mock->shouldReceive('queryRecords')->once()->with('_certum.example.com', 'TXT')
+        ->andReturn([['name' => '_certum.example.com', 'type' => 'TXT', 'value' => 'wild-token']]);
     app()->instance(DnsResolver::class, $mock);
 
     $validation = [
@@ -412,5 +410,194 @@ test('裸前缀 host 且 domain 缺失 → 无法补全 → 不可判定 code=0'
     $result = VerifyUtil::verifyValidation($validation);
 
     expect($result['code'])->toBe(0)
-        ->and($result['dns_tools_down'] ?? false)->toBeTrue();
+        ->and($result['sync_required'])->toBeTrue();
+});
+
+test('Certum 单域 www 从根域查 TXT 并按大小写精确匹配', function (string $value, int $code) {
+    setDnsToolsUrls(['http://dnstool1.test']);
+    Http::preventStrayRequests();
+    Http::fake(['dnstool1.test/*' => Http::response([
+        'code' => 1,
+        'data' => ['records' => [['type' => 'TXT', 'name' => 'label.proxy.test', 'value' => $value]]],
+    ])]);
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldReceive('queryRecords')->times($code === 1 ? 0 : 1)->with('_certum.example.com', 'TXT')->andReturn([]);
+    app()->instance(DnsResolver::class, $resolver);
+
+    $result = VerifyUtil::verifyValidation([[
+        'domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'Token',
+    ]], 'certum', true);
+
+    Http::assertSent(fn (Request $request): bool => $request->data() === ['domain' => '_certum.example.com', 'type' => 'TXT']);
+    expect($result['code'])->toBe($code);
+})->with([
+    ['Token', 1],
+    ['token', 0],
+]);
+
+test('Certum 自动检测本地查逐域完整 CNAME，保留目标大小写与尾点兼容', function () {
+    setDnsToolsUrls([]);
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldReceive('queryRecords')->once()->with('_certum.api.example.com', 'CNAME')->andReturn([['name' => '_certum.api.example.com.', 'type' => 'CNAME', 'value' => 'Token.CERTUM.PL.']]);
+    app()->instance(DnsResolver::class, $resolver);
+
+    $result = VerifyUtil::verifyValidation([[
+        'domain' => '*.api.example.com', 'method' => 'cname', 'host' => '_certum.example.com.', 'value' => 'token.certum.pl',
+    ]], 'certum');
+
+    expect($result['code'])->toBe(1);
+});
+
+test('按产品和验证方式精确查询 DNS 主机', function (string $ca, bool $single, string $domain, string $method, string $host, string $expectedOwner) {
+    setDnsToolsUrls([]);
+    $resolver = Mockery::mock(DnsResolver::class);
+    $type = strtoupper($method);
+    $token = $type === 'TXT' ? 'Token' : 'target.example.net';
+    $resolver->shouldReceive('queryRecords')->once()->with($expectedOwner, $type)
+        ->andReturn([['name' => $expectedOwner, 'type' => $type, 'value' => $token]]);
+    app()->instance(DnsResolver::class, $resolver);
+    $result = VerifyUtil::verifyValidation([compact('domain', 'method', 'host') + ['value' => $token]], $ca, $single);
+    expect($result['code'])->toBe(1);
+})->with([
+    ['sectigo', true, 'www.example.com', 'txt', '_pki-validation.www', '_pki-validation.example.com'],
+    ['sectigo', true, 'www.example.com', 'cname', '_hash.www.example.com.', '_hash.example.com'],
+    ['sectigo', true, 'shop.example.com', 'cname', '_hash.shop.example.com.', '_hash.shop.example.com'],
+    ['sectigo', true, 'app.example.com', 'txt', '_pki-validation', '_pki-validation.app.example.com'],
+    ['sectigo', true, '*.www.example.com', 'txt', '_pki-validation', '_pki-validation.www.example.com'],
+    ['sectigo', false, 'www.example.com', 'cname', '_hash', '_hash.www.example.com'],
+    ['digicert', false, '*.deep.api.example.co.uk', 'txt', '_dnsauth.api', '_dnsauth.deep.api.example.co.uk'],
+    ['certum', true, 'www.example.com', 'txt', '_certum.www', '_certum.example.com'],
+    ['certum', true, 'api.example.com', 'txt', '_certum.api', '_certum.api.example.com'],
+    ['certum', true, '*.www.example.com', 'txt', '_certum.www', '_certum.www.example.com'],
+    ['certum', false, 'www.example.com', 'txt', '_certum', '_certum.www.example.com'],
+    ['certum', true, 'www.example.com', 'cname', '_certum', '_certum.www.example.com'],
+]);
+
+test('单域 Certum 逐域快照仍是旧 CNAME 时等待同步到订单选择的 TXT', function () {
+    setDnsToolsUrls([]);
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldNotReceive('queryRecords');
+    app()->instance(DnsResolver::class, $resolver);
+    $stale = [['domain' => 'example.com', 'method' => 'cname', 'host' => '_certum', 'value' => 'old.target.test']];
+
+    expect(VerifyUtil::verifyValidation($stale, 'certum', true, ['method' => 'txt'], 'example.com'))
+        ->toMatchArray(['code' => 0, 'sync_required' => true]);
+});
+
+test('单域 Certum 委托只检测 SAN 所需的 CNAME 及其目标 TXT', function (string $domains, bool $withWww) {
+    setDnsToolsUrls([]);
+    $resolver = Mockery::mock(DnsResolver::class);
+    $rows = [];
+    foreach (['example.com', 'www.example.com'] as $i => $zone) {
+        $target = "label$i.proxy.test";
+        $rows[] = ['domain' => $zone, 'method' => 'txt', 'value' => "Token$i", 'delegation_zone' => $zone, 'delegation_id' => $i + 1, 'delegation_target' => $target];
+        $owner = '_certum.'.$zone;
+        $calls = (int) ($i === 0 || $withWww);
+        $resolver->shouldReceive('queryRecords')->times($calls)->with($owner, 'CNAME')->andReturn([['type' => 'CNAME', 'name' => $owner, 'value' => $target]]);
+        $resolver->shouldReceive('queryRecords')->times($calls)->with($target, 'TXT')->andReturn([['type' => 'TXT', 'name' => $target, 'value' => "Token$i"]]);
+    }
+    app()->instance(DnsResolver::class, $resolver);
+    $dcv = ['method' => 'txt', 'is_delegate' => true];
+    expect(VerifyUtil::verifyValidation([$rows[0]], 'certum', true, $dcv, 'example.com,www.example.com')['sync_required'])->toBeTrue()
+        ->and(VerifyUtil::verifyValidation($rows, 'certum', true, $dcv, $domains)['code'])->toBe(1);
+})->with([
+    ['example.com,www.example.com', true],
+    ['example.com', false],
+]);
+
+test('多域名缺少其他 SAN 的挑战不能凭根域通过', function (string $domains) {
+    setDnsToolsUrls([]);
+    $result = VerifyUtil::verifyValidation([['domain' => 'example.com', 'method' => 'txt', 'host' => '_token', 'value' => 'Token']], 'sectigo', false, [], $domains);
+    expect($result)->toMatchArray(['code' => 0, 'sync_required' => true]);
+})->with(['example.com,www.example.com', 'example.com,*.example.com']);
+
+test('委托验证与委托健康探测均支持多跳 CNAME 链且防循环指向', function () {
+    setDnsToolsUrls([]);
+    $owner = '_pki-validation.example.com';
+    $mid = 'mid.example.com';
+    $target = 'label.proxy.test';
+
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldReceive('queryRecords')->once()->with($owner, 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => $mid.'.'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with($mid, 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => $target.'.'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with($target, 'TXT')->andReturn([
+        ['name' => $target, 'type' => 'TXT', 'value' => 'HopToken'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with('_pki-validation.loop.example.com', 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => 'loop-b.example.com.'],
+    ]);
+    $resolver->shouldReceive('queryRecords')->once()->with('loop-b.example.com', 'CNAME')->andReturn([
+        ['type' => 'CNAME', 'value' => '_pki-validation.loop.example.com.'],
+    ]);
+    $resolver->shouldReceive('cnameRecords')->once()->with($owner)->andReturn([$mid.'.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with($mid)->andReturn([$target.'.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with('_pki-validation.loop.example.com')->andReturn(['loop-b.example.com.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with('loop-b.example.com')->andReturn(['_pki-validation.loop.example.com.']);
+    app()->instance(DnsResolver::class, $resolver);
+
+    $validation = [[
+        'domain' => 'example.com',
+        'method' => 'txt',
+        'value' => 'HopToken',
+        'delegation_zone' => 'example.com',
+        'delegation_id' => 1,
+        'delegation_target' => $target,
+    ]];
+    $loopValidation = [[
+        'domain' => 'loop.example.com',
+        'method' => 'txt',
+        'value' => 'HopToken',
+        'delegation_zone' => 'loop.example.com',
+        'delegation_id' => 2,
+        'delegation_target' => $target,
+    ]];
+    expect(VerifyUtil::verifyValidation($validation, 'sectigo', true, ['method' => 'txt', 'is_delegate' => true], 'example.com')['code'])->toBe(1)
+        ->and(VerifyUtil::verifyValidation($loopValidation, 'sectigo', true, ['method' => 'txt', 'is_delegate' => true], 'loop.example.com')['code'])->toBe(0)
+        ->and(VerifyUtil::verifyCnameDelegationDetailed($owner, $target))->toBe(['matched' => true, 'authoritative' => true])
+        ->and(VerifyUtil::verifyCnameDelegationDetailed('_pki-validation.loop.example.com', $target))->toBe(['matched' => false, 'authoritative' => true]);
+});
+
+test('多跳 CNAME 链在中间跳超时或不可达时返回非权威结果且标记 dns_tools_down，不误判为配置错误', function () {
+    setDnsToolsUrls(['https://dnstool1.test']);
+    Http::preventStrayRequests();
+    $owner = '_pki-validation.example.com';
+    $mid = 'mid.cdn.example.net';
+    $target = 'label.proxy.test';
+
+    Http::fake([
+        'https://dnstool1.test/api/dns/query' => function (Request $req) use ($owner, $mid) {
+            if ($req['domain'] === $owner && $req['type'] === 'CNAME') {
+                return Http::response(['code' => 1, 'data' => ['records' => [['name' => $owner, 'type' => 'CNAME', 'value' => $mid]]]]);
+            }
+            throw new ConnectionException('hop 1 timeout');
+        },
+    ]);
+
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldReceive('cnameRecords')->once()->with($owner)->andReturn([$mid.'.']);
+    $resolver->shouldReceive('cnameRecords')->once()->with($mid)->andReturn(null);
+    $resolver->shouldReceive('queryRecords')->once()->with($owner, 'CNAME')->andReturn([['type' => 'CNAME', 'value' => $mid.'.']]);
+    $resolver->shouldReceive('queryRecords')->once()->with($mid, 'CNAME')->andReturn(null);
+    app()->instance(DnsResolver::class, $resolver);
+
+    // Guzzle Client in verifyCnameDelegationDetailed hits dnstool1.test (unresolvable in container -> ConnectException -> null),
+    // then local resolver returns hop 0 = [$mid] and hop 1 = null -> must return authoritative=false (unreachable)!
+    expect(VerifyUtil::verifyCnameDelegationDetailed($owner, $target))
+        ->toBe(['matched' => false, 'authoritative' => false]);
+
+    $validation = [[
+        'domain' => 'example.com',
+        'method' => 'txt',
+        'value' => 'HopToken',
+        'delegation_zone' => 'example.com',
+        'delegation_id' => 1,
+        'delegation_target' => $target,
+    ]];
+    $dcvResult = VerifyUtil::verifyValidation($validation, 'sectigo', true, ['method' => 'txt', 'is_delegate' => true], 'example.com');
+    expect($dcvResult['code'])->toBe(0)
+        ->and($dcvResult['dns_tools_down'] ?? false)->toBeTrue();
 });

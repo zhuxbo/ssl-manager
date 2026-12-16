@@ -1,6 +1,11 @@
 import { http } from "@/utils/http";
 import { downloadByData } from "@pureadmin/utils";
 import { useUserStoreHook } from "@/store/modules/user";
+import { REGAIN_ACCESS_TIMEOUT } from "@shared/utils/orderRegainAccess";
+import {
+  BATCH_REISSUE_TIMEOUT,
+  type BatchReissueResult
+} from "@shared/utils/orderReissue";
 
 /** 从响应中提取 balance 并同步余额 */
 function syncBalance(res: BaseResponse): BaseResponse {
@@ -117,6 +122,15 @@ export function updateDCV(id: number, method: string): Promise<BaseResponse> {
   return http.post<BaseResponse<null>, any>(`/order/update-dcv/${id}`, {
     data: { method }
   });
+}
+
+/** 重发 SimplySign 激活邮件（仅 Certum 代码签名/文档签名，10 分钟内限一次） */
+export function regainAccess(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(
+    `/order/regain-access/${id}`,
+    {},
+    { timeout: REGAIN_ACCESS_TIMEOUT }
+  );
 }
 
 /** 同步订单 */
@@ -249,6 +263,20 @@ export function batchSync(
   );
 }
 
+/** 批量重签 */
+export function batchReissue(
+  ids: string | number | number[]
+): Promise<BaseResponse<BatchReissueResult>> {
+  return http.post<
+    BaseResponse<BatchReissueResult>,
+    { ids: string | number | number[] }
+  >(
+    "/order/batch-reissue",
+    { data: { ids } },
+    { timeout: BATCH_REISSUE_TIMEOUT }
+  );
+}
+
 /** 批量提交取消 */
 export function batchCommitCancel(
   ids: string | number | number[]
@@ -323,4 +351,20 @@ export function updateAutoSettings(
     BaseResponse<null>,
     { auto_renew?: boolean | null; auto_reissue?: boolean | null }
   >(`/order/auto-settings/${id}`, { data });
+}
+
+/** 撤回证书最后更新满一分钟仍未完成的取消申请。 */
+export function revokeCancel(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(`/order/revoke-cancel/${id}`);
+}
+
+export function batchRevokeCancel(ids: string): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>("/order/batch-revoke-cancel", {
+    data: { ids }
+  });
+}
+
+/** 重试尚未完成的取消任务。 */
+export function retryCancel(id: number): Promise<BaseResponse> {
+  return http.post<BaseResponse<null>, any>(`/order/retry-cancel/${id}`);
 }

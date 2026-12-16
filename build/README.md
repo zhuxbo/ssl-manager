@@ -24,7 +24,7 @@ build/
 
 1. 提交代码并推送
 2. 构建并发布到远程服务器：`./build/release.sh <版本号>`
-   - 正式版在 main 分支发布时自动创建/更新 tag 并 push
+   - 正式版在 main 分支发布时自动向 `origin` 推送版本 tag 和 `latest`。配置 `GITHUB_MAIN_PUSH_URL` 后，发布站验收通过时会同步 GitHub `main` 分支
    - 测试版无需 tag
 
 ## 构建命令
@@ -153,6 +153,8 @@ SERVERS=(
 SSH_USER="release"
 SSH_KEY="~/.ssh/release"
 KEEP_VERSIONS=5
+# 正式版发布后同步 GitHub main，需具备目标仓库的分支推送权限
+GITHUB_MAIN_PUSH_URL="git@github.com:zhuxbo/ssl-manager.git"
 ```
 
 ### 发布命令

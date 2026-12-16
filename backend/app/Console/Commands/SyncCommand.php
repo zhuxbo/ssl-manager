@@ -37,7 +37,8 @@ class SyncCommand extends Command
      */
     public function handle(): void
     {
-        // dcv 或 validation 为 NULL 的 processing/approving 订单（仅 NULL，空数组 [] 不算）
+        // dcv 或 validation 为 NULL 的 processing/approving 订单（仅 NULL，空数组 [] 不算），
+        // 排除已交由 schedule:validate 处理的「dcv.method 为内容验证方式且 validation=NULL」SSL 订单，保持严格补集。
         $orders = Order::with('latestCert')
             ->whereHas('latestCert', function ($query) {
                 $query->whereIn('status', ['processing', 'approving'])
@@ -45,7 +46,16 @@ class SyncCommand extends Command
                         $sub->whereNull('dcv')->orWhereNull('validation');
                     });
             })
-            ->get();
+            ->get()
+            ->reject(function (Order $order): bool {
+                $cert = $order->latestCert;
+
+                return $cert !== null
+                    && $cert->dcv !== null
+                    && $cert->validation === null
+                    && in_array(strtolower((string) ($cert->dcv['method'] ?? '')), ValidateCommand::CONTENT_VALIDATION_METHODS, true);
+            })
+            ->values();
 
         $this->info("待同步订单数量: {$orders->count()}");
 

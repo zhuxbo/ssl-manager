@@ -86,7 +86,7 @@ exec, shell_exec, pcntl_signal, pcntl_alarm, pcntl_async_signals
 - **Redis DB 分配**：安装器保持 `APP_NAME` 不变，按 phpdotenv 覆盖语义扫描同机 Manager 的 `.env`，对归一化后 `REDIS_HOST + REDIS_PORT` 相同的 Redis 实例从 DB 1 起分配独占的 `REDIS_DB`（关键运行状态/队列）与 `REDIS_CACHE_DB`（应用缓存）二元组；同实例配置无法静态确定时失败关闭，不同实例互不占用编号；默认 16 DB 最多自动分配 7 套，耗尽时需改用独立 Redis 实例。系统不接入会用 path/query 覆盖编号的 `REDIS_URL`；扫描到旧站点或目标站点的非空 `REDIS_URL` 时拒绝自动分配，须先转换为显式连接配置及实际 DB 编号
 - **同机安装与升级边界**：暂不支持并行执行。Redis 自动分库保留已有站点编号和目标库占用检查，不依赖全站锁文件；旧 `.ssl-manager-redis-db.lock` 文件不再使用，无需由后台修改权限或删除。
 - **首次运行态分库**：沿用 `2026_09_04_000001_invalidate_sessions_for_runtime_cache_cutover` 迁移名，成功收尾后复用 HTTP 启动独占锁复制旧 JWT 黑名单及其过期时间，保留有效会话。搬迁完成前双读旧库并阻止缓存清理；失败保留旧数据供重试。已执行旧版吊销迁移的实例不重跑，也不恢复此前失效的会话。
-- **管理端安全刷新**：右上角按钮只定向失效 Setting/PayConfigCache 已登记的键与支付证书副本，不执行 `cache:clear`；队列 pause/restart、scheduler mutex、`runtime`、其它默认缓存、编译视图、会话文件、OPcache 和 Composer 缓存均保留
+- **管理端安全刷新**：右上角按钮定向失效 Setting/PayConfigCache 已登记的键与支付证书副本，并清理配置、路由和事件缓存，不执行 `cache:clear` 或清空 Bootstrap 目录；视图缓存（含常驻邮件队列引用的 Blade 临时模板）、队列 pause/restart、scheduler mutex、`runtime`、其它默认缓存、会话文件、包发现缓存、OPcache 和 Composer 缓存均保留。修改 `.env` 后，新请求会重新加载配置；常驻队列在进程重启后加载：安装脚本设置 `--max-time 3600`，任务结束后到期退出并由守护进程重新拉起，也可执行 `php artisan queue:restart` 提前触发。旧站点需核对实际启动参数
 
 ### 手工配置步骤（仅自动化失败时）
 
@@ -98,12 +98,12 @@ exec, shell_exec, pcntl_signal, pcntl_alarm, pcntl_async_signals
    ```
    /www/server/php/83/bin/php /www/wwwroot/ssl-manager/backend/artisan queue:work --queue tasks,notifications --sleep=3 --tries=3 --max-time 3600
    ```
-3. **定时任务**（宝塔 → 计划任务 → 每分钟，**以 www 用户运行**）：
+3. **定时任务**（宝塔 → 计划任务 → 每分钟，**以 www 用户运行，关闭「防重复执行 / flock」**）：
    ```
    /www/server/php/83/bin/php /www/wwwroot/ssl-manager/backend/artisan schedule:run
    ```
 
-> **⚠ cron 必须以 www 运行**：`schedule:run` 勿用 root crontab 添加——root 写 file cache 后 www 的 FPM 读不到调度心跳键，`/api/health` 会误判心跳 stale/缺失（属主坑）。任务输出由宝塔面板保存，不额外重定向到项目日志。
+> **⚠ cron 必须以 www 运行且禁用宝塔 `flock`**：`schedule:run` 勿用 root crontab 添加——root 写 file cache 后 www 的 FPM 读不到调度心跳键，`/api/health` 会误判心跳 stale/缺失（属主坑）。任务输出由宝塔面板保存，不额外重定向到项目日志。同时不要开启宝塔「防重复执行」（`flock=0`）：Laravel 各调度命令自管互斥，外层 `flock -xn` 会把锁文件 FD 继承给 `runInBackground()` 拉起的后台子进程，导致后续分钟触发（如 `00:00` 的 `schedule:auto-renew`）被宝塔跳过。
 
 ### 目录结构
 
@@ -141,12 +141,12 @@ exec, shell_exec, pcntl_signal, pcntl_alarm, pcntl_async_signals
 
 ### 存量机器升级后核对清单（§1.5）
 
-`upgrade.sh` 的 cron 管理段在升级时只修正 `schedule:run` 的 PHP 绝对路径，不改变现有 schedule 命令的日志重定向。升级后请核对：
+`upgrade.sh` 的 cron 管理段在升级时会自动修正自管且唯一的 `schedule:run` 的 PHP 绝对路径并关闭宝塔防重复锁（`flock=1 → flock=0`），不改变现有 schedule 命令的日志重定向。升级后请核对：
 
-1. 宝塔计划任务只保留 `<域名>` 的 `schedule:run`，每分钟以 www 运行。
+1. 宝塔计划任务只保留 `<域名>` 的 `schedule:run`，每分钟以 www 运行，并已关闭「防重复执行 / flock」（无宝塔 API key 或走后台 Web 升级时需手工关闭；若仍开启锁文件，`runInBackground()` 后台子进程会继承锁 FD 导致后续分钟触发被跳过）。
 2. 后台首页“系统健康”可正常显示数据库、缓存、调度心跳、队列和磁盘状态。
 
-**无宝塔 API key 时**，升级脚本跳过 cron/supervisor PHP 路径检查；`schedule:run` 缺失时按上方步骤 3 手工添加。
+**无宝塔 API key 时**，升级脚本跳过 cron/supervisor 自动检查与修复；`schedule:run` 缺失或仍开启 `flock` 时按上方步骤 3 手工调整。
 
 ### 卡单孤儿清理
 

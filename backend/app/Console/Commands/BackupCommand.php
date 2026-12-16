@@ -6,20 +6,29 @@ namespace App\Console\Commands;
 
 use App\Services\Backup\BackupMetadataFactory;
 use App\Services\Backup\BackupService;
+use App\Services\Backup\BackupSettings;
+use App\Services\Backup\CosBackupUploader;
 use App\Services\Backup\DatabaseOperationMutex;
 use App\Services\Backup\MysqlToolchainChecker;
 use App\Services\Backup\PipelineResult;
 use App\Services\Notification\SystemAlert;
 use App\Services\Upgrade\DatabaseStructureService;
+use Aws\Exception\AwsException;
 use Illuminate\Console\Command;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Symfony\Component\Console\Command\Command as CommandAlias;
 use Throwable;
 
 class BackupCommand extends Command
 {
+    public const COS_UPLOAD_FAILED = 3;
+
+    public const LOCAL_CLEANUP_FAILED = 4;
+
     protected $signature = 'schedule:backup
- {--keep= : 保留天数，0 表示不清理；默认读 config("database.backup.keep_days")}
+ {--keep= : 本地保留天数，0 跳过本地过期清理，默认读取 DB_BACKUP_KEEP_DAYS}
  {--path= : 输出目录，默认 storage/databak}';
 
     protected $description = '原子备份 MySQL 数据库，剔除日志与队列等运行时表';
@@ -29,6 +38,10 @@ class BackupCommand extends Command
     private const DEDUPE_CLIENT_MISSING = 'backup_client_missing';
 
     private const DEDUPE_DUMP_ERROR = 'backup_dump_error';
+
+    private const DEDUPE_COS_ERROR = 'backup_cos_upload_error';
+
+    private const DEDUPE_COS_CLEANUP_ERROR = 'backup_cos_local_cleanup_error';
 
     public function __construct(
         private readonly DatabaseStructureService $structureService,
@@ -75,6 +88,24 @@ class BackupCommand extends Command
     private function runBackup(string $connection, array $config, string $driver): int
     {
         try {
+            $settings = app(BackupSettings::class)->read();
+        } catch (RuntimeException $e) {
+            $this->error($e->getMessage());
+
+            return CommandAlias::FAILURE;
+        }
+        $keepOption = $this->option('keep');
+        if ($keepOption !== null) {
+            $keepDays = BackupSettings::parseRetention($keepOption);
+            if ($keepDays === null) {
+                $this->error('--keep 须为 0 到 36500 之间的整数');
+
+                return CommandAlias::FAILURE;
+            }
+            $settings['keep_days'] = $keepDays;
+        }
+
+        try {
             $toolchain = $this->toolchainChecker->inspect(requireMysql: false, requireMysqldump: true);
             if (! $toolchain['supported'] || $toolchain['mysqldump'] === null) {
                 throw new RuntimeException(implode('；', $toolchain['errors']));
@@ -99,6 +130,11 @@ class BackupCommand extends Command
             $this->error("创建目录失败: $path");
 
             return CommandAlias::FAILURE;
+        }
+
+        $abandoned = $this->backupService->purgeAbandonedFiles($path);
+        if ($abandoned > 0) {
+            $this->info("清理 $abandoned 项遗留 Schema 或 COS 恢复暂存目录");
         }
 
         $timestamp = now()->format('Ymd_His');
@@ -178,23 +214,76 @@ class BackupCommand extends Command
             return CommandAlias::FAILURE;
         }
 
-        $this->info('备份完成: '.$finalPath.' ('.$this->formatSize($result->outputBytes).')');
-        $keepOption = $this->option('keep');
-        $keep = $keepOption === null
-            ? (int) config('database.backup.keep_days', 30)
-            : (int) $keepOption;
-        if ($keep > 0) {
-            $minKeep = (int) config('database.backup.min_keep', 3);
-            $purged = $this->purgeOldBackups($path, $keep, $minKeep);
-            $this->info("清理 $purged 个过期备份（保留 $keep 天，兜底最少保留 $minKeep 份）");
-        }
-
+        $this->info('本地备份已生成: '.$finalPath.' ('.$this->formatSize($result->outputBytes).')');
         $alert = app(SystemAlert::class);
         $alert->clearDedupe(self::DEDUPE_LOCK_CONTENTION);
         $alert->clearDedupe(self::DEDUPE_CLIENT_MISSING);
         $alert->clearDedupe(self::DEDUPE_DUMP_ERROR);
 
+        if ($settings['cos_enabled'] && ! $this->uploadToCos($settings, $schemaPath, $finalPath)) {
+            return self::COS_UPLOAD_FAILED;
+        }
+
+        try {
+            if ($settings['cos_enabled'] && ! $settings['cos_keep_local']) {
+                $this->removeLocalBackup($path, $finalPath, $schemaPath);
+                $this->info('已清理本次通过 COS 校验的本地备份');
+            }
+            $this->rotateBackups($path, $settings);
+        } catch (Throwable $e) {
+            Log::warning('数据库备份滚动清理失败', [
+                'exception' => $e::class,
+                'http_status' => $e instanceof AwsException ? $e->getStatusCode() : null,
+            ]);
+            $message = $settings['cos_enabled']
+                ? '腾讯云 COS 上传已完成，备份滚动清理未完成'
+                : '本地备份已生成，滚动清理未完成';
+            $this->error($message);
+            $alert->send('backup', $message, $message.'，请检查存储权限、COS 列表权限或服务端日志', [], self::DEDUPE_COS_CLEANUP_ERROR, 72);
+
+            return self::LOCAL_CLEANUP_FAILED;
+        }
+
+        $alert->clearDedupe(self::DEDUPE_COS_CLEANUP_ERROR);
+
         return CommandAlias::SUCCESS;
+    }
+
+    private function removeLocalBackup(string $directory, string $sqlPath, string $schemaPath): void
+    {
+        foreach ([$sqlPath, $schemaPath] as $path) {
+            if (! @unlink($path)) {
+                clearstatcache(true, $path);
+                if (file_exists($path) || is_link($path)) {
+                    throw new RuntimeException("无法删除本地文件: $path");
+                }
+            }
+        }
+        $this->syncDirectory($directory);
+    }
+
+    private function uploadToCos(#[\SensitiveParameter] array $settings, string $schemaPath, string $sqlPath): bool
+    {
+        $alert = app(SystemAlert::class);
+        try {
+            app(CosBackupUploader::class)->upload($settings, $schemaPath, $sqlPath);
+        } catch (Throwable $e) {
+            Log::warning('数据库备份上传腾讯云 COS 失败', [
+                'backup' => basename($sqlPath),
+                'exception' => $e::class,
+                'http_status' => $e instanceof AwsException ? $e->getStatusCode() : null,
+            ]);
+            $message = '本地备份已保存，腾讯云 COS 上传或校验未通过，请检查 cos:HeadObject 权限和服务端日志';
+            $this->error($message);
+            $alert->send('backup', '数据库备份上传腾讯云 COS 失败', $message, [], self::DEDUPE_COS_ERROR, 24);
+
+            return false;
+        }
+
+        $this->info('腾讯云 COS 备份上传与完整性校验完成');
+        $alert->clearDedupe(self::DEDUPE_COS_ERROR);
+
+        return true;
     }
 
     private function filteredStructure(string $connection, array $ignoreTables): array
@@ -298,25 +387,154 @@ class BackupCommand extends Command
         return false;
     }
 
-    private function purgeOldBackups(string $dir, int $keepDays, int $minKeep): int
+    private function rotateBackups(string $directory, #[\SensitiveParameter] array $settings): void
     {
+        $cos = $settings['cos_enabled'] ? app(CosBackupUploader::class) : null;
+        $keepDays = $settings['keep_days'];
         $cutoff = time() - $keepDays * 86400;
-        $files = glob("$dir/backup_*.sql.gz") ?: [];
-        usort($files, fn (string $left, string $right): int => filemtime($right) <=> filemtime($left));
+        $files = $copies = [];
+        foreach (glob("$directory/backup_*.sql.gz") ?: [] as $file) {
+            if (str_starts_with(basename($file), 'backup_cos_')) {
+                $copies[] = $file;
+            } else {
+                $files[] = $file;
+            }
+        }
+        usort($files, fn (string $a, string $b): int => filemtime($b) <=> filemtime($a) ?: strcmp($b, $a));
+        $expired = $keepDays > 0
+            ? array_filter([...array_slice($files, $settings['min_keep']), ...$copies], fn (string $file): bool => filemtime($file) < $cutoff)
+            : [];
 
-        $deleted = 0;
-        foreach ($files as $index => $file) {
-            if ($index < $minKeep || filemtime($file) >= $cutoff || ! @unlink($file)) {
+        $cloud = $orphans = [];
+        $rotateCloud = $settings['cos_keep_days'] > 0;
+        if ($cos !== null && $rotateCloud) {
+            [$cloud, $orphans] = $cos->scanBackups($settings);
+        } elseif ($cos !== null && $expired !== []) {
+            try {
+                $cloud = $cos->listBackups($settings);
+            } catch (AwsException $e) {
+                if ($e->getStatusCode() !== 403) {
+                    throw $e;
+                }
+                Log::warning('缺少 COS 列表权限，保留无法校验的本地过期备份');
+            }
+        }
+        $byFilename = [];
+        foreach ($cloud as $item) {
+            $byFilename[$item['filename']][] = $item;
+        }
+        $completeCloud = array_values(array_filter(
+            $cloud,
+            fn (array $item): bool => ($item['prefix'] ?? null) === 'backup' && ! empty($item['has_schema']),
+        ));
+        $cloudCutoff = time() - $settings['cos_keep_days'] * 86400;
+        $requiredNewerCloud = max(1, $settings['cos_min_keep']);
+
+        $removed = $preserved = 0;
+        foreach ($expired as $file) {
+            $schema = substr($file, 0, -strlen('.sql.gz')).'.schema.json';
+            if ($cos !== null
+                && ! $cos->hasMatchingCopy($settings, $byFilename, $file, $schema)
+                && ! ($rotateCloud && $this->expiredInCloud($cos, $byFilename, $file, $cloudCutoff))
+                && ! $this->supersededInCloud($cos, $byFilename, $completeCloud, $file, $requiredNewerCloud)) {
+                $preserved++;
+
                 continue;
             }
-            $deleted++;
-            $schema = preg_replace('/\.sql\.gz$/', '.schema.json', $file);
-            if ($schema !== null && is_file($schema)) {
-                @unlink($schema);
+            $this->removeLocalBackup($directory, $file, $schema);
+            $removed++;
+        }
+        if ($removed > 0 || $preserved > 0) {
+            $this->info("本地滚动清理: 删除 $removed 份，未找到通过校验的 COS 副本而保留 $preserved 份");
+            if ($preserved > 0) {
+                Log::info('本地数据库备份滚动清理保留部分超期备份（缺少通过校验的 COS 副本且云端更新完整备份不足）', [
+                    'removed' => $removed,
+                    'preserved' => $preserved,
+                    'keep_days' => $keepDays,
+                    'cos_min_keep' => $settings['cos_min_keep'],
+                ]);
             }
         }
 
-        return $deleted;
+        if ($cos !== null && $rotateCloud) {
+            try {
+                foreach (array_slice($completeCloud, $settings['cos_min_keep']) as $item) {
+                    $uploadedAt = strtotime($item['created_at']);
+                    if ($uploadedAt === false || $uploadedAt >= $cloudCutoff) {
+                        continue;
+                    }
+                    if (! $cos->deleteBackup($item['id'], $item['path'])) {
+                        throw new RuntimeException('COS 已删除 SQL，Schema 删除未确认');
+                    }
+                }
+                if ($orphans !== []) {
+                    $cos->cleanOrphans($settings, $orphans, $cloudCutoff);
+                }
+            } finally {
+                $cos->cleanMultipartUploads($settings);
+            }
+        }
+    }
+
+    /**
+     * 云端没有同名对象、且备份时间早于云端保留期时，云端策略本就不再保留它，
+     * 不再要求核验云端副本，避免云端轮转或手动删除后本地过期文件永久残留。
+     */
+    private function expiredInCloud(CosBackupUploader $cos, array $byFilename, string $sqlPath, int $cloudCutoff): bool
+    {
+        foreach ($cos->cloudFilenames($sqlPath) as $name) {
+            if (isset($byFilename[$name])) {
+                return false;
+            }
+        }
+        $createdAt = $this->backupTimestamp($sqlPath);
+
+        return $createdAt !== null && $createdAt < $cloudCutoff;
+    }
+
+    /**
+     * 云端没有同名对象、但已存在至少 requiredNewer 份更新的完整云端备份时，
+     * 允许清理超过本地保留期的历史无云端副本文件，避免长期占满本地磁盘。
+     */
+    private function supersededInCloud(
+        CosBackupUploader $cos,
+        array $byFilename,
+        array $completeCloud,
+        string $sqlPath,
+        int $requiredNewer,
+    ): bool {
+        foreach ($cos->cloudFilenames($sqlPath) as $name) {
+            if (isset($byFilename[$name])) {
+                return false;
+            }
+        }
+        $localTimestamp = $this->backupTimestamp($sqlPath);
+        if ($localTimestamp === null) {
+            return false;
+        }
+
+        $newerCount = 0;
+        foreach ($completeCloud as $item) {
+            $cloudTimestamp = $this->backupTimestamp((string) ($item['filename'] ?? ''));
+            if ($cloudTimestamp !== null && $cloudTimestamp > $localTimestamp) {
+                $newerCount++;
+                if ($newerCount >= $requiredNewer) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function backupTimestamp(string $path): ?int
+    {
+        if (! preg_match('/_(\d{8}_\d{6})\.sql\.gz\z/', basename($path), $match)) {
+            return null;
+        }
+        $createdAt = Carbon::createFromFormat('Ymd_His', $match[1]);
+
+        return $createdAt?->getTimestamp();
     }
 
     private function formatSize(int $bytes): string

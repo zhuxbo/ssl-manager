@@ -25,6 +25,7 @@ CONFIG_FILE="$SCRIPT_DIR/release.conf"
 KEEP_VERSIONS=5
 PARALLEL_UPLOAD=false
 SSH_TIMEOUT=10
+GITHUB_MAIN_PUSH_URL=""
 
 # 检测 Docker 是否需要 sudo（Linux 非 root 用户且不在 docker 组时需要）
 DOCKER_SUDO=""
@@ -424,6 +425,11 @@ deploy_to_all() {
     log_info "成功: $success 个服务器"
     [ $failed -gt 0 ] && log_error "失败: $failed 个服务器"
 
+    if [ "$success" -eq 0 ] && [ "$failed" -eq 0 ]; then
+        log_error "未找到目标发布服务器: $target_server"
+        return 1
+    fi
+
     return $failed
 }
 
@@ -546,6 +552,7 @@ main() {
 
     # 确定通道
     local channel=$(get_channel "$version")
+    local local_head
 
     # 正式版必须在 main 分支发布：强制检测分支 + 干净工作区，并打 tag
     if [ "$channel" = "main" ]; then
@@ -563,7 +570,7 @@ main() {
         fi
         # 确保 main 已与 origin/main 同步
         git fetch origin main --quiet 2>/dev/null || true
-        local local_head=$(git rev-parse HEAD)
+        local_head=$(git rev-parse HEAD)
         local remote_head=$(git rev-parse origin/main 2>/dev/null || echo "")
         if [ -n "$remote_head" ] && [ "$local_head" != "$remote_head" ]; then
             log_error "本地 main 与 origin/main 不一致，请先同步"
@@ -624,7 +631,16 @@ main() {
 
     echo ""
     if [ $result -eq 0 ]; then
-        log_success "发布完成，所有目标服务器均已通过远程与公网校验！"
+        log_success "所有目标服务器均已通过远程与公网校验"
+        if [ "$channel" = "main" ] && [ -n "$GITHUB_MAIN_PUSH_URL" ]; then
+            log_step "同步正式版提交到 GitHub main..."
+            if ! git push --no-follow-tags "$GITHUB_MAIN_PUSH_URL" "$local_head:refs/heads/main"; then
+                log_error "发布站已通过验收，GitHub main 同步失败（发布提交: ${local_head}）"
+                return 1
+            fi
+            log_success "GitHub main 已同步"
+        fi
+        log_success "发布完成！"
     else
         log_error "部分服务器发布或校验失败"
     fi

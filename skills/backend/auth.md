@@ -35,6 +35,7 @@ JWT 撤销黑名单由 `App\Auth\JwtBlacklistStorage` 显式写入 `runtime` 缓
 - **JWT access_token 是全权限长效凭据，绝不可拼进 URL query** —— 进了就落入浏览器历史 / 服务端 access log / Referer，被截获即等于泄漏该用户全部 API 权限。
 - iframe / img / `<a download>` 这类无法带 `Authorization` header 的场景（如文档预览/下载），**一律用分钟级短时签名 URL**（`URL::temporarySignedRoute` + `signed` 中间件验签），不复用 access_token。
 - 文档预览实现（参考）：`GET order/document-preview-url/{id}`（走 JWT header 鉴权 + 归属校验）返回 `temporarySignedRoute('{role}.order.document-preview', now()->addMinutes(10), ['id' => $id])`；`order/document-preview/{id}` 路由用 `withoutMiddleware([JWT 中间件类])->middleware('signed')` 脱离 JWT、仅验签名。归属安全链：取 URL 接口经 UserScope 限本人（admin 全局）→ 签名防 docId 篡改 → signed 预览路由本身无需再查归属。
+- 管理员代登录链接把访问令牌放在 `#` 片段（`/user/login#auto_token=…`）：片段不随请求发给服务器，不进访问日志和 Referer。会员端登录页先读片段、兼容旧的 `?auto_token=`，登录后两处都清掉。
 - 前端两步：先调「取签名 URL」接口（header 带 JWT），再把返回的签名 URL 作 iframe/img/下载 src。`withoutMiddleware` 移除组中间件需传**展开后的中间件类名**（不是组别名）；`route:list` 仍显示组名属正常（运行时 pipeline 才排除），以 HTTP 测试「无 JWT + 有效签名 → 200」验证真正生效。
 - **坑（access_token 不进 URL 的前提）**：User 控制器构造函数若有 `$this->guard->id() || $this->error()` 登录校验，必须对签名预览路由（`request()->routeIs('user.order.document-preview')`）放行，否则无 JWT 的签名请求在构造函数就被挡死、返回「用户不存在」（HTTP 200 JSON）—— 签名预览形同虚设。HTTP 测试须断言**真文件流**（`content-type=application/pdf` / `attachment` disposition），只 `assertOk()` 会因 200 JSON 假绿。Admin 控制器构造函数无此登录校验，故不受影响。
 
@@ -42,10 +43,38 @@ JWT 撤销黑名单由 `App\Auth\JwtBlacklistStorage` 显式写入 `runtime` 缓
 
 ## 安全补强
 
+### 管理员解除用户登录锁定
+
+管理端用户列表的“解锁”操作调用 `POST /api/admin/user/unlock/{id}`，沿用管理员认证。按用户当前用户名、邮箱、手机号（去首尾空白并转小写）清除 `runtime` 登录锁定及短期、累计失败计数；不修改用户启用状态或密码。重复解锁可安全执行，用户不存在时返回业务错误。
+
 ### 邮件验证码防爆破（VerifyCodeRateLimiter）
 
 - 中间件 `App\Http\Middleware\VerifyCodeRateLimiter` 挂在发码/校验路由（注册、重置密码）；`VerifyCodeHelper` 按失败次数计数 + 冷却，验证码用 `random_int` 生成
 - 重置密码接口去掉 `exists:users,email` 校验（避免邮箱枚举），邮箱不存在也返回统一成功文案
+- 重置密码按邮箱查到用户后，还要求库中邮箱与收验证码的地址是同一个（只忽略大小写和首尾空白）。MySQL 排序规则会把 `exämple.com` 与 `example.com` 当成相等，验证码却只证明了请求里那个地址；不一致时按“未注册”处理
+- 已登录的 `send-sms-code` 同样挂 `verify.code.limiter`：IP 维度 + 账号维度（action 配 `user_max` 才启用），防一个账号轮换大量号码发短信；单号码冷却/日限仍由 `VerifyCodeHelper` 负责
+
+### 令牌的启用/禁用由管理员决定
+
+- 会员端更新 API / 部署令牌时不接收 `status`（`UpdateRequest` 在会员路由去掉该规则），被禁用的部署令牌也不能由会员删除——删掉再新建（默认启用）同样会绕过禁用。新增令牌写入口时保持这一口径
+
+### 登录限流键与 IP 失败总量（LoginRateLimiter）
+
+- 账号维度的键按数据库里实际存的登录标识取（同 `getCredentials` 的字段判定查一次库，命中用库中值并小写，未命中沿用输入）。排序规则会把全角字母、软连字符等写法当成同一账号，只做大小写/空白归一会被换写法绕过。键格式不变（`user:<小写账号>`），管理员解锁照常命中
+- 另有同一 IP 的失败总量（默认 10 分钟 50 次，`LOGIN_RATE_LIMIT_IP_MAX_FAILURES` / `LOGIN_RATE_LIMIT_IP_DECAY_MINUTES`），只累加不随登录成功清零，挡“同一 IP 换着账号各试几次”。站点前面有 CDN/反代而未配置可信代理时，所有访客共享出口 IP，需调大或配置可信代理
+
+### 出站请求固定到已检查的 IP（回调 / 本地 DCV 读取）
+
+- 先解析、检查目标 IP 是公网，再用 `CURLOPT_RESOLVE` 把连接固定到这个 IP；只检查不固定的话，curl 会重新解析，可被 DNS 重绑定或 AAAA 记录换成内网地址。解析统一走 `DnsResolver::ipv4Addresses`（测试可注入桩）
+- **带 curl 选项的请求不能用 Guzzle `stream => true`**：流式请求交给 PHP 流处理器，`curl` 选项被静默忽略，地址固定失效。要限制响应大小时用 `CURLOPT_NOPROGRESS=false` + `CURLOPT_XFERINFOFUNCTION` 超限返回非 0 中断（见 `VerifyUtil::boundedCurlOptions`）
+
+### 文本列比较前把请求值转成字符串
+
+- 订单号、上游单号、邮箱等与文本列比较的请求值，先 `is_scalar($v) ? (string) $v : ''` 再查询。JSON 整数按整数绑定时 MySQL 会把文本列转成数字比较：`'E512…'` 等于 0、`'261201-…'` 等于 261201，不知道完整订单号也能匹配到别人的订单（easy 插件 `tid`/`email`、`CallbackController` 的上游单号已按此处理）
+
+### 日志脱敏覆盖值里的凭据（LogScrubber）
+
+- 除按字段名脱敏外，字符串值里的 PEM 私钥块、敏感名字的 URL 查询参数（`?token=`）、敏感名字的命令行参数（`--token xxx` / `--api-key=xxx`）也会被替换为 `******`；参数名沿用 `isSensitive` 判定。证书 PEM 与普通文本保留，便于排障
 
 ### 归档解压统一防护（ArchiveGuard）
 

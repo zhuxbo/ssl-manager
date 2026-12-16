@@ -1,0 +1,28 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\DcvControllerTest::__pest_evaluable_Certum_单域_www_从根域查询_TXT，支持_CNAME_链目标@('label.proxy.test') with data ('label.proxy.test')",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "POST",
+            "uri_pattern": "/api/dcv/verify",
+            "request_keys": [
+                "0"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "results": {
+                        "www.example.com": {
+                            "domain": "string",
+                            "matched": "string",
+                            "value": "string",
+                            "error": "string",
+                            "query": "string"
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

@@ -2,6 +2,7 @@
 
 use App\Exceptions\ApiResponseException;
 use App\Jobs\CleanupDelegationTxtJob;
+use App\Jobs\TaskJob;
 use App\Models\Admin;
 use App\Models\Callback;
 use App\Models\Cert;
@@ -1127,6 +1128,54 @@ test('代理前提固化：processing reissue cert issued_at=null，commitCancel
     expect($reissueCert->issued_at)->toBeNull();
 });
 
+test('导入证书按产品配置初始化已购域名数量', function (array $settings, string $domains, array $expected) {
+    Queue::fake();
+    $this->product->update($settings);
+    $apiId = 'import-san-count-test';
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->andReturn(['code' => 1, 'data' => [
+        'alternative_names' => $domains,
+    ]]);
+    (new ReflectionProperty($this->service, 'api'))->setValue($this->service, $api);
+
+    expectOrderApiSuccess(fn () => $this->service->input([
+        'user_id' => $this->user->id,
+        'product_id' => $this->product->id,
+        'period' => 12,
+        'api_id' => $apiId,
+    ]));
+
+    $cert = Cert::where('api_id', $apiId)->firstOrFail();
+    $order = Order::findOrFail($cert->order_id);
+    expect([$order->purchased_standard_count, $order->purchased_wildcard_count])->toBe($expected)
+        ->and(Transaction::where('transaction_id', $order->id)->exists())->toBeFalse();
+})->with([
+    '标准域名保留产品包含数量' => [['standard_min' => 3], 'one.example.com', [3, 0]],
+    '通配符保留产品包含数量' => [['wildcard_min' => 3], '*.example.com', [0, 3]],
+    '实际数量超过产品下限' => [['standard_min' => 1, 'wildcard_min' => 1], 'one.example.com,two.example.com,*.a.example.com,*.b.example.com', [2, 2]],
+    '赠送根域名不计入已购数量' => [['gift_root_domain' => 1], 'example.com,*.example.com', [0, 1]],
+    '赠送后仍保留产品下限' => [['gift_root_domain' => 1, 'standard_min' => 2, 'wildcard_min' => 3], 'example.com,*.example.com', [2, 3]],
+]);
+
+test('sync 保留已有非零已购域名数量', function () {
+    Queue::fake();
+    $this->product->update(['standard_min' => 5, 'wildcard_min' => 5]);
+    [$order] = createOrderWithCertForRevoke('approving', [
+        'purchased_standard_count' => 2,
+        'purchased_wildcard_count' => 2,
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn(['code' => 1, 'data' => [
+        'alternative_names' => 'one.example.com,*.example.com',
+    ]]);
+    (new ReflectionProperty($this->service, 'api'))->setValue($this->service, $api);
+
+    $this->service->sync($order->id, true);
+
+    expect($order->fresh()->purchased_standard_count)->toBe(2)
+        ->and($order->fresh()->purchased_wildcard_count)->toBe(2);
+});
+
 // ==================== sync 终态守卫 ====================
 
 test('sync 订单有效期对齐上游及续费剩余时间', function (
@@ -1978,7 +2027,7 @@ function prepareSwitchedDelegationForAction(Order $sourceOrder, Cert $sourceCert
     ]);
     $delegation = CnameDelegation::factory()->create([
         'user_id' => $sourceOrder->user_id,
-        'zone' => 'example.com',
+        'zone' => $sourceCert->common_name,
         'prefix' => '_dnsauth',
         'proxy_domain' => 'proxy.example.com',
     ]);
@@ -2196,7 +2245,7 @@ test('切换默认委托域后手工续费冻结新目标且保持绑定 ID', fu
         ->and($newCert->validation[0])->not->toHaveKey('delegation_pending_proxy_domain')
         ->and(CnameDelegation::where([
             'user_id' => $sourceOrder->user_id,
-            'zone' => 'example.com',
+            'zone' => $sourceCert->common_name,
             'prefix' => '_dnsauth',
         ])->count())->toBe(1);
 });
@@ -2456,4 +2505,235 @@ test('sync 状态事务回滚不执行委托清理', function () {
     $this->service->sync($order->id, true);
     DB::rollBack();
     Queue::assertNotPushed(CleanupDelegationTxtJob::class);
+});
+
+// 撤回取消：满一分钟、任务清理及历史卡单。
+test('revokeCancel 满一分钟才允许撤回并同步状态', function (int $seconds, bool $allowed) {
+    Queue::fake();
+    $this->freezeTime();
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    $cert->forceFill(['updated_at' => now()->subSeconds($seconds)])->save();
+    $task = Task::factory()->create(['order_id' => $order->id, 'action' => 'cancel', 'status' => 'executing']);
+
+    if ($allowed) {
+        expectOrderApiSuccess(fn () => $this->service->revokeCancel($order->id));
+        expect($cert->fresh()->status)->toBe('approving')
+            ->and($task->fresh())->toBeNull();
+        expect(Task::where('order_id', $order->id)->where('action', 'sync')->exists())->toBeTrue();
+        expect(Transaction::where('transaction_id', $order->id)->exists())->toBeFalse();
+    } else {
+        expectOrderApiError(fn () => $this->service->revokeCancel($order->id), '满1分钟');
+        expect($cert->fresh()->status)->toBe('cancelling')->and($task->fresh())->not->toBeNull();
+    }
+})->with([[59, false], [60, true], [61, true]]);
+
+test('revokeCancel 拒绝已取消订单', function () {
+    [$order, $cert] = createOrderWithCertForRevoke('cancelled');
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    expectOrderApiError(fn () => $this->service->revokeCancel($order->id), '不在取消中');
+    expect($cert->fresh()->status)->toBe('cancelled');
+});
+
+test('revokeCancel 使用证书最后更新时间', function () {
+    Queue::fake();
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    DB::table('certs')->where('id', $cert->id)->update(['updated_at' => now()->subMinutes(2)]);
+    expectOrderApiSuccess(fn () => $this->service->revokeCancel($order->id));
+    expect($cert->fresh()->status)->toBe('approving');
+});
+
+test('batchRevokeCancel 只撤回已满一分钟的取消中订单', function () {
+    Queue::fake();
+    [$old, $oldCert] = createOrderWithCertForRevoke('cancelling');
+    [$recent, $recentCert] = createOrderWithCertForRevoke('cancelling');
+    [$done, $doneCert] = createOrderWithCertForRevoke('cancelled');
+    $oldCert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    $recentCert->forceFill(['updated_at' => now()])->save();
+    expectOrderApiSuccess(fn () => $this->service->batchRevokeCancel([$old->id, $recent->id, $done->id]));
+    expect($oldCert->fresh()->status)->toBe('approving')
+        ->and($recentCert->fresh()->status)->toBe('cancelling')
+        ->and($doneCert->fresh()->status)->toBe('cancelled');
+});
+
+test('commitCancel 重新提交取消重置一分钟计时', function () {
+    Queue::fake();
+    $this->freezeTime();
+    $this->product->update(['refund_period' => 30]);
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    expectOrderApiSuccess(fn () => $this->service->revokeCancel($order->id));
+    expectOrderApiSuccess(fn () => $this->service->commitCancel($order->id));
+    expect($cert->fresh()->updated_at->timestamp)->toBe(now()->timestamp);
+    expectOrderApiError(fn () => $this->service->revokeCancel($order->id), '满1分钟');
+});
+
+test('证书再次更新会延后单笔和批量撤回', function () {
+    Queue::fake();
+    $this->freezeTime();
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    $cert->update(['common_name' => 'updated.example.com']);
+    expectOrderApiError(fn () => $this->service->revokeCancel($order->id), '满1分钟');
+    expectOrderApiError(fn () => $this->service->batchRevokeCancel([$order->id]), '没有可以撤销');
+    expect($cert->fresh()->status)->toBe('cancelling');
+    $this->travel(60)->seconds();
+    expectOrderApiSuccess(fn () => $this->service->revokeCancel($order->id));
+    expect($cert->fresh()->status)->toBe('approving');
+});
+
+test('retryCancel 重启失败或停止任务，无任务时新建并只派发一次', function (?string $taskStatus) {
+    Queue::fake();
+    $this->freezeTime();
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    // 先有其他任务，验证新任务权重使用自己的 ID，而非固定常量。
+    Task::factory()->create();
+    $oldTask = $taskStatus ? Task::factory()->create([
+        'order_id' => $order->id, 'action' => 'cancel', 'status' => $taskStatus,
+        'started_at' => now()->addHour(), 'attempts' => 3,
+    ]) : null;
+    expectOrderApiSuccess(fn () => $this->service->retryCancel($order->id));
+    $task = Task::where('order_id', $order->id)->where('action', 'cancel')->sole();
+    expect($task->status)->toBe('executing')
+        ->and($task->started_at->timestamp)->toBe(now()->timestamp)
+        ->and($task->weight)->toBe($task->id)
+        ->and($cert->fresh()->status)->toBe('cancelling')
+        ->and($cert->fresh()->updated_at->timestamp)->toBe(now()->timestamp);
+    if ($oldTask) {
+        expect($task->id)->toBe($oldTask->id)->and($task->attempts)->toBe(3);
+    } else {
+        expect($task->source)->toBe('Console');
+    }
+    Queue::assertPushed(TaskJob::class, 1);
+    Queue::assertPushed(TaskJob::class, fn ($job) => $job->afterCommit === true && $job->delay === null);
+    expectOrderApiError(fn () => $this->service->retryCancel($order->id), '满1分钟');
+    Queue::assertPushed(TaskJob::class, 1);
+})->with([null, 'failed', 'stopped']);
+
+test('retryCancel 已有执行中任务不重新派发或新建', function () {
+    Queue::fake();
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    foreach (['failed', 'executing'] as $status) {
+        Task::factory()->create(['order_id' => $order->id, 'action' => 'cancel', 'status' => $status]);
+    }
+    expectOrderApiError(fn () => $this->service->retryCancel($order->id), '正在执行');
+    expect(Task::where('order_id', $order->id)->where('status', 'failed')->count())->toBe(1);
+    Queue::assertNothingPushed();
+});
+
+test('retryCancel 拒绝不满足状态或时间条件的订单', function (string $status, int $seconds) {
+    Queue::fake();
+    [$order, $cert] = createOrderWithCertForRevoke($status);
+    $cert->forceFill(['updated_at' => now()->subSeconds($seconds)])->save();
+    expectOrderApiError(fn () => $this->service->retryCancel($order->id), $status === 'cancelling' ? '满1分钟' : '不在取消中');
+    expect(Task::where('order_id', $order->id)->count())->toBe(0);
+    Queue::assertNothingPushed();
+})->with([['cancelled', 120], ['processing', 120], ['cancelling', 59]]);
+
+test('retryCancel 优先只重启最新失败任务', function () {
+    Queue::fake();
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    $older = Task::factory()->create(['order_id' => $order->id, 'action' => 'cancel', 'status' => 'failed']);
+    $latest = Task::factory()->create(['order_id' => $order->id, 'action' => 'cancel', 'status' => 'failed']);
+    $stopped = Task::factory()->create(['order_id' => $order->id, 'action' => 'cancel', 'status' => 'stopped']);
+    expectOrderApiSuccess(fn () => $this->service->retryCancel($order->id));
+    expect($older->fresh()->status)->toBe('failed')
+        ->and($latest->fresh()->status)->toBe('executing')
+        ->and($stopped->fresh()->status)->toBe('stopped');
+    Queue::assertPushed(TaskJob::class, 1);
+});
+
+test('retryCancel 重启后的任务实际再次调用上游取消', function () {
+    Queue::fake();
+    $this->product->update(['refund_period' => 30]);
+    [$order, $cert] = createOrderWithCertForRevoke('cancelling');
+    $cert->forceFill(['updated_at' => now()->subMinutes(2)])->save();
+    $task = Task::factory()->create(['order_id' => $order->id, 'action' => 'cancel', 'status' => 'failed', 'attempts' => 3]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('cancel')->once()->with($order->id)->andThrow(new ApiResponseException('上游仍拒绝取消'));
+    $this->app->instance(Api::class, $api);
+    expectOrderApiSuccess(fn () => $this->service->retryCancel($order->id));
+    Queue::pushed(TaskJob::class)->sole()->handle();
+    expect($task->fresh()->status)->toBe('failed')
+        ->and($task->fresh()->attempts)->toBe(4)
+        ->and($task->fresh()->result['msg'])->toBe('上游仍拒绝取消');
+    expect($cert->fresh()->status)->toBe('cancelling');
+});
+
+// ==================== 导入与恢复路径的数据契约 ====================
+
+test('导入保留指定申请字段并强制同步新购或续费订单', function (string $action) {
+    $service = Mockery::mock(Action::class)->makePartial();
+    $service->shouldReceive('sync')->once()->withArgs(function (int $id, bool $force) use ($action) {
+        $order = Order::findOrFail($id);
+        expect($force)->toBeTrue()
+            ->and($order->user_id)->toBe($this->user->id)
+            ->and($order->product_id)->toBe($this->product->id)
+            ->and($order->period)->toBe(12)
+            ->and($order->latestCert->action)->toBe($action);
+
+        return true;
+    });
+    expectOrderApiSuccess(fn () => $service->input([
+        'user_id' => $this->user->id, 'product_id' => $this->product->id,
+        'period' => 12, 'api_id' => 'import-fields', 'action' => $action,
+        'channel' => 'api', 'common_name' => 'import.example.com',
+        'csr' => 'import-csr', 'private_key' => 'import-private-key',
+    ]));
+    $cert = Cert::where('api_id', 'import-fields')->sole();
+    expect($cert->action)->toBe($action)
+        ->and($cert->channel)->toBe('api')
+        ->and($cert->common_name)->toBe('import.example.com')
+        ->and($cert->csr)->toBe('import-csr')
+        ->and($cert->private_key)->toBe('import-private-key')
+        ->and($cert->status)->toBe('approving')
+        ->and(Order::count())->toBe(1);
+})->with(['new', 'renew']);
+
+test('导入拒绝禁用用户且不写入订单或证书', function () {
+    $this->user->update(['status' => 0]);
+    $service = Mockery::mock(Action::class)->makePartial();
+    $service->shouldNotReceive('sync');
+    expectOrderApiError(fn () => $service->input([
+        'user_id' => $this->user->id, 'product_id' => $this->product->id,
+        'period' => 12, 'api_id' => 'disabled-user-import',
+    ]), '用户已禁用');
+    expect(Order::count())->toBe(0)->and(Cert::count())->toBe(0);
+});
+
+test('导入重签关联原订单及前驱并支持按上游订单号再次更新', function () {
+    [$order, $oldCert] = createOrderWithCertForAction('active');
+    $service = Mockery::mock(Action::class)->makePartial();
+    $service->shouldReceive('sync')->twice()->with($order->id, true);
+    $params = [
+        'user_id' => $this->user->id, 'product_id' => $this->product->id,
+        'period' => 12, 'api_id' => 'import-reissue', 'action' => 'reissue',
+        'order_id' => $order->id,
+    ];
+    expectOrderApiSuccess(fn () => $service->input($params));
+    $cert = Cert::where('api_id', 'import-reissue')->sole();
+    expect($cert->order_id)->toBe($order->id)
+        ->and($cert->last_cert_id)->toBe($oldCert->id)
+        ->and($cert->common_name)->toBe('')
+        ->and($order->fresh()->latest_cert_id)->toBe($cert->id);
+    expectOrderApiSuccess(fn () => $service->input($params + ['common_name' => 'updated.example.com']));
+    expect(Cert::where('api_id', 'import-reissue')->sole()->id)->toBe($cert->id)
+        ->and($cert->fresh()->common_name)->toBe('updated.example.com')
+        ->and(Order::count())->toBe(1)
+        ->and(Cert::count())->toBe(2);
+});
+
+test('同步遇到非响应异常后保留原异常并允许立即重试', function () {
+    [$order, $cert] = createOrderWithCertForAction('processing');
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andThrow(new RuntimeException('upstream temporarily unavailable'));
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn(['code' => 1, 'data' => [
+        'dcv' => ['method' => 'txt', 'value' => 'rotated-token'],
+    ]]);
+    (new ReflectionProperty($this->service, 'api'))->setValue($this->service, $api);
+    expect(fn () => $this->service->sync($order->id, true))->toThrow(RuntimeException::class, 'upstream temporarily unavailable');
+    $this->service->sync($order->id, true);
+    expect($cert->fresh()->dcv)->toMatchArray(['method' => 'txt', 'value' => 'rotated-token']);
 });

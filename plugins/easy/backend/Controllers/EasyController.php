@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Plugins\Easy\Models\Agiso;
+use Plugins\Easy\Services\EasyDnsRecords;
 use Throwable;
 
 class EasyController extends Controller
@@ -29,7 +30,7 @@ class EasyController extends Controller
      */
     public function check(Request $request): void
     {
-        $params = $request->all();
+        $params = $this->easyParams($request);
 
         if (empty($params['email'] ?? '')) {
             $this->init($params);
@@ -38,6 +39,25 @@ class EasyController extends Controller
         $this->getStep($params);
 
         $this->error('未知错误');
+    }
+
+    /**
+     * 读取请求参数，订单号和邮箱一律按字符串使用。
+     *
+     * JSON 整数会让 MySQL 把文本列转成数字再比较：`0` 能匹配所有字母开头的订单号，`261201` 能匹配
+     * 当天任意拼多多订单，等于绕过“订单号 + 邮箱”校验。标量按字面转字符串（兼容传数字的旧客户端），
+     * 数组、null 等非标量视为空值。
+     */
+    private function easyParams(Request $request): array
+    {
+        $params = $request->all();
+        foreach (['tid', 'email'] as $key) {
+            if (array_key_exists($key, $params)) {
+                $params[$key] = is_scalar($params[$key]) ? (string) $params[$key] : '';
+            }
+        }
+
+        return $params;
     }
 
     /**
@@ -135,11 +155,12 @@ class EasyController extends Controller
             $this->success([
                 'step' => 1,
                 'product' => [
-                    'ca' => $product['ca'],
+                    'ca' => $order->product->ca,
                     'is_wildcard' => $product['is_wildcard'],
                     'validation_methods' => $product['validation_methods'],
                 ],
                 'validation' => $order->latestCert->validation[0] ?? [],
+                'dns_records' => (new EasyDnsRecords)->forCertificate($order->latestCert, $order->product, $order->user_id),
                 'cert' => [
                     'dcv' => $order->latestCert->dcv,
                     'domains' => $order->latestCert->alternative_names,
@@ -187,13 +208,13 @@ class EasyController extends Controller
      */
     public function revalidate(Request $request): void
     {
-        $params = $request->all();
+        $params = $this->easyParams($request);
         $order = $this->getOrder($params);
         $action = new Action;
 
         if ($order->latestCert->status === 'processing') {
             try {
-                $action->revalidate($order->order_id);
+                $action->revalidate($order->order_id, true);
             } catch (ApiResponseException $e) {
                 $result = $e->getApiResponse();
                 if ($result['code'] === 0) {
@@ -242,7 +263,7 @@ class EasyController extends Controller
      */
     public function sync(Request $request): void
     {
-        $params = $request->all();
+        $params = $this->easyParams($request);
         $order = $this->getOrder($params);
 
         (new Action)->sync($order->order_id, true);
@@ -259,7 +280,7 @@ class EasyController extends Controller
      */
     public function apply(Request $request): void
     {
-        $params = $request->all();
+        $params = $this->easyParams($request);
 
         $order = Agiso::where('tid', $params['tid'] ?? '')->first();
         if (! $order) {
@@ -302,8 +323,6 @@ class EasyController extends Controller
         // 通用来源规则：直接使用 pay_method 作为用户来源标识。
         $source = trim((string) $order->pay_method);
 
-        $user = $this->getUserByEmail($params['email'], $source);
-
         // 使用事务 充值并创建订单
         DB::beginTransaction();
         try {
@@ -313,6 +332,11 @@ class EasyController extends Controller
                 DB::rollback();
                 $this->error('订单已使用');
             }
+
+            // 建用户 / 提升已有用户等级放在订单行锁之后、同一事务内：申请失败回滚时不留下等级变化或空账号
+            // （注册通知走 afterCommit，回滚后不会发出）。锁序 agiso → user，与充值入口一致。
+            $user = $this->getUserByEmail($params['email'], $source);
+
             $isPlatinum = false;
             if ($user->level_code === 'platinum' && empty($user->custom_level_code)) {
                 $isPlatinum = true;
@@ -407,7 +431,7 @@ class EasyController extends Controller
      */
     public function updateValidationMethod(Request $request): void
     {
-        $params = $request->all();
+        $params = $this->easyParams($request);
         $order = $this->getOrder($params);
 
         $action = new Action;
@@ -432,7 +456,7 @@ class EasyController extends Controller
      */
     public function validateFile(Request $request): void
     {
-        $params = $request->all();
+        $params = $this->easyParams($request);
         $order = $this->getOrder($params);
         (new Action)->downloadValidateFile($order->order_id);
     }
@@ -442,7 +466,7 @@ class EasyController extends Controller
      */
     public function download(Request $request): void
     {
-        $params = $request->all();
+        $params = $this->easyParams($request);
         $order = $this->getOrder($params);
         (new Action)->download($order->order_id, $params['type'] ?? 'all');
     }

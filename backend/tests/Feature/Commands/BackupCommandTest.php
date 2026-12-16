@@ -4,6 +4,7 @@ use App\Console\Commands\BackupCommand;
 use App\Services\Backup\BackupHandlerInterface;
 use App\Services\Backup\BackupMetadataFactory;
 use App\Services\Backup\BackupService;
+use App\Services\Backup\CosCrc64;
 use App\Services\Backup\DatabaseOperationMutex;
 use App\Services\Backup\MysqlToolchainChecker;
 use App\Services\Backup\PipelineResult;
@@ -11,10 +12,15 @@ use App\Services\Binary\BinaryLocator;
 use App\Services\Binary\Exceptions\BinaryNotFoundException;
 use App\Services\Notification\SystemAlert;
 use App\Services\Upgrade\DatabaseStructureService;
+use Aws\S3\S3Client;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Psr\Http\Message\RequestInterface;
 use Symfony\Component\Console\Tester\CommandTester;
 
 require_once __DIR__.'/../../Support/BackupCommandFsyncHook.php';
@@ -695,3 +701,400 @@ test('SQL 最终 rename 失败时 schema 孤儿不会被列表识别为完整新
         ->and($service->listBackups())->toBeEmpty()
         ->and(glob($this->testDir.'/*.part') ?: [])->toBeEmpty();
 });
+
+test('COS 确认两个对象后才清理本次本地备份', function (int $status, bool $multipart, bool $confirmed, bool $cleanupSyncFails = false, ?string $badHead = null, bool $keepLocal = false, int $cosMinKeep = 1, bool $denyMultipartList = false, bool $disableCloudRotation = false, bool $failOrphanDelete = false, string $crcHeader = 'x-cos-hash-crc64ecma') {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    file_put_contents(app()->environmentFilePath(), implode("\n", [
+        'DB_BACKUP_COS_ENABLED=true',
+        'DB_BACKUP_KEEP_DAYS=30',
+        'DB_BACKUP_MIN_KEEP='.($keepLocal ? '1' : '0'),
+        'DB_BACKUP_COS_KEEP_DAYS='.($disableCloudRotation ? '0' : '30'),
+        'DB_BACKUP_COS_MIN_KEEP='.$cosMinKeep,
+        'DB_BACKUP_COS_KEEP_LOCAL='.($keepLocal ? 'true' : 'false'),
+        'DB_BACKUP_COS_BUCKET=archive-1250000000',
+        'DB_BACKUP_COS_REGION=ap-guangzhou',
+        'DB_BACKUP_COS_PREFIX=database',
+        'DB_BACKUP_COS_SECRET_ID=testid',
+        'DB_BACKUP_COS_SECRET_KEY=testkey',
+    ]));
+    bindBackupDatabaseMutex();
+    bindSupportedBackupToolchain();
+    bindAtomicBackupService($this->testDir, $multipart ? function (string $partPath): void {
+        file_put_contents($partPath, gzencode(random_bytes(9 * 1024 * 1024)), FILE_APPEND);
+    } : null);
+    bindEmptyBackupStructure();
+    $alert = bkSpySystemAlert();
+    // 本地过期按 mtime 判断，云端保留期按文件名中的备份时间判断。
+    $existingStamp = date('Ymd_His', time() - 10 * 86400);
+    $existing = makeBackup($this->testDir, $existingStamp, 60);
+    $cloudExpiredLocal = makeBackup($this->testDir, date('Ymd_His', time() - 90 * 86400), 60);
+    $matchedCopy = $this->testDir.'/backup_cos_'.str_repeat('a', 32).'_'.$existingStamp;
+    $unmatchedCopy = $this->testDir.'/backup_cos_'.str_repeat('b', 32).'_'.date('Ymd_His', time() - 5 * 86400);
+    $cloudExpiredCopy = $this->testDir.'/backup_cos_'.str_repeat('c', 32).'_'.date('Ymd_His', time() - 31 * 86400);
+    if ($keepLocal) {
+        foreach ([$matchedCopy, $unmatchedCopy, $cloudExpiredCopy] as $copy) {
+            copy($existing['sql'], $copy.'.sql.gz');
+            copy($existing['schema'], $copy.'.schema.json');
+            touch($copy.'.sql.gz', time() - 60 * 86400);
+        }
+    }
+    if ($cleanupSyncFails) {
+        $syncCount = 0;
+        $GLOBALS['backup_command_fsync_hook'] = function (mixed $stream) use (&$syncCount): bool {
+            if (stream_get_meta_data($stream)['uri'] === $this->testDir && ++$syncCount === 3) {
+                return false;
+            }
+
+            return fsync($stream);
+        };
+    }
+    $uploads = [];
+    $heads = $deletes = $aborts = [];
+    $cloudStem = null;
+    $oldCloud = $keepLocal ? 'database/backup_'.$existingStamp : 'database/backup_20260423_020000';
+    $oldHeaders = [];
+    foreach (['sql' => '.sql.gz', 'schema' => '.schema.json'] as $type => $suffix) {
+        $oldHeaders[$oldCloud.$suffix] = [
+            'Content-Length' => (string) filesize($existing[$type]),
+            $crcHeader => CosCrc64::file($existing[$type]),
+        ];
+    }
+
+    $handler = function (RequestInterface $request) use (&$uploads, &$heads, &$deletes, &$aborts, &$cloudStem, $oldCloud, $oldHeaders, $status, $confirmed, $multipart, $badHead, $denyMultipartList, $disableCloudRotation, $failOrphanDelete, $crcHeader): Response|PromiseInterface {
+        $uri = $request->getUri();
+        $key = ltrim($uri->getPath(), '/');
+        parse_str($uri->getQuery(), $query);
+        $old = gmdate('Y-m-d\TH:i:s\Z', time() - 60 * 86400);
+        $recent = gmdate('Y-m-d\TH:i:s\Z');
+        $denied = static fn (): PromiseInterface => Create::rejectionFor([
+            'response' => new Response(403, [], '<Error><Code>AccessDenied</Code><Message>上游正文不可输出</Message></Error>'),
+            'exception' => new RuntimeException('上游正文不可输出'),
+        ]);
+        if ($request->getMethod() === 'GET') {
+            if ($disableCloudRotation) {
+                expect($query)->not->toHaveKey('uploads');
+
+                return $denied();
+            }
+            if (array_key_exists('uploads', $query)) {
+                expect($query['prefix'])->toBe('database/');
+                if ($denyMultipartList) {
+                    return $denied();
+                }
+                $parts = "<Upload><Key>database/backup_20260421_020000.sql.gz</Key><UploadId>old-upload</UploadId><Initiated>$old</Initiated></Upload>"
+                    ."<Upload><Key>database/backup_20260422_020000.sql.gz</Key><UploadId>recent-upload</UploadId><Initiated>$recent</Initiated></Upload>"
+                    ."<Upload><Key>other/backup_20260422_020000.sql.gz</Key><UploadId>outside-prefix</UploadId><Initiated>$old</Initiated></Upload>";
+
+                return new Response(200, [], "<ListMultipartUploadsResult><IsTruncated>false</IsTruncated>$parts</ListMultipartUploadsResult>");
+            }
+            $objects = '';
+            foreach ([$cloudStem => time(), 'database/backup_20260425_020000' => time() - 86400, $oldCloud => time() - 60 * 86400] as $stem => $timestamp) {
+                $date = gmdate('Y-m-d\TH:i:s\Z', $timestamp);
+                foreach (['.schema.json', '.sql.gz'] as $suffix) {
+                    $objects .= "<Contents><Key>$stem$suffix</Key><LastModified>$date</LastModified><Size>64</Size></Contents>";
+                }
+            }
+            $objects .= "<Contents><Key>database/backup_20260421_020000.schema.json</Key><LastModified>$old</LastModified><Size>64</Size></Contents>"
+                ."<Contents><Key>database/backup_20260422_020000.schema.json</Key><LastModified>$recent</LastModified><Size>64</Size></Contents>";
+
+            return new Response(200, [], "<ListBucketResult><IsTruncated>false</IsTruncated>$objects</ListBucketResult>");
+        }
+        if ($request->getMethod() === 'DELETE') {
+            if (isset($query['uploadId'])) {
+                $aborts[] = $query['uploadId'];
+            } else {
+                $deletes[] = $key;
+                if ($failOrphanDelete && $key === 'database/backup_20260421_020000.schema.json') {
+                    return $denied();
+                }
+            }
+
+            return new Response(204);
+        }
+        if ($request->getMethod() === 'HEAD') {
+            $heads[] = $key;
+            if (isset($oldHeaders[$key])) {
+                return new Response(200, $oldHeaders[$key]);
+            }
+            $path = $this->testDir.'/'.basename($key);
+            $isSql = str_ends_with($key, '.sql.gz');
+
+            $headers = [
+                'Content-Length' => (string) (filesize($path) + ($isSql && $badHead === 'size' ? 1 : 0)),
+                'ETag' => $isSql && $multipart ? '"complete"' : '"fake-etag"',
+            ];
+            if (! $isSql || $badHead !== 'missing') {
+                $headers[$crcHeader] = $isSql && $badHead === 'crc' ? '0' : CosCrc64::file($path);
+            }
+
+            return new Response(200, $headers);
+        }
+        if ($cloudStem === null && str_ends_with($key, '.schema.json')) {
+            $cloudStem = substr($key, 0, -strlen('.schema.json'));
+        }
+
+        expect(is_file($this->testDir.'/'.basename($uri->getPath())))->toBeTrue();
+        $uploads[] = [$request->getMethod(), $uri->getScheme(), $uri->getHost(), $uri->getPath(), $uri->getQuery()];
+        if (array_key_exists('uploads', $query)) {
+            return new Response(200, [], '<InitiateMultipartUploadResult><UploadId>fake-upload</UploadId></InitiateMultipartUploadResult>');
+        }
+        if (isset($query['uploadId']) && $request->getMethod() === 'POST') {
+            if ($status !== 200) {
+                return $denied();
+            }
+            $etag = $confirmed ? '<ETag>"complete"</ETag>' : '';
+
+            return new Response(200, [], "<CompleteMultipartUploadResult>$etag</CompleteMultipartUploadResult>");
+        }
+
+        return isset($query['partNumber']) || str_ends_with($uri->getPath(), '.schema.json') || $status === 200
+            ? new Response(200, ['ETag' => '"fake-etag"'])
+            : new Response($status, [], '上游正文不可输出');
+    };
+    app()->bind(S3Client::class, fn ($app, array $parameters): S3Client => new S3Client($parameters['args'] + ['http_handler' => $handler]));
+
+    $exit = Artisan::call('schedule:backup', ['--path' => $this->testDir]);
+
+    $verified = $confirmed && $badHead === null;
+    $expectedExit = $verified ? ($cleanupSyncFails ? BackupCommand::LOCAL_CLEANUP_FAILED : 0) : BackupCommand::COS_UPLOAD_FAILED;
+    $expectedDeletes = [];
+    if (! $verified) {
+        $expectedDeletes = [ltrim($uploads[1][3], '/'), ltrim($uploads[0][3], '/')];
+    } elseif (! $cleanupSyncFails && ! $disableCloudRotation) {
+        $expectedDeletes = $cosMinKeep === 1 ? [$oldCloud.'.sql.gz', $oldCloud.'.schema.json'] : [];
+        $expectedDeletes[] = 'database/backup_20260421_020000.schema.json';
+    }
+    $expectedAborts = $multipart && $status !== 200 ? ['fake-upload'] : [];
+    if ($verified && ! $cleanupSyncFails && ! $denyMultipartList && ! $disableCloudRotation) {
+        $expectedAborts[] = 'old-upload';
+    }
+    expect($exit)->toBe($expectedExit)
+        ->and($uploads)->toHaveCount($multipart ? 5 : 2)
+        ->and(array_slice($uploads[0], 0, 3))->toBe(['PUT', 'https', 'archive-1250000000.cos.ap-guangzhou.myqcloud.com'])
+        ->and(basename($uploads[0][3]))->toEndWith('.schema.json')
+        ->and(basename($uploads[1][3]))->toEndWith('.sql.gz')
+        ->and(is_file($this->testDir.'/'.basename($uploads[0][3])))->toBe(! $verified || $keepLocal)
+        ->and(is_file($this->testDir.'/'.basename($uploads[1][3])))->toBe(! $verified || $keepLocal)
+        ->and(is_file($existing['sql']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation || (! $keepLocal && $cosMinKeep > 1))
+        ->and(is_file($existing['schema']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation || (! $keepLocal && $cosMinKeep > 1))
+        ->and(is_file($cloudExpiredLocal['sql']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation)
+        ->and(is_file($cloudExpiredLocal['schema']))->toBe(! $verified || $cleanupSyncFails || $disableCloudRotation)
+        ->and(dirname($uploads[0][3]))->toBe(dirname($uploads[1][3]))->toStartWith('/database/backup_')
+        ->and($heads)->toHaveCount($verified && $keepLocal && ! $disableCloudRotation ? 6 : ($confirmed ? 2 : 0))
+        ->and($deletes)->toBe($expectedDeletes)
+        ->and($aborts)->toBe($expectedAborts)
+        ->and($alert->sentKeys)->toBe($verified
+            ? ($cleanupSyncFails ? ['backup_cos_local_cleanup_error'] : [])
+            : ['backup_cos_upload_error'])
+        ->and(Artisan::output())->not->toContain('上游正文不可输出', 'testkey');
+    if ($keepLocal) {
+        expect(is_file($matchedCopy.'.sql.gz'))->toBe($disableCloudRotation)
+            ->and(is_file($matchedCopy.'.schema.json'))->toBe($disableCloudRotation)
+            ->and(is_file($unmatchedCopy.'.sql.gz'))->toBe($disableCloudRotation)
+            ->and(is_file($unmatchedCopy.'.schema.json'))->toBe($disableCloudRotation)
+            ->and(is_file($cloudExpiredCopy.'.sql.gz'))->toBe($disableCloudRotation)
+            ->and(is_file($cloudExpiredCopy.'.schema.json'))->toBe($disableCloudRotation);
+    }
+    if ($multipart) {
+        expect($uploads[1][4])->toBe('uploads')
+            ->and($uploads[2][4])->toContain('partNumber=1', 'uploadId=fake-upload')
+            ->and($uploads[3][4])->toContain('partNumber=2', 'uploadId=fake-upload')
+            ->and($uploads[4][4])->toBe('uploadId=fake-upload');
+    }
+})->with([
+    '单请求成功' => [200, false, true],
+    '保留最新本地一份并校验后轮换旧版本' => [200, false, true, false, null, true],
+    'COS 最少保留份数保护已过期云端备份' => [200, false, true, false, null, false, 3],
+    '云端拒绝' => [403, false, false],
+    '分块上传成功' => [200, true, true],
+    '分块上传校验 S3 兼容响应头并轮换旧备份' => [200, true, true, false, null, true, 1, false, false, false, 'x-amz-hash-crc64ecma'],
+    '分块完成请求失败后中止上传' => [403, true, false],
+    '分块上传缺少最终 ETag' => [200, true, false],
+    '云端大小不一致' => [200, false, true, false, 'size'],
+    '云端 CRC64 不一致' => [200, false, true, false, 'crc'],
+    'S3 兼容响应头 CRC64 不一致' => [200, false, true, false, 'crc', false, 1, false, false, false, 'x-amz-hash-crc64ecma'],
+    '云端缺少 CRC64' => [200, false, true, false, 'missing'],
+    '本地清理后未确认目录同步' => [200, false, true, true],
+    '无法列出分块不影响已成功的备份' => [200, false, true, false, null, false, 1, true],
+    '关闭云端轮转后缺少列表权限时保留本地过期备份' => [200, false, true, false, null, true, 1, false, true],
+    '孤立 Schema 删除失败只记录日志' => [200, false, true, false, null, false, 1, false, false, true],
+]);
+
+test('--keep 非法时在备份前失败', function (string $keep) {
+    bindBackupDatabaseMutex();
+    fakeOkBackupService();
+
+    expect(Artisan::call('schedule:backup', ['--path' => $this->testDir, '--keep' => $keep]))->toBe(1)
+        ->and(Artisan::output())->toContain('--keep 须为 0 到 36500 之间的整数')
+        ->and(glob($this->testDir.'/backup_*') ?: [])->toBeEmpty();
+})->with(['空值' => [''], '非数字' => ['abc'], '负数' => ['-1']]);
+
+test('COS 前缀指向桶根时不发起上传且保留本地备份', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    file_put_contents(app()->environmentFilePath(), implode("\n", [
+        'DB_BACKUP_COS_ENABLED=true',
+        'DB_BACKUP_COS_BUCKET=archive-1250000000',
+        'DB_BACKUP_COS_REGION=ap-guangzhou',
+        'DB_BACKUP_COS_PREFIX=///',
+        'DB_BACKUP_COS_SECRET_ID=testid',
+        'DB_BACKUP_COS_SECRET_KEY=testkey',
+    ]));
+    bindBackupDatabaseMutex();
+    bindSupportedBackupToolchain();
+    bindAtomicBackupService($this->testDir);
+    bindEmptyBackupStructure();
+    $alert = bkSpySystemAlert();
+    $clientCreated = false;
+    app()->bind(S3Client::class, function () use (&$clientCreated): never {
+        $clientCreated = true;
+
+        throw new RuntimeException('不应创建 COS 客户端');
+    });
+
+    expect(Artisan::call('schedule:backup', ['--path' => $this->testDir]))->toBe(BackupCommand::COS_UPLOAD_FAILED)
+        ->and($clientCreated)->toBeFalse()
+        ->and(glob($this->testDir.'/backup_*.sql.gz'))->toHaveCount(1)
+        ->and($alert->sentKeys)->toBe(['backup_cos_upload_error']);
+});
+
+test('COS CRC64 使用 ECMA 反射校验的已知向量', function () {
+    $path = $this->testDir.'/crc64-vector';
+    file_put_contents($path, '123456789');
+    expect(CosCrc64::file($path))->toBe('11051210869376104954');
+});
+
+test('清理本地过期备份并跳过有锁的 COS 恢复暂存目录', function () {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    file_put_contents(app()->environmentFilePath(), "DB_BACKUP_KEEP_DAYS=1\nDB_BACKUP_MIN_KEEP=2");
+    $old = makeBackup($this->testDir, '20260424_020000', 3);
+    $retained = makeBackup($this->testDir, '20260425_020000', 2);
+    $staleCopy = $this->testDir.'/backup_cos_'.str_repeat('a', 32).'_20260423_020000.sql.gz';
+    $recentCopy = $this->testDir.'/backup_cos_'.str_repeat('b', 32).'_20260423_020000.sql.gz';
+    file_put_contents($staleCopy, gzencode('old'));
+    file_put_contents($recentCopy, gzencode('new'));
+    touch($staleCopy, time() - 90000);
+    $orphan = $this->testDir.'/backup_20260422_020000.schema.json';
+    file_put_contents($orphan, '{}');
+    touch($orphan, time() - 90000);
+    $stale = $this->testDir.'/.cos-restore-'.str_repeat('a', 32);
+    $active = $this->testDir.'/.cos-restore-'.str_repeat('b', 32);
+    mkdir($stale);
+    mkdir($active);
+    $lock = fopen($active.'/.lock', 'x');
+    flock($lock, LOCK_EX);
+    touch($stale, time() - 90000);
+    touch($active, time() - 90000);
+    bindBackupDatabaseMutex();
+    bindSupportedBackupToolchain();
+    bindAtomicBackupService($this->testDir);
+    bindEmptyBackupStructure();
+    bkSpySystemAlert();
+
+    try {
+        expect(Artisan::call('schedule:backup', ['--path' => $this->testDir]))->toBe(0)
+            ->and(glob($this->testDir.'/backup_*.sql.gz'))->toHaveCount(3)
+            ->and(is_file($old['sql']))->toBeFalse()
+            ->and(is_file($old['schema']))->toBeFalse()
+            ->and(is_file($retained['sql']))->toBeTrue()
+            ->and(is_file($retained['schema']))->toBeTrue()
+            ->and(is_file($staleCopy))->toBeFalse()
+            ->and(is_file($recentCopy))->toBeTrue()
+            ->and(is_file($orphan))->toBeFalse()
+            ->and(is_dir($stale))->toBeFalse()
+            ->and(is_dir($active))->toBeTrue();
+    } finally {
+        fclose($lock);
+        unlink($active.'/.lock');
+        rmdir($active);
+    }
+});
+
+test('云端已有不少于最少保留份数的更新完整备份时清理超期无 COS 副本本地备份', function (int $newerCloudCount, bool $expectOldUnmatchedDeleted) {
+    app()->useEnvironmentPath($this->testDir)->loadEnvironmentFrom('backup.env');
+    file_put_contents(app()->environmentFilePath(), implode("\n", [
+        'DB_BACKUP_COS_ENABLED=true',
+        'DB_BACKUP_KEEP_DAYS=3',
+        'DB_BACKUP_MIN_KEEP=1',
+        'DB_BACKUP_COS_KEEP_DAYS=30',
+        'DB_BACKUP_COS_MIN_KEEP=3',
+        'DB_BACKUP_COS_KEEP_LOCAL=true',
+        'DB_BACKUP_COS_BUCKET=archive-1250000000',
+        'DB_BACKUP_COS_REGION=ap-guangzhou',
+        'DB_BACKUP_COS_PREFIX=database',
+        'DB_BACKUP_COS_SECRET_ID=testid',
+        'DB_BACKUP_COS_SECRET_KEY=testkey',
+    ]));
+    bindBackupDatabaseMutex();
+    bindSupportedBackupToolchain();
+    bindAtomicBackupService($this->testDir);
+    bindEmptyBackupStructure();
+    bkSpySystemAlert();
+
+    $oldUnmatched = makeBackup($this->testDir, date('Ymd_His', time() - 5 * 86400), 5);
+    $recentUnmatched = makeBackup($this->testDir, date('Ymd_His', time() - 1 * 86400), 1);
+    $corruptedSameNameStamp = date('Ymd_His', time() - 6 * 86400);
+    $corruptedSameName = makeBackup($this->testDir, $corruptedSameNameStamp, 6);
+    $corruptedCloudKey = 'database/backup_'.$corruptedSameNameStamp;
+
+    $cloudStem = null;
+    $handler = function (RequestInterface $request) use (&$cloudStem, $newerCloudCount, $corruptedCloudKey): Response {
+        $uri = $request->getUri();
+        $key = ltrim($uri->getPath(), '/');
+        parse_str($uri->getQuery(), $query);
+
+        if ($request->getMethod() === 'GET') {
+            if (array_key_exists('uploads', $query)) {
+                return new Response(200, [], '<ListMultipartUploadsResult><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>');
+            }
+            $stems = [
+                $cloudStem => time(),
+                $corruptedCloudKey => time() - 6 * 86400,
+            ];
+            for ($i = 1; $i < $newerCloudCount; $i++) {
+                $ts = time() - $i * 3600;
+                $stems['database/backup_'.date('Ymd_His', $ts)] = $ts;
+            }
+            $objects = '';
+            foreach ($stems as $stem => $timestamp) {
+                $date = gmdate('Y-m-d\TH:i:s\Z', $timestamp);
+                foreach (['.schema.json', '.sql.gz'] as $suffix) {
+                    $objects .= "<Contents><Key>$stem$suffix</Key><LastModified>$date</LastModified><Size>64</Size></Contents>";
+                }
+            }
+
+            return new Response(200, [], "<ListBucketResult><IsTruncated>false</IsTruncated>$objects</ListBucketResult>");
+        }
+        if ($request->getMethod() === 'HEAD') {
+            if (str_starts_with($key, $corruptedCloudKey)) {
+                return new Response(200, [
+                    'Content-Length' => '999999',
+                    'x-cos-hash-crc64ecma' => '0',
+                ]);
+            }
+            $path = $this->testDir.'/'.basename($key);
+
+            return new Response(200, [
+                'Content-Length' => (string) filesize($path),
+                'ETag' => '"fake-etag"',
+                'x-cos-hash-crc64ecma' => CosCrc64::file($path),
+            ]);
+        }
+        if ($cloudStem === null && str_ends_with($key, '.schema.json')) {
+            $cloudStem = substr($key, 0, -strlen('.schema.json'));
+        }
+
+        return new Response(200, ['ETag' => '"fake-etag"']);
+    };
+    app()->bind(S3Client::class, fn ($app, array $parameters): S3Client => new S3Client($parameters['args'] + ['http_handler' => $handler]));
+
+    $exit = Artisan::call('schedule:backup', ['--path' => $this->testDir]);
+
+    expect($exit)->toBe(0)
+        ->and(is_file($oldUnmatched['sql']))->toBe(! $expectOldUnmatchedDeleted)
+        ->and(is_file($oldUnmatched['schema']))->toBe(! $expectOldUnmatchedDeleted)
+        ->and(is_file($recentUnmatched['sql']))->toBeTrue()
+        ->and(is_file($corruptedSameName['sql']))->toBeTrue();
+})->with([
+    '云端更新完整备份不足 3 份时保留无 COS 副本旧本地备份' => [2, false],
+    '云端更新完整备份满 3 份时清理超期无 COS 副本旧本地备份' => [3, true],
+]);

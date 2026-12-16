@@ -1,0 +1,104 @@
+name: Setup PHP (CI reliable wrapper)
+description: Configure APT/curl resilience, Gitea local PHP artifact cache, and retry around shivammathur/setup-php@v2
+
+inputs:
+  php-version:
+    description: PHP version (e.g. 8.3, 8.4, 8.5)
+    required: true
+  extensions:
+    description: Comma-separated PHP extensions
+    required: false
+    default: ''
+  coverage:
+    description: Coverage driver (e.g. none)
+    required: false
+    default: none
+  tools:
+    description: Additional PHP tools (e.g. composer:v2)
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare APT and curl reliability
+      id: prep
+      shell: bash
+      run: bash .github/scripts/setup-php-ci.sh prepare "${{ inputs.php-version }}"
+
+    - name: Cache PHP binaries and APT archives (Gitea)
+      if: steps.prep.outputs.is_gitea == 'true'
+      uses: actions/cache@v5
+      with:
+        path: ${{ steps.prep.outputs.cache_dir }}
+        key: ${{ steps.prep.outputs.cache_key }}
+        restore-keys: ${{ steps.prep.outputs.restore_key }}
+
+    - name: Stage cached PHP artifacts (Gitea)
+      if: steps.prep.outputs.is_gitea == 'true'
+      shell: bash
+      run: bash .github/scripts/setup-php-ci.sh stage-cache "${{ inputs.php-version }}" "${{ steps.prep.outputs.cache_dir }}"
+
+    - name: Setup PHP (attempt 1)
+      id: setup_php_1
+      continue-on-error: true
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: ${{ inputs.php-version }}
+        extensions: ${{ inputs.extensions }}
+        coverage: ${{ inputs.coverage }}
+        tools: ${{ inputs.tools }}
+        github-token: ${{ steps.prep.outputs.is_gitea == 'true' && '' || github.token }}
+      env:
+        COMPOSER_TOKEN: ${{ steps.prep.outputs.is_gitea == 'true' && '' || github.token }}
+        SETUP_PHP_TOOL_CACHE_DIR: ${{ steps.prep.outputs.cache_dir }}/setup-php-tools
+
+    - name: Reset before retry 2
+      if: steps.setup_php_1.outcome != 'success'
+      shell: bash
+      run: bash .github/scripts/setup-php-ci.sh reset-for-retry "${{ inputs.php-version }}" 2
+
+    - name: Setup PHP (attempt 2)
+      id: setup_php_2
+      if: steps.setup_php_1.outcome != 'success'
+      continue-on-error: true
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: ${{ inputs.php-version }}
+        extensions: ${{ inputs.extensions }}
+        coverage: ${{ inputs.coverage }}
+        tools: ${{ inputs.tools }}
+        github-token: ${{ steps.prep.outputs.is_gitea == 'true' && '' || github.token }}
+      env:
+        COMPOSER_TOKEN: ${{ steps.prep.outputs.is_gitea == 'true' && '' || github.token }}
+        SETUP_PHP_TOOL_CACHE_DIR: ${{ steps.prep.outputs.cache_dir }}/setup-php-tools
+        SETUP_PHP_TRACE: '1'
+
+    - name: Reset before retry 3
+      if: steps.setup_php_1.outcome != 'success' && steps.setup_php_2.outcome != 'success'
+      shell: bash
+      run: bash .github/scripts/setup-php-ci.sh reset-for-retry "${{ inputs.php-version }}" 3
+
+    - name: Setup PHP (attempt 3)
+      if: steps.setup_php_1.outcome != 'success' && steps.setup_php_2.outcome != 'success'
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: ${{ inputs.php-version }}
+        extensions: ${{ inputs.extensions }}
+        coverage: ${{ inputs.coverage }}
+        tools: ${{ inputs.tools }}
+        github-token: ${{ steps.prep.outputs.is_gitea == 'true' && '' || github.token }}
+      env:
+        COMPOSER_TOKEN: ${{ steps.prep.outputs.is_gitea == 'true' && '' || github.token }}
+        SETUP_PHP_TOOL_CACHE_DIR: ${{ steps.prep.outputs.cache_dir }}/setup-php-tools
+        SETUP_PHP_TRACE: '1'
+
+    - name: Persist PHP artifacts for cache (Gitea)
+      if: steps.prep.outputs.is_gitea == 'true'
+      shell: bash
+      run: bash .github/scripts/setup-php-ci.sh save-cache "${{ inputs.php-version }}" "${{ steps.prep.outputs.cache_dir }}"
+
+    - name: Restore temporary curl config
+      if: always()
+      shell: bash
+      run: bash .github/scripts/setup-php-ci.sh cleanup

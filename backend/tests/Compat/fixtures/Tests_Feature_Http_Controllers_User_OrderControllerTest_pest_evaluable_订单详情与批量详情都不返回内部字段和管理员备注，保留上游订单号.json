@@ -1,0 +1,200 @@
+{
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\User\\OrderControllerTest::__pest_evaluable_订单详情与批量详情都不返回内部字段和管理员备注，保留上游订单号",
+    "version": "1.0.0",
+    "calls": [
+        {
+            "method": "GET",
+            "uri_pattern": "/api/order/batch",
+            "request_keys": [
+                "ids"
+            ],
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "items": {
+                        "__list_of__": {
+                            "id": "integer",
+                            "product_id": "integer",
+                            "latest_cert_id": "integer",
+                            "brand": "string",
+                            "period": "integer",
+                            "amount": "string",
+                            "period_from": "string",
+                            "period_till": "string",
+                            "purchased_standard_count": "integer",
+                            "purchased_wildcard_count": "integer",
+                            "organization": "null",
+                            "contact": "null",
+                            "organization_verified_until": "null",
+                            "applicant_verified_until": "null",
+                            "review_note": "null",
+                            "cancelled_at": "null",
+                            "remark": "string",
+                            "auto_renew": "null",
+                            "auto_reissue": "null",
+                            "created_at": "string",
+                            "updated_at": "string",
+                            "review_candidate": "boolean",
+                            "product": {
+                                "id": "integer",
+                                "name": "string",
+                                "product_type": "string",
+                                "ca": "string",
+                                "total_max": "integer",
+                                "refund_period": "integer",
+                                "renew": "integer",
+                                "reissue": "integer",
+                                "status": "integer",
+                                "validation_methods": "array<string>",
+                                "validation_type": "string",
+                                "common_name_types": "array<string>",
+                                "alternative_name_types": "array<string>"
+                            },
+                            "latest_cert": {
+                                "id": "integer",
+                                "order_id": "integer",
+                                "api_id": "string",
+                                "vendor_id": "string",
+                                "refer_id": "string",
+                                "unique_value": "null",
+                                "issuer": "null",
+                                "action": "string",
+                                "channel": "string",
+                                "amount": "string",
+                                "common_name": "string",
+                                "alternative_names": "string",
+                                "email": "null",
+                                "standard_count": "integer",
+                                "wildcard_count": "integer",
+                                "dcv": {
+                                    "__list_of__": {
+                                        "domain": "string",
+                                        "method": "string"
+                                    }
+                                },
+                                "validation": "array<unknown>",
+                                "documents": "array<unknown>",
+                                "issued_at": "string",
+                                "expires_at": "string",
+                                "csr": "null",
+                                "private_key": "null",
+                                "cert": "null",
+                                "enc_cert": "null",
+                                "enc_key": "null",
+                                "enc_key2": "null",
+                                "serial_number": "string",
+                                "fingerprint": "string",
+                                "encryption_alg": "string",
+                                "encryption_bits": "integer",
+                                "signature_digest_alg": "string",
+                                "cert_apply_status": "integer",
+                                "domain_verify_status": "integer",
+                                "org_verify_status": "integer",
+                                "status": "string",
+                                "created_at": "string",
+                                "updated_at": "string",
+                                "intermediate_cert": "null"
+                            }
+                        }
+                    },
+                    "balance": "string"
+                }
+            }
+        },
+        {
+            "method": "GET",
+            "uri_pattern": "/api/order/{id}",
+            "request_keys": null,
+            "response_status": "2xx",
+            "response_schema": {
+                "code": "integer",
+                "data": {
+                    "id": "integer",
+                    "product_id": "integer",
+                    "latest_cert_id": "integer",
+                    "brand": "string",
+                    "period": "integer",
+                    "amount": "string",
+                    "period_from": "string",
+                    "period_till": "string",
+                    "purchased_standard_count": "integer",
+                    "purchased_wildcard_count": "integer",
+                    "organization": "null",
+                    "contact": "null",
+                    "organization_verified_until": "null",
+                    "applicant_verified_until": "null",
+                    "review_note": "null",
+                    "cancelled_at": "null",
+                    "remark": "string",
+                    "auto_renew": "null",
+                    "auto_reissue": "null",
+                    "created_at": "string",
+                    "updated_at": "string",
+                    "review_candidate": "boolean",
+                    "product": {
+                        "id": "integer",
+                        "name": "string",
+                        "product_type": "string",
+                        "ca": "string",
+                        "total_max": "integer",
+                        "refund_period": "integer",
+                        "renew": "integer",
+                        "reissue": "integer",
+                        "status": "integer",
+                        "validation_methods": "array<string>",
+                        "validation_type": "string",
+                        "common_name_types": "array<string>",
+                        "alternative_name_types": "array<string>"
+                    },
+                    "latest_cert": {
+                        "id": "integer",
+                        "order_id": "integer",
+                        "api_id": "string",
+                        "vendor_id": "string",
+                        "refer_id": "string",
+                        "unique_value": "null",
+                        "issuer": "null",
+                        "action": "string",
+                        "channel": "string",
+                        "amount": "string",
+                        "common_name": "string",
+                        "alternative_names": "string",
+                        "email": "null",
+                        "standard_count": "integer",
+                        "wildcard_count": "integer",
+                        "dcv": {
+                            "__list_of__": {
+                                "domain": "string",
+                                "method": "string"
+                            }
+                        },
+                        "validation": "array<unknown>",
+                        "documents": "array<unknown>",
+                        "issued_at": "string",
+                        "expires_at": "string",
+                        "csr": "null",
+                        "private_key": "null",
+                        "cert": "null",
+                        "enc_cert": "null",
+                        "enc_key": "null",
+                        "enc_key2": "null",
+                        "serial_number": "string",
+                        "fingerprint": "string",
+                        "encryption_alg": "string",
+                        "encryption_bits": "integer",
+                        "signature_digest_alg": "string",
+                        "cert_apply_status": "integer",
+                        "domain_verify_status": "integer",
+                        "org_verify_status": "integer",
+                        "status": "string",
+                        "created_at": "string",
+                        "updated_at": "string",
+                        "intermediate_cert": "null"
+                    },
+                    "balance": "string"
+                }
+            }
+        }
+    ]
+}
