@@ -46,6 +46,8 @@
     },
     "executor-tests": {
       "command": [
+        "env",
+        "PYTHONDONTWRITEBYTECODE=1",
         "python3",
         "-m",
         "unittest",
