@@ -171,9 +171,18 @@ trait ActionCallbackTrait
             $http->withOptions(['curl' => [CURLOPT_RESOLVE => [$host.':'.($address['port'] ?? 443).':'.$ip]]]);
         }
         $key = $hint['delivery_key'];
-        $response = $lookup
-            ? $http->withHeaders(['TOKEN' => (string) $callback->token])->get($url, ['kind' => $hint['kind'], 'delivery_key' => $key])
-            : $http->asForm()->withHeaders(['Idempotency-Key' => $key])->post($url, $hint + ['token' => (string) $callback->token]);
+        if ($lookup) {
+            // get 的第二个参数会覆盖原查询串，直接追加以保留业务参数的重复键和编码。
+            $separator = match (true) {
+                ! isset($address['query']) => '?',
+                $address['query'] === '', str_ends_with($url, '&') => '',
+                default => '&',
+            };
+            $params = http_build_query(['kind' => $hint['kind'], 'delivery_key' => $key], '', '&', PHP_QUERY_RFC3986);
+            $response = $http->withHeaders(['TOKEN' => (string) $callback->token])->get($url.$separator.$params);
+        } else {
+            $response = $http->asForm()->withHeaders(['Idempotency-Key' => $key])->post($url, $hint + ['token' => (string) $callback->token]);
+        }
         if ($response->status() !== 200) {
             $reason = 'downstream_http_'.$response->status();
 

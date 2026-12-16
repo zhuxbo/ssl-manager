@@ -8,6 +8,7 @@ use App\Models\Callback;
 use App\Models\NotificationTemplate;
 use App\Models\Order;
 use App\Models\Task;
+use App\Services\Order\Action;
 use App\Services\Order\Document\ReviewDelivery;
 use App\Services\Order\Document\ReviewEvent;
 use App\Services\Order\Document\ReviewPull;
@@ -137,13 +138,25 @@ class CertumReviewPullTest extends TestCase
 
     }
 
-    public function test_unknown_callback_only_queries_original_key_even_after_404(): void
+    public static function callbackQueries(): array
+    {
+        return [
+            ['', '?'],
+            ['?', '?'],
+            ['?tenant=a&', '?tenant=a&'],
+            ['?tenant=a&tag=x&tag=y&ref=A%2BB%2FC', '?tenant=a&tag=x&tag=y&ref=A%2BB%2FC&'],
+        ];
+    }
+
+    #[DataProvider('callbackQueries')]
+    public function test_unknown_callback_only_queries_original_key_even_after_404(string $query, string $prefix): void
     {
         $this->setReviewUpstream();
         $user = $this->createTestUser();
         $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'Certum', 'source' => 'default', 'validation_type' => 'ov']));
         $cert = $this->createTestCert($order, ['api_id' => '82', 'status' => 'processing']);
-        Callback::create(['user_id' => $user->id, 'url' => 'https://8.8.8.8/callback', 'token' => 'destination-example', 'status' => 1]);
+        $url = 'https://8.8.8.8/callback';
+        Callback::create(['user_id' => $user->id, 'url' => $url.$query, 'token' => 'destination-example', 'status' => 1]);
         Queue::fake();
         Http::preventStrayRequests();
         $event = self::event($cert->refer_id);
@@ -164,9 +177,24 @@ class CertumReviewPullTest extends TestCase
         $calls = Http::recorded(fn ($request) => str_starts_with($request->url(), 'https://8.8.8.8/callback'))->values();
         $this->assertSame(['POST', 'GET', 'GET'], $calls->map(fn ($pair) => $pair[0]->method())->values()->all());
         $this->assertSame($record->delivery_key, $calls[0][0]->data()['delivery_key']);
-        $this->assertStringContainsString('delivery_key='.$record->delivery_key, $calls[1][0]->url());
-        $this->assertStringNotContainsString('destination-example', $calls[1][0]->url());
-        $this->assertTrue($calls[1][0]->hasHeader('TOKEN', 'destination-example'));
+        $this->assertSame($url.rtrim($query, '?'), $calls[0][0]->url());
+        foreach ([$calls[1][0], $calls[2][0]] as $lookup) {
+            $this->assertSame($url.$prefix.'kind=certum_review_v1&delivery_key='.$record->delivery_key, $lookup->url());
+            $this->assertTrue($lookup->hasHeader('TOKEN', 'destination-example'));
+        }
+    }
+
+    public function test_review_callback_rejects_reserved_query_parameters_before_sending(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake();
+        foreach (['token', 'password', 'kind', 'delivery_key'] as $name) {
+            $callback = new Callback(['url' => 'https://8.8.8.8/callback?tenant=a&'.$name.'=bad']);
+            $reason = null;
+            $this->assertSame('unknown', app(Action::class)->certumReviewCallback($callback, [], true, $reason));
+            $this->assertSame('unsafe_endpoint', $reason);
+        }
+        Http::assertNothingSent();
     }
 
     public function test_mail_is_claimed_once_when_smtp_delivery_could_have_succeeded(): void
