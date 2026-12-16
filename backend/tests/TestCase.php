@@ -2,6 +2,7 @@
 
 namespace Tests;
 
+use App\Services\LogBuffer;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Support\Facades\Storage;
 use Tests\Compat\Helpers;
@@ -40,6 +41,9 @@ abstract class TestCase extends BaseTestCase
      */
     protected function setUp(): void
     {
+        // 同一 worker 复用静态缓冲，防止前一个用例的日志被本次请求或队列写入。
+        LogBuffer::clear();
+
         parent::setUp();
 
         $this->isolateWorkerStorage();
