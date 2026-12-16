@@ -9,6 +9,7 @@ use App\Models\ApiToken;
 use App\Models\Callback;
 use App\Models\Notification;
 use App\Models\NotificationTemplate;
+use App\Models\Order;
 use App\Services\Notification\Builders\CertumReviewNotificationBuilder;
 use App\Services\Notification\Builders\DefaultNotificationBuilder;
 use App\Services\Notification\ChannelManager;
@@ -238,6 +239,33 @@ class CertumReviewTextAndTemplateTest extends TestCase
             $this->assertStringContainsString($sentence, $rendered);
             $this->assertStringContainsString('href="https://manager.example/order/details/123?x=&quot;&amp;y=1">查看订单详情</a>', $rendered);
         }
+    }
+
+    public static function reviewSiteUrls(): array
+    {
+        return [
+            ['https://shop.example.com/', 'https://shop.example.com/user'],
+            ['https://shop.example.com/user', 'https://shop.example.com/user'],
+            ['https://shop.example.com/portal/user/', 'https://shop.example.com/portal/user'],
+            ['/', '/user'],
+            ['javascript:alert(1)', '/user'],
+        ];
+    }
+
+    #[DataProvider('reviewSiteUrls')]
+    public function test_review_mail_links_to_member_order_details(string $siteUrl, string $memberUrl): void
+    {
+        $this->seed(CertumReviewNotificationTemplateSeeder::class);
+        Cache::put('setting:group_name:site', ['url' => $siteUrl], 60);
+        $order = new Order;
+        $order->id = 42;
+        $payload = app(CertumReviewNotificationBuilder::class)->build($order, [
+            'application_ref' => 'demo',
+            'customer_text' => '审核通过',
+        ], str_repeat('a', 64));
+
+        $template = NotificationTemplate::where('code', 'certum_materials_accepted')->firstOrFail();
+        $this->assertStringContainsString('href="'.$memberUrl.'/order/details/42"', $template->render($payload));
     }
 
     public function test_mail_templates_escape_untrusted_html_and_blade_syntax(): void

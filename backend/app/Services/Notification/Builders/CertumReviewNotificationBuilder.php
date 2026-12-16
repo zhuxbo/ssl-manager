@@ -29,6 +29,9 @@ final class CertumReviewNotificationBuilder
         if (! in_array($scheme, ['http', 'https'], true)) {
             $base = '';
         }
+        if (! str_ends_with((string) parse_url($base, PHP_URL_PATH), '/user')) {
+            $base .= '/user';
+        }
 
         return [
             'order_id' => (string) $order->id,
