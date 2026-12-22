@@ -96,22 +96,16 @@ load_config() {
 # ========================================
 ensure_tag() {
     local tag="$1"
-    local head_commit=$(git rev-parse HEAD)
-    local tag_commit=$(git rev-parse --verify "refs/tags/$tag" 2>/dev/null || echo "")
-
-    if [ -z "$tag_commit" ]; then
-        log_info "创建 tag: $tag"
-        git tag "$tag"
-        git push origin "$tag"
-    elif [ "$tag_commit" != "$head_commit" ]; then
-        log_warning "tag $tag 指向其他提交，更新到当前提交"
-        git tag -d "$tag"
-        git push origin ":refs/tags/$tag" 2>/dev/null || true
-        git tag "$tag"
-        git push origin "$tag"
-    else
-        log_info "tag $tag 已指向当前提交"
+    local ref="refs/tags/$tag" head_commit remote
+    head_commit=$(git rev-parse HEAD)
+    remote=$(git ls-remote --refs origin "$ref")
+    remote=${remote%%[[:space:]]*}
+    if [ "$remote" != "$head_commit" ]; then
+        log_info "同步 tag: $tag"
+        # 原地移动标签，避免删除 latest 关联的 Release 和附件。
+        git push --no-follow-tags --force-with-lease="$ref:$remote" origin "$head_commit:$ref"
     fi
+    git update-ref "$ref" "$head_commit"
 }
 
 # ========================================
@@ -260,7 +254,8 @@ verify_release_public() {
     parse_server "$server_str"
 
     log_info "校验公网发布地址: $SERVER_URL"
-    generate_public_release_verify_script "$SERVER_URL" "$version" "$channel" "$KEEP_VERSIONS" | python3
+    generate_public_release_verify_script "$SERVER_URL" "$version" "$channel" "$KEEP_VERSIONS" |
+        python3 - "$BUILD_DIR/temp/packages"
 }
 
 # ========================================
@@ -400,6 +395,7 @@ deploy_to_all() {
     local channel="$2"
     local packages_dir="$3"
     local target_server="$4"
+    local sync_only="$5"
 
     local success=0
     local failed=0
@@ -412,6 +408,12 @@ deploy_to_all() {
             continue
         fi
 
+        if [ "$sync_only" = true ]; then
+            verify_release_remote "$server" "$version" "$channel" &&
+                verify_release_public "$server" "$version" "$channel" || return 1
+            success=$((success + 1))
+            continue
+        fi
         if upload_to_server "$server" "$version" "$channel" "$packages_dir"; then
             success=$((success + 1))
         else
@@ -443,6 +445,7 @@ show_help() {
 选项:
   --test            测试所有服务器 SSH 连接
   --server NAME     只部署到指定服务器
+  --sync-only       仅重新验收正式版发布站并续传 Gitea / 同步 GitHub，不构建、上传到发布站或打标签
   --upload-only     只上传，跳过构建（仍执行完整发布流程，需版本号）
   --scripts-only    仅推送 install.sh / upgrade.sh 入口脚本（不发版、无需版本号）
   -h, --help        显示帮助
@@ -462,6 +465,7 @@ main() {
     local version=""
     local target_server=""
     local upload_only=false
+    local sync_only=false
     local test_only=false
     local scripts_only=false
 
@@ -475,6 +479,10 @@ main() {
             --server)
                 target_server="$2"
                 shift 2
+                ;;
+            --sync-only)
+                sync_only=true
+                shift
                 ;;
             --upload-only)
                 upload_only=true
@@ -499,6 +507,12 @@ main() {
                 ;;
         esac
     done
+
+    if [ "$sync_only" = true ] && { [ "$test_only" = true ] || [ "$upload_only" = true ] ||
+        [ "$scripts_only" = true ] || ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }; then
+        log_error "--sync-only 仅可单独用于正式版，可配合 --server"
+        exit 1
+    fi
 
     print_release_banner "SSL Manager 远程发布脚本"
 
@@ -569,10 +583,11 @@ main() {
             exit 1
         fi
         # 确保 main 已与 origin/main 同步
-        git fetch origin main --quiet 2>/dev/null || true
+        git fetch --no-tags origin main --quiet
         local_head=$(git rev-parse HEAD)
-        local remote_head=$(git rev-parse origin/main 2>/dev/null || echo "")
-        if [ -n "$remote_head" ] && [ "$local_head" != "$remote_head" ]; then
+        local remote_head
+        remote_head=$(git rev-parse FETCH_HEAD)
+        if [ "$local_head" != "$remote_head" ]; then
             log_error "本地 main 与 origin/main 不一致，请先同步"
             log_info "  本地: $local_head"
             log_info "  远程: $remote_head"
@@ -580,9 +595,11 @@ main() {
         fi
         # 必须在任何 tag/远端发布变更之前验证当前 main 源码的完整 mutation 证据。
         verify_main_mutation_evidence "$version" || exit 1
-        # 打版本 tag + 同步 latest tag 到当前提交
-        ensure_tag "v$version"
-        ensure_tag "latest"
+        python3 "$SCRIPT_DIR/scripts/release_sync.py" preflight "$version" "$local_head" --github "$GITHUB_MAIN_PUSH_URL"
+        if [ "$sync_only" = false ]; then
+            ensure_tag "v$version"
+            ensure_tag "latest"
+        fi
     fi
 
     log_info "版本号: $version"
@@ -597,7 +614,7 @@ main() {
 
     # 构建
     local packages_dir="$BUILD_DIR/temp/packages"
-    if [ "$upload_only" = false ]; then
+    if [ "$upload_only" = false ] && [ "$sync_only" = false ]; then
         # 1. 容器化构建（生成 production-code）
         log_step "运行容器化构建..."
         if [ -f "$BUILD_DIR/build.sh" ]; then
@@ -627,18 +644,17 @@ main() {
 
     # 部署
     local result=0
-    deploy_to_all "$version" "$channel" "$packages_dir" "$target_server" || result=$?
+    deploy_to_all "$version" "$channel" "$packages_dir" "$target_server" "$sync_only" || result=$?
 
     echo ""
     if [ $result -eq 0 ]; then
         log_success "所有目标服务器均已通过远程与公网校验"
-        if [ "$channel" = "main" ] && [ -n "$GITHUB_MAIN_PUSH_URL" ]; then
-            log_step "同步正式版提交到 GitHub main..."
-            if ! git push --no-follow-tags "$GITHUB_MAIN_PUSH_URL" "$local_head:refs/heads/main"; then
-                log_error "发布站已通过验收，GitHub main 同步失败（发布提交: ${local_head}）"
+        if [ "$channel" = "main" ]; then
+            log_step "发布 Gitea 附件并同步已配置的 GitHub 仓库..."
+            if ! python3 "$SCRIPT_DIR/scripts/release_sync.py" publish "$version" "$local_head" --github "$GITHUB_MAIN_PUSH_URL"; then
+                log_error "发布站已通过验收，仓库同步未完成 ($local_head)。排查后使用 --sync-only $version 重试"
                 return 1
             fi
-            log_success "GitHub main 已同步"
         fi
         log_success "发布完成！"
     else

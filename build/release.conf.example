@@ -38,5 +38,6 @@ SSH_KEY="~/.ssh/release"
 # SSH 连接超时秒数（默认 10）
 # SSH_TIMEOUT=10
 
-# 正式版发布站验收通过后，将发布提交同步到 GitHub main（留空则关闭）
+# 正式版发布站验收通过后，快进 GitHub dev 并通过 PR 合并到 main（留空则关闭）
+# 使用已登录的 gh 等待 PR 和 main 检查，保留 GitHub 分支保护
 # GITHUB_MAIN_PUSH_URL="git@github.com:zhuxbo/ssl-manager.git"
