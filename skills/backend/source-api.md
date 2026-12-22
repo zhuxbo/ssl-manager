@@ -19,14 +19,16 @@ description: Source API 接入 - 新增上游来源的开发指南。修改 Orde
 
 ## DNS 验证记录
 
-单域名产品取 `product.total_max == 1`。Certum 单域名可能同时返回根域和赠送的 www，SAN 条数不能用来判断产品类型。
+非 ACME 的 SSL 产品按验证方式选择主机，所有 CA、品牌、单域名和多域名产品使用同一规则。前缀仍按 CA 和挑战确定。下表以注册根域 `example.com` 为例，列出验证前缀后的域名。
 
-| 产品与方式                          | 必查主机                                                               |
-| ----------------------------------- | ---------------------------------------------------------------------- |
-| 非 Certum 单域名，TXT、CNAME 或委托 | 裸根域和直属 `www` 查注册根域对应前缀，其他子域与子域通配符查自身主机  |
-| Certum 单域名直接 TXT               | 裸根域和直属 `www` 查根域的 `_certum`，其他子域与子域通配符查自身主机  |
-| Certum 单域名包含直属 www，委托     | `_certum` 和 `_certum.www` 各自的 CNAME 及冻结目标的 TXT（不回落根域） |
-| 多域名产品，所有 CA                 | 每条 SAN 自身的验证主机，www 也逐条检查；通配符查询时去掉 `*.`         |
+| 证书域名                                          | TXT 或直接 CNAME | 委托 CNAME            |
+| ------------------------------------------------- | ---------------- | --------------------- |
+| `example.com`、`www.example.com`、`*.example.com` | `example.com`    | `example.com`         |
+| `api.example.com`                                 | `example.com`    | `api.example.com`     |
+| `a.api.example.com`                               | `example.com`    | `a.api.example.com`   |
+| `www.api.example.com`                             | `example.com`    | `www.api.example.com` |
+| `*.api.example.com`                               | `example.com`    | `api.example.com`     |
+| `*.www.example.com`                               | `example.com`    | `www.example.com`     |
 
 Gateway 的逐域 host 可能是历史裸前缀、根域相对记录或 FQDN。主机写法变化而实际查询主机相同时保留原绑定。TXT 值区分大小写，CNAME 目标按域名比较；委托 CNAME 支持最多 8 跳链路追踪且不阻塞验证，前端检测弹窗在多跳时展示解析提示。DNS 检测从 `/api/dns/query` 读取原始记录，逐项验证；订单级验证方式相同，各 SAN 的 token 仍可能不同。
 

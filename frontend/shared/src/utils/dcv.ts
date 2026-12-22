@@ -126,24 +126,10 @@ export function normalizeDnsName(name: string): string {
 
 type RootDomain = (domain: string) => string | null;
 
-/**
- * 单域名回落策略：
- * - 非 Certum 品牌（TXT/CNAME/委托）与 Certum 直接 TXT 的直属 www 回落根域；
- * - Certum 单域名委托的 www 不回落根域（需同时配置根域与 www 两条 CNAME）；
- * - 其余普通子域、通配符（去 *.）及多域名产品均按实际域名精确绑定。
- */
-function validationZone(
-  name: string,
-  root: string,
-  single: boolean,
-  ca: string | undefined,
-  method: string
-) {
-  return single &&
-    name === `www.${root}` &&
-    (ca?.toLowerCase() !== "certum" || method === "txt")
-    ? root
-    : name.replace(/^\*\./, "");
+/** 委托仅回落直属 www，通配符只去掉星号。 */
+function validationZone(name: string, root: string, delegated: boolean) {
+  if (!delegated || name === `www.${root}`) return root;
+  return name.replace(/^\*\./, "");
 }
 
 export type DnsRecord = {
@@ -155,11 +141,16 @@ export type DnsRecord = {
 };
 
 export function dcvDnsRecord(
-  item: { domain: string; host?: string; method?: string; value?: string },
+  item: {
+    domain: string;
+    host?: string;
+    method?: string;
+    value?: string;
+    delegated?: boolean;
+  },
   template: { host?: string; value?: string } | undefined,
   getRootDomain: RootDomain,
-  ca?: string,
-  single = false
+  ca?: string
 ): DnsRecord | undefined {
   const method = item.method?.toLowerCase();
   if (method !== "txt" && method !== "cname") return;
@@ -175,7 +166,7 @@ export function dcvDnsRecord(
     return;
 
   const certum = ca?.toLowerCase() === "certum";
-  const required = validationZone(name, zone, single, ca, method);
+  const required = validationZone(name, zone, !!item.delegated);
   let owner = required;
   if (certum) {
     owner = `_certum.${required}`;
@@ -235,7 +226,6 @@ export function orderDcvRows(
   const method = (dcv?.method || snapshots[0]?.method || "").toLowerCase();
   if (!dcv?.is_delegate && !["txt", "cname"].includes(method)) return snapshots;
   const ca = (dcv?.ca || product?.ca || "").toLowerCase();
-  const single = Number(product?.total_max) === 1;
   const delegated = !!dcv?.is_delegate;
   const names = (cert?.alternative_names || cert?.common_name || "")
     .split(",")
@@ -244,38 +234,30 @@ export function orderDcvRows(
   if (!names.length)
     names.push(...snapshots.map(item => item.domain).filter(Boolean));
 
-  const identity = (name: string) => {
+  const zoneFor = (name: string) => {
     const domain = normalizeDnsName(name);
-    if (!single) return domain;
     const ownerDomain = domain.replace(/^\*\./, "");
     const root = normalizeDnsName(getRootDomain(ownerDomain) || ownerDomain);
-    return validationZone(
-      domain,
-      root,
-      single,
-      ca,
-      delegated ? "delegation" : method
-    );
+    return validationZone(domain, root, delegated);
   };
-  const required = new Map(names.map(name => [identity(name), name]));
-  if (delegated && single && ca === "certum") {
-    for (const name of names) {
-      const domain = normalizeDnsName(name);
-      const root = normalizeDnsName(getRootDomain(domain) || "");
-      if (root && domain === `www.${root}` && !required.has(root)) {
-        required.set(root, root);
-      }
-    }
-  }
-  const items = snapshots.filter(
-    item => item.domain && required.has(identity(item.domain))
+  // 验证主机相同也要逐域核对。只有唯一 SAN 可用验证域代替原名。
+  const initial = !delegated && !snapshots.length;
+  const required = new Map(
+    names.map(name => [initial ? zoneFor(name) : normalizeDnsName(name), name])
   );
-  const present = new Set(items.map(item => identity(item.domain)));
-  // 尚未收到逐域快照的单域订单可使用唯一主机的订单级 DNS 挑战。
+  const onlyName = required.size === 1 ? names[0] : undefined;
+  const alias = onlyName && zoneFor(onlyName);
+  const items = snapshots
+    .map(item =>
+      onlyName && item.domain && normalizeDnsName(item.domain) === alias
+        ? { ...item, domain: onlyName }
+        : item
+    )
+    .filter(item => item.domain && required.has(normalizeDnsName(item.domain)));
+  const present = new Set(items.map(item => normalizeDnsName(item.domain)));
+  // 尚未收到逐域快照时，只能使用唯一主机的订单级 DNS 挑战。
   const initialValue =
-    single && !delegated && !snapshots.length && required.size === 1
-      ? (dcv?.dns?.value ?? "")
-      : "";
+    initial && required.size === 1 ? (dcv?.dns?.value ?? "") : "";
   const missing = [...required]
     .filter(([key]) => !present.has(key))
     .map(([, domain]) => ({
@@ -297,8 +279,7 @@ export function orderDcvRows(
         { ...item, method, value },
         template,
         getRootDomain,
-        ca,
-        single
+        ca
       );
       return {
         ...item,
@@ -307,8 +288,7 @@ export function orderDcvRows(
         record
       };
     }
-    const domain = normalizeDnsName(item.domain.replace(/^\*\./, ""));
-    const zone = single ? identity(item.domain) : domain;
+    const zone = zoneFor(item.domain);
     const bound =
       sameMethod &&
       item.is_delegate !== false &&
@@ -322,11 +302,16 @@ export function orderDcvRows(
           : "_dnsauth";
     const target = bound ? item.delegation_target || "" : "";
     const record = dcvDnsRecord(
-      { domain: item.domain, method: "cname", host: prefix, value: target },
+      {
+        domain: item.domain,
+        method: "cname",
+        host: prefix,
+        value: target,
+        delegated
+      },
       undefined,
       getRootDomain,
-      ca,
-      single
+      ca
     );
     return {
       ...item,

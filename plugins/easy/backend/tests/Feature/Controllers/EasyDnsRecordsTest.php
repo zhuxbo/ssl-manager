@@ -34,15 +34,15 @@ function easyDnsOrder(string $ca, int $totalMax): array
 
 test('简易申请返回绑定到订单产品和冻结目标的全部 DNS 记录', function () {
     [$cert, $params, $user] = easyDnsOrder('digicert', 1);
+    $bound = CnameDelegation::create([
+        'user_id' => $user->id, 'zone' => 'example.com', 'prefix' => '_certum',
+        'label' => md5('example.com'), 'proxy_domain' => 'current.test',
+    ]);
     $items = [];
     foreach (['example.com', 'www.example.com'] as $index => $domain) {
-        $bound = CnameDelegation::create([
-            'user_id' => $user->id, 'zone' => $domain, 'prefix' => '_certum',
-            'label' => md5($domain), 'proxy_domain' => 'current.test',
-        ]);
         $items[] = [
             'domain' => $domain, 'method' => 'txt', 'value' => "Token$index",
-            'delegation_id' => $bound->id, 'delegation_zone' => $domain,
+            'delegation_id' => $bound->id, 'delegation_zone' => $bound->zone,
             'delegation_target' => "$bound->label.frozen.test",
         ];
     }
@@ -55,16 +55,16 @@ test('简易申请返回绑定到订单产品和冻结目标的全部 DNS 记录
         ->assertOk()->assertJsonPath('code', 1)->json('data.dns_records');
 
     $records = $check();
-    expect(array_column($records, 'host'))->toBe(['_certum', '_certum.www'])
+    expect(array_column($records, 'host'))->toBe(['_certum', '_certum'])
         ->and(array_column($records, 'value'))->toBe(['Token0', 'Token1'])
         ->and(array_column($records, 'delegation_target'))->toBe(array_column($items, 'delegation_target'));
 
-    $items[1]['delegation_id'] = $items[0]['delegation_id'];
+    $items[1]['delegation_zone'] = 'www.example.com';
     $cert->update(['validation' => $items]);
     expect($check()[1]['delegation_target'])->toBe('');
     $cert->update(['validation' => [$items[0]]]);
     $missing = $check()[1];
-    expect($missing['owner'])->toBe('_certum.www.example.com')
+    expect($missing['owner'])->toBe('_certum.example.com')
         ->and($missing['delegation_target'])->toBe('')
         ->and($missing['value'])->toBe('');
 
@@ -72,7 +72,7 @@ test('简易申请返回绑定到订单产品和冻结目标的全部 DNS 记录
     expect(array_column($check(), 'owner'))->toBe(['_certum.example.com']);
 });
 
-test('简易申请按产品容量计算普通 DNS 主机并保留逐域验证值', function (string $ca, int $max, string $method, array $expected) {
+test('简易申请统一计算普通 DNS 主机并保留逐域验证值', function (string $ca, int $max, string $method, array $expected) {
     [$cert, $params] = easyDnsOrder($ca, $max);
     $prefix = $ca === 'certum' ? '_certum' : '_token';
     $cert->update([
@@ -90,33 +90,49 @@ test('简易申请按产品容量计算普通 DNS 主机并保留逐域验证值
         ->and(array_column($records, 'direct_txt'))->toBe([false, false]);
 })->with([
     ['sectigo', 1, 'cname', ['_token.example.com', '_token.example.com']],
-    ['sectigo', 5, 'cname', ['_token.example.com', '_token.www.example.com']],
+    ['sectigo', 5, 'cname', ['_token.example.com', '_token.example.com']],
     ['certum', 1, 'txt', ['_certum.example.com', '_certum.example.com']],
-    ['certum', 1, 'cname', ['_certum.example.com', '_certum.www.example.com']],
-    ['certum', 5, 'txt', ['_certum.example.com', '_certum.www.example.com']],
+    ['certum', 1, 'cname', ['_certum.example.com', '_certum.example.com']],
+    ['certum', 5, 'txt', ['_certum.example.com', '_certum.example.com']],
 ]);
 
-test('简易申请非 Certum 单域名普通子域保留子域主机，不回落根域', function (bool $delegate) {
+test('简易申请尚无逐域快照时按唯一主机展示直接验证模板', function (int $max) {
+    [$cert, $params] = easyDnsOrder('digicert', $max);
+    $cert->update([
+        'alternative_names' => 'api.example.co.uk,www.example.co.uk',
+        'dcv' => ['method' => 'txt', 'dns' => ['host' => '_dnsauth', 'value' => 'Initial']],
+        'validation' => [],
+    ]);
+    $records = $this->postJson('/api/easy/check', $params)->assertOk()->json('data.dns_records');
+    expect(array_column($records, 'owner'))->toBe(['_dnsauth.example.co.uk'])
+        ->and(array_column($records, 'value'))->toBe(['Initial']);
+})->with([1, 5]);
+
+test('简易申请普通子域仅委托保留子域主机', function (bool $delegate, string $domain, string $zone, string $host) {
     [$cert, $params, $user] = easyDnsOrder('sectigo', 1);
     $bound = CnameDelegation::create([
-        'user_id' => $user->id, 'zone' => 'app.example.com', 'prefix' => '_pki-validation',
-        'label' => md5('app.example.com'), 'proxy_domain' => 'current.test',
+        'user_id' => $user->id, 'zone' => $zone, 'prefix' => '_pki-validation',
+        'label' => md5($zone), 'proxy_domain' => 'current.test',
     ]);
     $cert->update([
-        'status' => 'processing', 'alternative_names' => 'app.example.com',
+        'status' => 'processing', 'alternative_names' => $domain,
         'dcv' => ['method' => 'txt', 'ca' => 'sectigo', 'is_delegate' => $delegate, 'dns' => ['host' => '_pki-validation']],
         'validation' => [[
-            'domain' => 'app.example.com', 'method' => 'txt', 'host' => '_pki-validation', 'value' => 'Tok',
-            'delegation_id' => $bound->id, 'delegation_zone' => 'app.example.com',
+            'domain' => $domain, 'method' => 'txt', 'host' => '_pki-validation', 'value' => 'Tok',
+            'delegation_id' => $bound->id, 'delegation_zone' => $zone,
             'delegation_target' => "$bound->label.frozen.test",
         ]],
     ]);
     $records = $this->postJson('/api/easy/check', $params)->assertOk()->json('data.dns_records');
     expect($records)->toHaveCount(1)
-        ->and($records[0]['owner'])->toBe('_pki-validation.app.example.com')
-        ->and($records[0]['host'])->toBe('_pki-validation.app')
+        ->and($records[0]['owner'])->toBe($delegate ? '_pki-validation.'.$zone : '_pki-validation.example.com')
+        ->and($records[0]['host'])->toBe($delegate ? $host : '_pki-validation')
         ->and($records[0]['delegation_target'])->toBe($delegate ? "$bound->label.frozen.test" : '');
-})->with([true, false]);
+})->with([true, false])->with([
+    ['app.example.com', 'app.example.com', '_pki-validation.app'],
+    ['www.app.example.com', 'www.app.example.com', '_pki-validation.www.app'],
+    ['*.app.example.com', 'app.example.com', '_pki-validation.app'],
+]);
 
 test('多域根和通配符虽然主机相同，缺少其中一个 SAN 不能借用另一条挑战', function (bool $delegate) {
     [$cert, $params] = easyDnsOrder('certum', 5);

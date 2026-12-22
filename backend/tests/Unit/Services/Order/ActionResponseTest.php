@@ -645,7 +645,7 @@ test('updateDCV processing 委托方法对上游转 txt 并创建委托任务', 
         ->and(Task::where('order_id', $order->id)->where('action', 'delegation')->count())->toBe(1);
 });
 
-test('updateDCV 单域 Certum 转委托返回两条独立绑定并冻结当前代理域', function (string $status) {
+test('updateDCV 单域 Certum 转委托共用根域绑定并冻结当前代理域', function (string $status) {
     [$order, $cert, , $user] = orderMutationFixture($status, [], [
         'common_name' => 'example.com',
         'alternative_names' => 'example.com,www.example.com',
@@ -670,7 +670,7 @@ test('updateDCV 单域 Certum 转委托返回两条独立绑定并冻结当前�
 
     $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'delegation'));
     $rows = array_column($response['data']['validation'], null, 'domain');
-    $www = CnameDelegation::where('user_id', $user->id)->where('zone', 'www.example.com')->where('prefix', '_certum')->sole();
+    $this->assertDatabaseMissing('cname_delegations', ['user_id' => $user->id, 'zone' => 'www.example.com', 'prefix' => '_certum']);
     $cert->refresh();
     expect($response['data']['dcv'])->toEqual($status === 'processing' ? $apiDcv : ['method' => 'txt', 'ca' => 'certum', 'is_delegate' => true])
         ->and($response['data']['validation'])->toEqual($cert->validation)
@@ -678,11 +678,10 @@ test('updateDCV 单域 Certum 转委托返回两条独立绑定并冻结当前�
         ->and(array_keys($rows))->toBe(['example.com', 'www.example.com'])
         ->and($oldRoot->fresh()->proxy_domain)->toBe('legacy.example.net')
         ->and($rows['example.com']['delegation_valid'])->toBeFalse();
-    foreach ([$oldRoot, $www] as $binding) {
-        $row = $rows[$binding->zone];
-        expect($row['delegation_id'])->toBe($binding->id)
-            ->and($row['delegation_zone'])->toBe($binding->zone)
-            ->and($row['delegation_target'])->toBe($binding->label.'.proxy.example.com')
+    foreach ($rows as $row) {
+        expect($row['delegation_id'])->toBe($oldRoot->id)
+            ->and($row['delegation_zone'])->toBe($oldRoot->zone)
+            ->and($row['delegation_target'])->toBe($oldRoot->label.'.proxy.example.com')
             ->and($row['value'] ?? null)->toBe($status === 'processing' ? 'NewToken' : null)
             ->and($row)->not->toHaveKey('verified');
     }
@@ -910,9 +909,10 @@ test('commit 单域 Certum 只收到 www 挑战时返回本地补齐的根域绑
         ->and($rows)->toHaveCount(2)
         ->and($rows['www.example.com']['value'])->toBe('SharedToken')
         ->and($rows['example.com']['value'])->toBe('SharedToken')
-        ->and($rows['www.example.com']['delegation_id'])->not->toBe($rows['example.com']['delegation_id']);
-    foreach ($rows as $domain => $row) {
-        $bound = CnameDelegation::where('user_id', $order->user_id)->where('zone', $domain)->where('prefix', '_certum')->sole();
+        ->and($rows['www.example.com']['delegation_id'])->toBe($rows['example.com']['delegation_id']);
+    $bound = CnameDelegation::where('user_id', $order->user_id)->where('prefix', '_certum')->sole();
+    expect($bound->zone)->toBe('example.com');
+    foreach ($rows as $row) {
         expect($row['delegation_id'])->toBe($bound->id)
             ->and($row['delegation_target'])->toBe($bound->target_fqdn);
     }
@@ -1285,7 +1285,7 @@ test('orderValidation 在 auto 与 deploy 渠道沿用根域原代理域，手�
     'web' => ['web', 'proxy.example.com'],
 ]);
 
-test('updateDCV processing 按产品容量区分单域名与多域名 www 本地验证主机', function (int|string $totalMax, bool $expectsRootHost) {
+test('updateDCV processing 单域名与多域名 www 共用根域验证规则', function (int|string $totalMax) {
     $group = SettingGroup::firstOrCreate(['name' => 'site'], ['title' => 'Site', 'weight' => 1]);
     Setting::updateOrCreate(['group_id' => $group->id, 'key' => 'sectigoDcv'], ['type' => 'boolean', 'value' => true, 'weight' => 0]);
     Setting::clearGroupCache($group->id);
@@ -1305,10 +1305,29 @@ test('updateDCV processing 按产品容量区分单域名与多域名 www 本地
 
     $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'cname'));
     $prefix = $response['data']['dcv']['dns']['host'];
-    expect($response['data']['validation'][0]['host'])->toBe($expectsRootHost ? $prefix : $prefix.'.www');
+    expect($response['data']['validation'][0]['host'])->toBe($prefix);
 })->with([
-    'single int' => [1, true],
-    'single string' => ['1', true],
-    'multi two' => [2, false],
-    'zero max' => [0, false],
+    'single int' => [1],
+    'single string' => ['1'],
+    'multi two' => [2],
+    'zero max' => [0],
 ]);
+
+test('updateDCV 直接验证统一上游子域主机，返回与入库一致', function (string $method, string $host) {
+    [$order, $cert] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'shop.example.co.uk',
+        'csr' => 'unused-csr',
+    ], ['ca' => 'digicert', 'total_max' => 5]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('updateDCV')->once()->with($order->id, $method)->andReturn([
+        'code' => 1, 'data' => [
+            'dcv' => ['method' => $method],
+            'validation' => [['domain' => 'shop.example.co.uk', 'host' => $host, 'value' => 'target.test']],
+        ],
+    ]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, $method));
+    expect($response['data']['validation'][0]['host'])->toBe('_token')
+        ->and($cert->fresh()->validation[0]['host'])->toBe('_token');
+})->with([['txt', '_token.shop'], ['cname', '_token.shop.example.co.uk.']]);

@@ -1080,3 +1080,36 @@ test('委托任务返回服务商安全错误且不标记写入成功', function
     }
     expect($cert->fresh()->validation[0]['auto_txt_written'] ?? false)->toBeFalse();
 });
+
+test('旧 www 委托归并时自动写入沿用同单根域冻结目标', function () {
+    configureAutoDcvProxyDomain('old.example.net');
+    configureAutoDcvProxyDomain('new.example.net');
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'certum', 'total_max' => 5]));
+    $root = $this->createTestDelegation($user, ['prefix' => '_certum', 'proxy_domain' => 'new.example.net']);
+    $www = $this->createTestDelegation($user, ['prefix' => '_certum', 'zone' => 'www.example.com', 'proxy_domain' => 'new.example.net']);
+    $frozen = $root->label.'.old.example.net';
+    $cert = $this->createTestCert($order, [
+        'alternative_names' => 'www.example.com,example.com',
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'certum'],
+        'validation' => [
+            [
+                'domain' => 'www.example.com', 'host' => '_certum.www', 'value' => 'WwwToken',
+                'delegation_id' => $www->id, 'delegation_target' => $www->target_fqdn, 'auto_txt_written' => true,
+            ],
+            [
+                'domain' => 'example.com', 'host' => '_certum', 'value' => 'RootToken',
+                'delegation_id' => $root->id, 'delegation_target' => $frozen, 'auto_txt_written' => true,
+            ],
+        ],
+    ]);
+
+    $dns = Mockery::mock(DelegationDnsService::class);
+    $dns->shouldReceive('setTxtByLabel')->once()->with('old.example.net', $root->label, ['WwwToken'])->andReturnTrue();
+    (new ReflectionProperty($this->service, 'dnsService'))->setValue($this->service, $dns);
+    expect($this->service->handleOrder($order->fresh()))->toBeTrue()
+        ->and($cert->fresh()->validation[0])->toMatchArray([
+            'host' => '_certum', 'delegation_id' => $root->id, 'delegation_zone' => 'example.com',
+            'delegation_target' => $frozen, 'auto_txt_written' => true,
+        ]);
+});

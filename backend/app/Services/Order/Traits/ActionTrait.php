@@ -813,6 +813,16 @@ trait ActionTrait
             $indexed[$domain] = $item;
         }
 
+        // 根域和直属 www 的共享挑战轮换时，只补上游省略的值，绝不覆盖显式返回的独立 token。
+        if (! empty($certDcv['is_delegate'])) {
+            $tokens = [];
+            foreach ($apiValidation as $row) {
+                if (isset($row['value']) && strtolower($row['method'] ?? $apiDcv['method'] ?? 'txt') === 'txt') {
+                    $tokens[DnsHost::normalize($row['domain'] ?? '')] = $row['value'];
+                }
+            }
+        }
+
         foreach ($apiValidation as &$item) {
             // 委托与自动写入状态只由本地管理，不接受上游注入或覆盖。
             foreach ($localOnlyKeys as $key) {
@@ -825,6 +835,15 @@ trait ActionTrait
             $item['method'] ??= $apiDcv['method'] ?? ($previousMethod ?: 'admin');
             $method = strtolower($item['method']);
             $sameMethod = $previousMethod === '' || strtolower($previousMethod) === $method;
+            if (! empty($tokens) && $method === 'txt' && ! isset($item['value']) && isset($previous['value'])) {
+                $name = DnsHost::normalize($domain);
+                $root = DnsHost::normalize(DomainUtil::getRootDomain($name));
+                $sibling = $name === $root ? 'www.'.$root : $root;
+                if (($name === $root || $name === 'www.'.$root) && isset($tokens[$sibling])
+                    && ($indexed[$sibling]['value'] ?? null) === $previous['value']) {
+                    $item['value'] = $tokens[$sibling];
+                }
+            }
             if ($certValidation !== [] && $previous === [] && $method === 'txt' && ! empty($certDcv['is_delegate'])) {
                 $item['is_delegate'] = false;
             }
@@ -852,18 +871,17 @@ trait ActionTrait
                     $previousOwner = empty($previous['host'])
                         ? DnsHost::fromTemplate($certDcv['dns']['host'] ?? '', $domain)
                         : DnsHost::owner($previous['host'], $previous['delegation_zone'] ?? $domain, legacyBare: true);
-                    $zone = DnsHost::validationZone($domain, $ca, $singleDomain, ! empty($certDcv['is_delegate']) ? 'delegation' : $method);
+                    $delegated = ! empty($certDcv['is_delegate']) || ! empty($previous['delegation_id']);
+                    $zone = DnsHost::validationZone($domain, $ca, $singleDomain, $delegated ? 'delegation' : $method);
                     $newOwner = DnsHost::owner($item['host'], $zone, legacyBare: true);
-                    if ($singleDomain && strtolower($ca) !== 'certum') {
-                        $previousOwner = DnsHost::validationOwner($previousOwner, $domain, $ca, true, $method) ?: $previousOwner;
-                        $newOwner = DnsHost::validationOwner($newOwner, $domain, $ca, true, $method) ?: $newOwner;
-                    } elseif ($singleDomain && $method === 'txt' && ! empty($certDcv['is_delegate'])) {
-                        $root = DnsHost::validationZone($domain, $ca, true, 'txt');
-                        // Gateway 返回根域 TXT，Manager 的 www CNAME 仍保留原委托。
-                        if ($zone === 'www.'.$root && DnsHost::owner($item['host'], $domain) === '_certum.'.$root
-                            && $previousOwner === '_certum.'.$zone) {
-                            $newOwner = $previousOwner;
-                        }
+                    // 委托只兼容旧的 www 全名写法，不把其他父域误认成当前委托。
+                    $san = DnsHost::normalize($domain);
+                    if ($delegated && $san === 'www.'.$zone) {
+                        $previousOwner = str_ends_with($previousOwner, '.'.$san) ? substr($previousOwner, 0, -strlen($san)).$zone : $previousOwner;
+                        $newOwner = str_ends_with($newOwner, '.'.$san) ? substr($newOwner, 0, -strlen($san)).$zone : $newOwner;
+                    } elseif (! $delegated && $zone !== $san) {
+                        $previousOwner = DnsHost::validationOwner($previousOwner, $domain, '', $singleDomain, $method) ?: $previousOwner;
+                        $newOwner = DnsHost::validationOwner($newOwner, $domain, '', $singleDomain, $method) ?: $newOwner;
                     }
                     $ownerChanged = $previousOwner !== '' && $newOwner !== $previousOwner;
                 }

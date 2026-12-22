@@ -22,19 +22,19 @@ final class DnsValidation
         if ($delegated) {
             $validation = CnameDelegationService::filterValidationForOrder($validation, $domains, $ca, $single);
         }
-        $names = array_filter(explode(',', $domains));
-        if ($single && $delegated) {
-            $names = CnameDelegationService::requiredZones($domains, $ca, true);
-        } elseif ($single) {
-            $names = array_map(fn (string $name): string => DnsHost::validationZone($name, $ca, true, $orderMethod), $names);
-        }
-        // 多域产品保留 SAN 原名。通配符和根域能查同一主机，但可有两条独立挑战。
-        $missing = array_fill_keys(array_map(DnsHost::normalize(...), $names), true);
+        // 共用主机不代表共用挑战。只有唯一 SAN 才能以其验证域代替原名。
+        $names = array_filter(array_map(DnsHost::normalize(...), explode(',', $domains)));
+        $missing = array_fill_keys($names, true);
+        $onlyName = count($missing) === 1 ? array_key_first($missing) : null;
+        $alias = $onlyName ? DnsHost::validationZone($onlyName, $ca, $single, $delegated ? 'delegation' : $orderMethod) : null;
         $templateValue = count($missing) === 1 ? ($dcv['dns']['value'] ?? '') : '';
         $records = [];
         foreach ($validation as $item) {
             $method = strtolower($item['method'] ?? $orderMethod);
             $domain = $item['domain'] ?? '';
+            if (DnsHost::normalize($domain) === $alias) {
+                $domain = $onlyName;
+            }
             $token = $item['value'] ?? $templateValue;
             if ($method !== $orderMethod || ! in_array($method, ['txt', 'cname'], true) || $token === '' || $domain === '') {
                 return self::incomplete();
@@ -50,14 +50,13 @@ final class DnsValidation
                 $records[] = [DnsHost::normalize($prefix.'.'.$zone), 'CNAME', $target, true, true];
                 $records[] = [$target, 'TXT', $token, true, false];
             } else {
-                $zone = DnsHost::validationZone($domain, $ca, $single, $method);
                 $host = DnsHost::validationOwner($item['host'] ?? $dcv['dns']['host'] ?? '', $domain, $ca, $single, $method);
                 if ($host === '') {
                     return self::incomplete();
                 }
                 $records[] = [$host, strtoupper($method), $token, $method === 'cname', false];
             }
-            unset($missing[$single ? $zone : DnsHost::normalize($domain)]);
+            unset($missing[DnsHost::normalize($domain)]);
         }
 
         if (! $records || $missing) {

@@ -160,9 +160,9 @@ test("Certum DNS 记录按逐域 owner、类型和值生成查询和复制数据
       "certum"
     ),
     {
-      owner: "_certum.api.example.co.uk",
+      owner: "_certum.example.co.uk",
       zone: "example.co.uk",
-      host: "_certum.api",
+      host: "_certum",
       type: "TXT",
       value: "New"
     }
@@ -180,9 +180,9 @@ test("Certum DNS 记录按逐域 owner、类型和值生成查询和复制数据
       "certum"
     ),
     {
-      owner: "_certum.api.example.co.uk",
+      owner: "_certum.example.co.uk",
       zone: "example.co.uk",
-      host: "_certum.api",
+      host: "_certum",
       type: "CNAME",
       value: "Token.certum.pl"
     }
@@ -198,7 +198,7 @@ test("Certum DNS 记录按逐域 owner、类型和值生成查询和复制数据
   );
   assert.equal(
     dcvDnsRecord({ domain, method: "txt" }, undefined, root, "certum")?.owner,
-    "_certum.api.example.co.uk"
+    "_certum.example.co.uk"
   );
 });
 
@@ -245,7 +245,12 @@ test("Certum 只查当前子域的 CNAME，共享目标有 TXT 也不会替代 C
     return { code: 1, data: { records } };
   });
   const record = dcvDnsRecord(
-    { domain: "shop.example.com", host: "_certum.example.com", method: "txt" },
+    {
+      domain: "shop.example.com",
+      host: "_certum.example.com",
+      method: "cname",
+      delegated: true
+    },
     undefined,
     () => "example.com",
     "certum"
@@ -301,7 +306,7 @@ test("浏览器编码星号时，通配域名仍能生成 TXT 记录", t => {
         record.type,
         record.value
       ]),
-      [[`_certum.${base}`, "TXT", "MiXeD"]]
+      [[`_certum.${apex}`, "TXT", "MiXeD"]]
     );
   }
 });
@@ -328,7 +333,7 @@ const delegation = (
   validation
 });
 
-test("单域产品查询根域，多域产品即使只有一条 SAN 也精确查询", () => {
+test("单域名和多域名产品直接 TXT 和 CNAME 都回落根域", () => {
   for (const host of [
     "_token",
     "_token.www",
@@ -342,26 +347,20 @@ test("单域产品查询根域，多域产品即使只有一条 SAN 也精确查
     };
     for (const total of [1, 5]) {
       const rows = orderDcvRows(cert, product("digicert", total), root);
-      assert.equal(
-        rows[0].record?.owner,
-        total === 1 ? "_token.example.com" : "_token.www.example.com"
-      );
-      assert.equal(rows[0].record?.host, total === 1 ? "_token" : "_token.www");
+      assert.equal(rows[0].record?.owner, "_token.example.com");
+      assert.equal(rows[0].record?.host, "_token");
     }
   }
-  for (const total of [1, 4]) {
-    const record = dcvDnsRecord(
-      { domain: www, method: "txt", host: "@", value: "Txt" },
-      {},
-      root,
-      "digicert",
-      total === 1
-    );
-    assert.equal(record?.owner, total === 1 ? apex : www);
-  }
+  const record = dcvDnsRecord(
+    { domain: www, method: "txt", host: "@", value: "Txt" },
+    {},
+    root,
+    "digicert"
+  );
+  assert.equal(record?.owner, apex);
 });
 
-test("Certum 单域 www 的 TXT 查询根域，普通 CNAME 保留 www", async () => {
+test("Certum 各层子域 TXT 和直接 CNAME 都查询根域", async () => {
   const cert = {
     alternative_names: www,
     dcv: { method: "txt" },
@@ -382,10 +381,7 @@ test("Certum 单域 www 的 TXT 查询根域，普通 CNAME 保留 www", async (
       product("certum", 1),
       root
     );
-    assert.equal(
-      rows[0].record?.owner,
-      `_certum.${domain.replace(/^\*\./, "")}`
-    );
+    assert.equal(rows[0].record?.owner, "_certum.example.com");
   }
   for (const total of [1, 5]) {
     const cname = {
@@ -395,79 +391,69 @@ test("Certum 单域 www 的 TXT 查询根域，普通 CNAME 保留 www", async (
     };
     assert.equal(
       orderDcvRows(cname, product("certum", total), root)[0].record?.owner,
-      "_certum.www.example.com"
+      "_certum.example.com"
     );
   }
 });
 
-test("Certum 单域根域和 www 分别检测绑定、目标与各自 token", async () => {
-  const cert = delegation(www, [binding(www, 2), binding(apex, 1)]);
-  const rows = orderDcvRows(cert, product("other", 1), root);
-  assert.equal(rows.length, 2);
-  const records = orderDnsRecords(rows);
-  assert.deepEqual(
-    records.map(r => r.owner),
-    ["_certum.www.example.com", "_certum.example.com"]
-  );
-  const text = formatDnsRecords(records);
-  assert.match(
-    text,
-    /主机记录：_certum.www\n解析类型：CNAME\n记录值：id2.proxy.test/
-  );
-  assert.match(
-    text,
-    /主机记录：_certum\n解析类型：CNAME\n记录值：id1.proxy.test/
-  );
-  const called = new Set();
-  const query = cachedDcvDnsQuery([], async (_url, { type, domain }) => {
-    called.add(`${domain}/${type}`);
-    const cname = records.find(r => r.owner === domain);
-    const value =
-      type === "CNAME"
-        ? cname?.value
-        : domain === "id2.proxy.test"
-          ? "Wrong"
+test("根域和 www 共用委托，复制去重且每条 TXT 都要匹配", async () => {
+  const cert = delegation(`${apex},${www}`, [
+    { ...binding(www, 1), delegation_zone: apex, value: "Token2" },
+    binding(apex, 1)
+  ]);
+  for (const total of [1, 5]) {
+    const rows = orderDcvRows(cert, product("other", total), root);
+    assert.equal(rows.length, 2);
+    const records = orderDnsRecords(rows);
+    assert.deepEqual(
+      records.map(r => r.owner),
+      ["_certum.example.com"]
+    );
+    assert.match(
+      formatDnsRecords(records),
+      /主机记录：_certum\n解析类型：CNAME\n记录值：id1.proxy.test/
+    );
+    const called = new Set();
+    const query = cachedDcvDnsQuery([], async (_url, { type, domain }) => {
+      called.add(`${domain}/${type}`);
+      const value =
+        type === "CNAME"
+          ? "id1.proxy.test"
           : domain === "id1.proxy.test"
             ? "Token1"
             : "";
-    return {
-      code: 1,
-      data: { records: value ? [{ name: domain, type, value }] : [] }
-    };
-  });
-  const checked = await Promise.all(
-    rows.map(row => verifyOrderDnsRow(query, row))
-  );
-  assert.deepEqual(
-    checked.map(r => r.checked),
-    [false, true]
-  );
-  assert.equal(called.size, 6);
+      return {
+        code: 1,
+        data: { records: value ? [{ name: domain, type, value }] : [] }
+      };
+    });
+    const checked = await Promise.all(
+      rows.map(row => verifyOrderDnsRow(query, row))
+    );
+    assert.deepEqual(
+      checked.map(r => r.checked),
+      [false, true]
+    );
+    assert.equal(called.size, 3);
+  }
 });
 
-test("Certum 缺少 www 独立绑定、token 或历史共用根域时保留未就绪", async () => {
-  for (const validation of [
-    [binding(apex, 1)],
-    [binding(apex, 1), { ...binding(www, 1), delegation_zone: apex }],
-    [binding(apex, 1), { ...binding(www, 2), value: "" }]
+test("www 历史独立委托或缺少 token 时保留未就绪", async () => {
+  for (const item of [
+    binding(www, 2),
+    { ...binding(www, 1), delegation_zone: apex, value: "" }
   ]) {
-    const rows = orderDcvRows(
-      delegation(`${apex},${www}`, validation),
+    const [row] = orderDcvRows(
+      delegation(www, [item]),
       product("certum", 1),
       root
     );
-    const wwwRow = rows.find(r => r.domain === www)!;
-    assert.ok(wwwRow);
-    const query = cachedDcvDnsQuery([], async (_url, { domain, type }) => ({
+    assert.equal(row.record?.owner, "_certum.example.com");
+    const query = cachedDcvDnsQuery([], async () => ({
       code: 1,
-      data: {
-        records:
-          type === "CNAME"
-            ? [{ type, name: domain, value: "id2.proxy.test" }]
-            : []
-      }
+      data: { records: [] }
     }));
-    assert.notEqual((await verifyOrderDnsRow(query, wwwRow)).checked, true);
+    assert.notEqual((await verifyOrderDnsRow(query, row)).checked, true);
   }
 });
 
@@ -507,11 +493,11 @@ test("多域逐 SAN 保留各自的主机和值，缺 SAN 不会借用模板检�
       orderDnsRecords(rows).map(r => [r.owner, r.value]),
       [
         [`${prefix}.${apex}`, "First"],
-        [`${prefix}.${www}`, "Second"]
+        [`${prefix}.${apex}`, "Second"]
       ]
     );
     const missing = rows[2];
-    assert.equal(missing.record?.owner, `${prefix}.api.example.com`);
+    assert.equal(missing.record?.owner, `${prefix}.example.com`);
     assert.equal(
       (
         await verifyOrderDnsRow(
@@ -522,19 +508,22 @@ test("多域逐 SAN 保留各自的主机和值，缺 SAN 不会借用模板检�
       undefined
     );
     const delegated = {
-      ...delegation(`${apex},${www}`, [binding(apex, 1), binding(www, 2)]),
+      ...delegation(`${apex},${www}`, [
+        binding(apex, 1),
+        { ...binding(www, 1), delegation_zone: apex }
+      ]),
       dcv: { method: "txt", ca, is_delegate: true }
     };
     assert.deepEqual(
       orderDnsRecords(orderDcvRows(delegated, product(ca, 5), root)).map(
         r => r.owner
       ),
-      [`${prefix}.${apex}`, `${prefix}.${www}`]
+      [`${prefix}.${apex}`]
     );
   }
 });
 
-test("非 Certum 单域仅直属 www 回落根域，普通子域与子域通配符按精确主机绑定", () => {
+test("委托仅移除直属 www 或开头的星号，直接验证回落根域", () => {
   const wwwCert = {
     ...delegation(www, [{ ...binding(www, 1), delegation_zone: apex }]),
     dcv: { method: "txt", ca: "sectigo", is_delegate: true }
@@ -578,7 +567,7 @@ test("非 Certum 单域仅直属 www 回落根域，普通子域与子域通配�
   assert.equal(wildWwwRecord.owner, "_pki-validation.www.example.com");
   assert.equal(wildWwwRecord.host, "_pki-validation.www");
 
-  // 直接 TXT / CNAME 同样仅直属 www 回落根域
+  // 直接 TXT 也回落根域
   const directSub = {
     alternative_names: "shop.example.com",
     dcv: { method: "txt", dns: { host: "_pki-validation", value: "Tok" } },
@@ -586,12 +575,24 @@ test("非 Certum 单域仅直属 www 回落根域，普通子域与子域通配�
   };
   assert.equal(
     orderDcvRows(directSub, product("sectigo", 1), root)[0].record?.owner,
-    "_pki-validation.shop.example.com"
+    "_pki-validation.example.com"
   );
   assert.equal(
     orderDcvRows(directSub, product("sectigo", 1), root)[0].record?.host,
-    "_pki-validation.shop"
+    "_pki-validation"
   );
+});
+
+test("所有产品缺少 www 快照时均保留待就绪行", () => {
+  for (const total of [1, 5]) {
+    const cert = delegation(`${apex},${www}`, [binding(apex, 1)]);
+    const rows = orderDcvRows(cert, product("certum", total), root);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1].domain, www);
+    assert.equal(rows[1].value, "");
+    assert.equal(rows[1].delegation_target, "");
+    assert.equal(rows[1].record?.owner, "_certum.example.com");
+  }
 });
 
 test("多域通配符与根域共享 owner 时仍要求两条 SAN 快照和各自 token", () => {
@@ -639,7 +640,7 @@ test("TXT 匹配保留值的大小写和空白", async () => {
   assert.equal((await verify(" Token ")).checked, true);
 });
 
-test("单域非委托尚无快照时只显示和检测唯一主机的订单级挑战", async () => {
+test("非委托尚无快照时只显示和检测唯一主机的订单级挑战", async () => {
   const cert = {
     alternative_names: `${apex},${www}`,
     dcv: { method: "txt", dns: { host: "_dnsauth", value: "Initial" } }
@@ -657,16 +658,26 @@ test("单域非委托尚无快照时只显示和检测唯一主机的订单级�
     };
   });
   assert.equal((await verifyOrderDnsRow(query, row)).checked, true);
+  const [wwwRow] = orderDcvRows(
+    { ...cert, alternative_names: www },
+    product("digicert", 3),
+    root
+  );
+  assert.deepEqual(wwwRow.record, row.record);
   for (const rows of [
     orderDcvRows(
-      { ...cert, alternative_names: www },
+      { ...cert, alternative_names: "example.com,api.other.com" },
       product("digicert", 3),
-      root
+      name => name.split(".").slice(-2).join(".")
     ),
     orderDcvRows(
-      { ...cert, dcv: { ...cert.dcv, method: "cname" } },
+      {
+        ...cert,
+        alternative_names: "example.com,deep.api.other.com",
+        dcv: { ...cert.dcv, method: "cname" }
+      },
       product("certum", 1),
-      root
+      name => name.split(".").slice(-2).join(".")
     ),
     orderDcvRows(
       { ...cert, dcv: { ...cert.dcv, is_delegate: true } },
@@ -1280,4 +1291,38 @@ test("委托验证覆盖省略 name 的多跳 CNAME、跳数上限、中途失�
   assert.equal(isolatedRes.delegation_txt_checked, undefined);
   assert.equal(isolatedRes.delegation_txt_error, "查询超时");
   assert.equal(isolatedRes.check_error, "查询超时");
+});
+
+test("多级域名直接验证取注册根域，委托只回落第一层 www，通配符只去星号", () => {
+  const getRoot = () => "example.co.uk";
+  for (const [domain, zone] of [
+    ["www.example.co.uk", "example.co.uk"],
+    ["www.b.example.co.uk", "www.b.example.co.uk"],
+    ["wwww.b.example.co.uk", "wwww.b.example.co.uk"],
+    ["www.a.api.example.co.uk", "www.a.api.example.co.uk"],
+    ["*.a.api.example.co.uk", "a.api.example.co.uk"],
+    ["a.www.example.co.uk", "a.www.example.co.uk"],
+    ["www.www.example.co.uk", "www.www.example.co.uk"],
+    ["*.www.example.co.uk", "www.example.co.uk"]
+  ]) {
+    for (const method of ["txt", "cname"]) {
+      const host = "_token." + domain.replace(/^\*\./, "") + ".";
+      const record = dcvDnsRecord(
+        { domain, method, host },
+        undefined,
+        getRoot,
+        "unknown"
+      );
+      assert.equal(record?.owner, "_token.example.co.uk");
+      assert.equal(record?.host, "_token");
+    }
+    const cert = delegation(domain, [
+      { ...binding(domain, 1), delegation_zone: zone }
+    ]);
+    for (const total of [1, 5]) {
+      const [row] = orderDcvRows(cert, product("certum", total), getRoot);
+      assert.equal(row.record?.owner, "_certum." + zone);
+      assert.equal(row.record?.value, "id1.proxy.test");
+    }
+  }
 });

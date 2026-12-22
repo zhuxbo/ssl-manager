@@ -55,24 +55,20 @@ final class DnsHost
         return $host === '@' ? $domain : $host.'.'.$domain;
     }
 
-    /**
-     * 计算单域名与多域名产品的实际验证域：
-     * - 多域名产品始终按各 SAN 精确绑定（通配符去除 *.）；
-     * - 单域名产品仅直属 www.<root> 存在根域回落：非 Certum 品牌（TXT/CNAME/委托）与 Certum 直接 TXT 回落根域，
-     *   Certum 单域名委托的 www 不回落根域（需同时配置根域与 www），其余普通子域与子域通配符均按精确主机绑定。
-     */
+    /** 直接验证统一使用注册根域。委托仅回落直属 www，通配符只去掉星号。 */
     public static function validationZone(string $domain, string $ca, bool $single, string $method): string
     {
         $name = self::normalize($domain);
-        $domain = preg_replace('/^\*\./', '', $name);
-        if (! $single) {
-            return $domain;
+        $root = self::normalize(DomainUtil::getRootDomain($name));
+        if (in_array(strtolower($method), ['txt', 'cname'], true)) {
+            return $root;
         }
 
-        $root = self::normalize(DomainUtil::getRootDomain($domain));
+        if (str_starts_with($name, '*.')) {
+            return substr($name, 2);
+        }
 
-        return $name === 'www.'.$root && (strtolower($ca) !== 'certum' || strtolower($method) === 'txt')
-            ? $root : $domain;
+        return $name === 'www.'.$root ? $root : $name;
     }
 
     /** 从历史裸前缀、根域相对记录或 FQDN 得到当前产品实际要求查询的主机。 */

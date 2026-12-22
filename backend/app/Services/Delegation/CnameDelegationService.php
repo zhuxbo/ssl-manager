@@ -45,7 +45,8 @@ class CnameDelegationService
         string $prefix,
         bool $inheritRootProxyDomain = false,
     ): CnameDelegation {
-        $zone = self::resolveZone($zone, '');
+        // 传入的是已计算好的委托域，*.www.example.com 对应的 www 不能再次回落。
+        $zone = DomainUtil::convertToUnicode(DnsHost::normalize(preg_replace('/^\*\./', '', trim($zone))));
         $key = ['user_id' => $userId, 'zone' => $zone, 'prefix' => $prefix];
 
         return CnameDelegation::firstOrCreate($key, function () use ($userId, $zone, $prefix, $inheritRootProxyDomain): array {
@@ -98,6 +99,17 @@ class CnameDelegationService
         return $proxyDomain !== '' && $this->configService->get($proxyDomain) !== []
             ? $proxyDomain
             : null;
+    }
+
+    /** 旧 www 独立委托归并时，优先沿用本订单根域已冻结的目标。 */
+    public static function frozenZoneTarget(CnameDelegation $delegation, array $byDomain): ?string
+    {
+        $row = $byDomain[DnsHost::normalize($delegation->zone)] ?? [];
+        if ((int) ($row['delegation_id'] ?? 0) !== $delegation->id || empty($row['delegation_target'])) {
+            return null;
+        }
+
+        return $row['delegation_target'];
     }
 
     private function findRootDelegation(int $userId, string $zone, string $prefix): ?CnameDelegation
@@ -214,11 +226,10 @@ class CnameDelegationService
                 return false;
             }
 
-            // 旧版可能为只含根域的 Certum 单域订单补出一条 www 委托。
-            $root = DnsHost::validationZone($domain, $ca, $singleDomain, 'txt');
+            // 忽略旧版为根域额外补出的 www 委托。
+            $zone = DnsHost::validationZone($domain, $ca, $singleDomain, 'delegation');
 
-            return ! ($singleDomain && strtolower($ca) === 'certum'
-                && $domain === 'www.'.$root && in_array($root, $allowed, true));
+            return ! ($domain === 'www.'.$zone && in_array($zone, $allowed, true));
         });
     }
 
@@ -226,14 +237,12 @@ class CnameDelegationService
     {
         $sans = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
 
-        return array_map([DnsHost::class, 'normalize'], $singleDomain
-            ? [...$sans, ...self::requiredZones($domains, $ca, true)]
-            : $sans);
+        return array_map([DnsHost::class, 'normalize'], [...$sans, ...self::requiredZones($domains, $ca, $singleDomain)]);
     }
 
     /**
      * 绑定当前订单要求的每个 CNAME；上游可能只返回赠送域对中的一条。
-     * 缺失条目使用自己的冻结目标。Certum 单域名根域和 www 可共用上游根域挑战。
+     * 注册根域和直属 www 共用委托，仍保留上游分别返回的挑战。
      */
     public function completeValidation(
         int $userId,
@@ -247,13 +256,8 @@ class CnameDelegationService
     ): array {
         $ca = $dcv['ca'] ?? '';
         $prefix = self::getDelegationPrefixForCa($ca);
-        $zones = self::requiredZones($domains, $ca, $singleDomain);
-        // 多域名的通配符和裸域可共用同一 CNAME，但上游可能分别颁发 TXT 值。
-        $validationKey = fn (string $domain): string => $singleDomain
-            ? self::resolveZone($domain, $ca, true)
-            : DnsHost::normalize($domain);
-        $sans = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
-        $required = $singleDomain ? $zones : $sans;
+        // SAN 与委托域分开处理，避免共用主机时丢失不同的 TXT 值。
+        $required = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
         $allowed = self::allowedValidationDomains($domains, $ca, $singleDomain);
         $previousByDomain = [];
         foreach ($previous as $old) {
@@ -263,38 +267,32 @@ class CnameDelegationService
             }
         }
         $present = [];
-        $rootTokens = [];
-        $freshRootTokens = [];
+        $zoneTokens = [];
         foreach ($validation as $row) {
             if (! in_array(DnsHost::normalize($row['domain'] ?? ''), $allowed, true)) {
                 continue;
             }
             $domain = $row['domain'];
             $normDomain = DnsHost::normalize($domain);
-            $present[] = $validationKey($domain);
-            if ($singleDomain && strtolower($ca) === 'certum' && strtolower($row['method'] ?? 'txt') === 'txt'
+            $present[] = $normDomain;
+            if (strtolower($row['method'] ?? 'txt') === 'txt'
                 && ($row['is_delegate'] ?? true) !== false && ($row['value'] ?? '') !== '') {
-                $root = DomainUtil::getRootDomain($normDomain);
-                if (in_array('www.'.$root, $zones, true)
-                    && in_array($normDomain, [DnsHost::normalize($root), DnsHost::normalize('www.'.$root)], true)
+                $root = DnsHost::normalize(DomainUtil::getRootDomain($normDomain));
+                if (in_array('www.'.$root, $allowed, true)
+                    && in_array($normDomain, [$root, 'www.'.$root], true)
                     && DnsHost::owner($row['host'] ?? '', $domain) === DnsHost::normalize("$prefix.$root")) {
-                    $rootTokens[$root][$row['value']] = $row['value'];
-                    if ($row['value'] !== ($previousByDomain[$normDomain]['value'] ?? null)) {
-                        $freshRootTokens[$root][$row['value']] = $row['value'];
-                    }
+                    $zoneTokens[$root][$row['value']] = $row['value'];
                 }
             }
         }
         $sharedValues = [];
-        foreach ($rootTokens as $root => $tokens) {
+        foreach ($zoneTokens as $zone => $tokens) {
             if (count($tokens) === 1) {
-                $sharedValues[$root] = $sharedValues['www.'.$root] = reset($tokens);
-            } elseif (count($freshRootTokens[$root] ?? []) === 1) {
-                $sharedValues[$root] = $sharedValues['www.'.$root] = reset($freshRootTokens[$root]);
+                $sharedValues[$zone] = $sharedValues['www.'.$zone] = reset($tokens);
             }
         }
         foreach ($required as $domain) {
-            $key = $validationKey($domain);
+            $key = DnsHost::normalize($domain);
             if (in_array($key, $present, true)) {
                 continue;
             }
@@ -302,20 +300,17 @@ class CnameDelegationService
             $zone = self::resolveZone($domain, $ca, $singleDomain);
             $item = ['domain' => $domain, 'method' => 'txt'];
             $templateHost = $dcv['dns']['host'] ?? '';
-            if (isset($sharedValues[$zone])) {
-                $item['value'] = $sharedValues[$zone];
+            if (isset($sharedValues[$key])) {
+                $item['value'] = $sharedValues[$key];
             } elseif (isset($dcv['dns']['value']) && ($templateHost === '' || DnsHost::fromTemplate($templateHost, $zone) === DnsHost::normalize("$prefix.$zone"))) {
                 $item['value'] = $dcv['dns']['value'];
             }
-            foreach ($previous as $old) {
-                if ($validationKey($old['domain'] ?? '') === $key) {
-                    $keys = ['delegation_id', 'delegation_target', 'is_delegate'];
-                    if (isset($item['value']) && $item['value'] === ($old['value'] ?? null)) {
-                        array_push($keys, 'auto_txt_written', 'auto_txt_written_at');
-                    }
-                    $item += array_intersect_key($old, array_flip($keys));
-                    break;
+            if ($old = $previousByDomain[$key] ?? null) {
+                $keys = ['delegation_id', 'delegation_target', 'is_delegate'];
+                if (isset($item['value']) && $item['value'] === ($old['value'] ?? null)) {
+                    array_push($keys, 'auto_txt_written', 'auto_txt_written_at');
                 }
+                $item += array_intersect_key($old, array_flip($keys));
             }
             $validation[] = $item;
         }
@@ -359,21 +354,10 @@ class CnameDelegationService
                 continue;
             }
 
-            if (isset($sharedValues[$zone])) {
-                $normDomain = DnsHost::normalize($domain);
-                $prevValue = $previousByDomain[$normDomain]['value'] ?? null;
-                $zoneRoot = DomainUtil::getRootDomain($normDomain) ?: $zone;
-                $prevRootValue = $previousByDomain[DnsHost::normalize($zoneRoot)]['value'] ?? null;
-                if (($item['value'] ?? '') === '') {
-                    $item['value'] = $sharedValues[$zone];
-                } elseif ($prevValue !== null
-                    && ($item['value'] ?? null) === $prevValue
-                    && $item['value'] !== $sharedValues[$zone]
-                    && ($prevRootValue === $prevValue || DnsHost::owner($item['host'] ?? '', $domain) === DnsHost::normalize("$prefix.$zoneRoot"))) {
-                    // Certum 单域名共享根域 TXT 轮换时，同步更新仍停留在旧共享值的兄弟条目并清除写入标记。
-                    $item['value'] = $sharedValues[$zone];
-                    unset($item['auto_txt_written'], $item['auto_txt_written_at']);
-                }
+            $normDomain = DnsHost::normalize($domain);
+            if (isset($sharedValues[$normDomain]) && ($item['value'] ?? '') === '') {
+                $item['value'] = $sharedValues[$normDomain];
+                unset($item['auto_txt_written'], $item['auto_txt_written_at']);
             }
 
             $delegation = $this->createOrGet(
@@ -388,6 +372,8 @@ class CnameDelegationService
             // 相同 label 的历史目标仍可冻结在原代理域；有效状态始终只认精确委托行。
             if ($useDefaultTarget) {
                 $target = $this->targetForProxyDomain($delegation, $this->defaultProxyDomain());
+            } elseif (! $sameBinding && ($frozen = self::frozenZoneTarget($delegation, $previousByDomain))) {
+                $target = $frozen;
             } elseif ($target === '' && isset($orderProxyByRoot[$zoneRoot])) {
                 $target = $this->targetForProxyDomain($delegation, $orderProxyByRoot[$zoneRoot]);
             } elseif ($target === '' || (! $sameBinding && $this->proxyDomainFromTarget($delegation, $target) === null)) {
@@ -706,35 +692,18 @@ class CnameDelegationService
             ?? config('delegation.default.prefix');
     }
 
-    /**
-     * 计算委托绑定域：
-     * 现行策略下，非 Certum 单域名产品的直属 www 回落到注册根域，而 Certum 单域名委托 www 不回落根域；
-     * 其余普通子域、通配符（去 *.）及所有多域名产品均按实际域名精确绑定。
-     */
     public static function resolveZone(string $domain, string $ca, bool $singleDomain = false): string
     {
         return DomainUtil::convertToUnicode(DnsHost::validationZone($domain, $ca, $singleDomain, 'delegation'));
     }
 
-    /**
-     * 一张证书需要独立检测的委托域：
-     * Certum 单域名委托在包含直属 www 时不回落根域，需同时检测 www.<root> 与 <root> 两条 CNAME；其他品牌单域名 www 回落根域。
-     *
-     * @return list<string>
-     */
+    /** @return list<string> */
     public static function requiredZones(string $domains, string $ca, bool $singleDomain): array
     {
         $names = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
         $zones = [];
         foreach ($names as $name) {
-            $zone = self::resolveZone($name, $ca, $singleDomain);
-            $zones[] = $zone;
-            if ($singleDomain && strtolower($ca) === 'certum' && ! str_starts_with($name, '*.')) {
-                $root = DomainUtil::getRootDomain($zone);
-                if ($root && $zone === 'www.'.$root) {
-                    $zones[] = $root;
-                }
-            }
+            $zones[] = self::resolveZone($name, $ca, $singleDomain);
         }
 
         return array_values(array_unique($zones));

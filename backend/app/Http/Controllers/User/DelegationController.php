@@ -77,7 +77,7 @@ class DelegationController extends BaseController
     /**
      * 创建委托
      *
-     * 按 CA 选择前缀，zone 使用指定的完整域名
+     * 按 CA 选择前缀，按委托规则确定验证域
      */
     public function store(StoreRequest $request): void
     {

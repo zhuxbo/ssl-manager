@@ -25,24 +25,15 @@ class EasyDnsRecords
         $ca = strtolower($dcv['ca'] ?? $product->ca);
         $single = (int) $product->total_max === 1;
         $sans = $cert->alternative_names ?: ($cert->common_name ?: implode(',', array_column($items, 'domain')));
-        $required = $single && $delegate
-            ? CnameDelegationService::requiredZones($sans, $ca, $single)
-            : explode(',', $sans);
-        $keyFor = static function (string $domain) use ($ca, $single, $delegate, $method): string {
-            if (! $single) {
-                return DnsHost::normalize($domain);
-            }
-
-            return $delegate ? DnsHost::normalize(CnameDelegationService::resolveZone($domain, $ca, true))
-                : DnsHost::validationZone($domain, $ca, true, $method);
-        };
+        $required = array_filter(array_map('trim', explode(',', $sans)));
+        $initial = ! $items && ! $delegate;
         $expected = [];
         foreach ($required as $domain) {
-            $key = $keyFor($domain);
-            if ($key !== '') {
-                $expected[$key] = trim($domain);
-            }
+            $key = $initial ? DnsHost::validationZone($domain, $ca, $single, $method) : DnsHost::normalize($domain);
+            $expected[$key] = $domain;
         }
+        $onlyName = count($expected) === 1 ? array_key_first($expected) : null;
+        $alias = $onlyName ? DnsHost::validationZone($onlyName, $ca, $single, $delegate ? 'delegation' : $method) : null;
 
         $dns = $dcv['dns'] ?? [];
         if (count($expected) > 1) {
@@ -51,7 +42,12 @@ class EasyDnsRecords
         $missing = $expected;
         $snapshots = [];
         foreach ($items as $item) {
-            $key = $keyFor($item['domain'] ?? '');
+            $name = DnsHost::normalize($item['domain'] ?? '');
+            $key = $name;
+            if ($name === $alias) {
+                $key = $onlyName;
+                $item['domain'] = $expected[$key];
+            }
             if (isset($expected[$key])) {
                 unset($missing[$key]);
                 $snapshots[] = $item;
@@ -59,7 +55,7 @@ class EasyDnsRecords
         }
         foreach ($missing as $domain) {
             // 有逐域挑战时，不能拿其他 SAN 的 token 填充缺失行。
-            $snapshots[] = ['domain' => $domain, 'value' => ! $items && $single && ! $delegate ? ($dns['value'] ?? '') : ''];
+            $snapshots[] = ['domain' => $domain, 'value' => $initial ? ($dns['value'] ?? '') : ''];
         }
 
         $records = [];

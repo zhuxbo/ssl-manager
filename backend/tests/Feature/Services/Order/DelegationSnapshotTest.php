@@ -60,14 +60,14 @@ test('多域名同步按最新 SAN 绑定新挑战，保留已有冻结目标并
             'delegation_target' => $historicTarget, 'value' => 'StableToken', 'auto_txt_written' => true,
         ])
         ->and($rows['www.example.com'])->toMatchArray([
-            'is_delegate' => true, 'delegation_zone' => 'www.example.com', 'host' => '_certum.www', 'value' => 'NewToken',
+            'is_delegate' => true, 'delegation_zone' => 'example.com', 'host' => '_certum', 'value' => 'NewToken',
         ])
         ->and($rows['www.example.com']['delegation_id'])->not->toBe($existing->id)
         ->and($rows['outside.example.com']['is_delegate'])->toBeFalse()
         ->and($rows['outside.example.com'])->not->toHaveKeys(['delegation_id', 'delegation_target', 'auto_txt_written']);
     $this->assertDatabaseHas('cname_delegations', [
         'id' => $rows['www.example.com']['delegation_id'], 'user_id' => $user->id,
-        'zone' => 'www.example.com', 'prefix' => '_certum',
+        'zone' => 'example.com', 'prefix' => '_certum',
     ]);
     $this->assertDatabaseMissing('cname_delegations', ['user_id' => $user->id, 'zone' => 'outside.example.com']);
 });
@@ -105,25 +105,25 @@ test('Certum 单域名提交以根域 TXT 补齐委托，并保留裸域原目�
     expect($cert->status)->toBe('processing')
         ->and($rows)->toHaveCount(2)
         ->and($rows['www.example.com'])->toMatchArray([
-            'delegation_zone' => 'www.example.com', 'host' => '_certum.www', 'value' => 'SharedToken', 'delegation_valid' => false,
+            'delegation_zone' => 'example.com', 'host' => '_certum', 'value' => 'SharedToken', 'delegation_target' => $historicTarget,
         ])
-        ->and($rows['www.example.com']['delegation_id'])->not->toBe($root->id)
+        ->and($rows['www.example.com']['delegation_id'])->toBe($root->id)
         ->and($rows['example.com'])->toMatchArray([
             'delegation_id' => $root->id, 'delegation_target' => $historicTarget, 'delegation_zone' => $root->zone,
             'host' => '_certum', 'value' => 'SharedToken',
         ]);
 })->with(['example.com', 'www.example.com']);
 
-test('单域名旧 SAN 主机切到根域写法仍保留冻结目标和写入状态', function (string $ca, string $prefix, string $zone, string $expectedHost, int $count) {
+test('同步按 www 层级保留正确的委托域、冻结目标和写入状态', function (string $ca, string $prefix, string $domain, string $zone, string $expectedHost, int $count) {
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'sectigo', 'total_max' => 1]));
     $delegation = $this->createTestDelegation($user, ['zone' => $zone, 'prefix' => $prefix]);
     $frozen = $delegation->label.'.old.example.net';
     $cert = $this->createTestCert($order, [
-        'status' => 'processing', 'api_id' => 'old-single-domain', 'common_name' => 'www.example.com',
-        'alternative_names' => 'www.example.com', 'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => $ca],
+        'status' => 'processing', 'api_id' => 'old-single-domain', 'common_name' => $domain,
+        'alternative_names' => $domain, 'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => $ca],
         'validation' => [[
-            'domain' => 'WWW.EXAMPLE.COM', 'host' => $prefix.'.www', 'value' => 'SameToken',
+            'domain' => strtoupper($domain), 'host' => $prefix.'.'.$domain, 'value' => 'SameToken',
             'delegation_id' => $delegation->id, 'delegation_zone' => $zone, 'delegation_target' => $frozen,
             'auto_txt_written' => true,
         ]],
@@ -131,7 +131,7 @@ test('单域名旧 SAN 主机切到根域写法仍保留冻结目标和写入状
     $api = Mockery::mock(Api::class);
     $api->shouldReceive('get')->once()->andReturn(['code' => 1, 'data' => [
         'status' => 'processing', 'dcv' => ['method' => 'txt'],
-        'validation' => [['domain' => 'www.example.com', 'host' => $prefix.'.example.com.', 'value' => 'SameToken']],
+        'validation' => [['domain' => $domain, 'host' => $prefix.'.'.$zone.'.', 'value' => 'SameToken']],
     ]]);
     app()->instance(Api::class, $api);
 
@@ -145,11 +145,12 @@ test('单域名旧 SAN 主机切到根域写法仍保留冻结目标和写入状
         ])
         ->and(CnameDelegation::where('user_id', $user->id)->count())->toBe($count);
 })->with([
-    ['digicert', '_dnsauth', 'example.com', '_dnsauth', 1],
-    ['certum', '_certum', 'www.example.com', '_certum.www', 2],
+    ['digicert', '_dnsauth', 'www.example.com', 'example.com', '_dnsauth', 1],
+    ['certum', '_certum', 'www.example.com', 'example.com', '_certum', 1],
+    ['sectigo', '_pki-validation', 'www.a.api.example.co.uk', 'www.a.api.example.co.uk', '_pki-validation.www.a.api', 1],
 ]);
 
-test('Certum 单域名共享根域 TXT 轮换时同步更新 www 兄弟条目并清除已写标记', function (array $wwwUpstreamRow) {
+test('根域 TXT 轮换时同步缺省的 www 挑战并保留显式独立值', function (array $wwwUpstreamRow, string $expectedToken) {
     $user = $this->createTestUser();
     $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'certum', 'total_max' => 1]));
     $root = $this->createTestDelegation($user, ['zone' => 'example.com', 'prefix' => '_certum']);
@@ -192,13 +193,16 @@ test('Certum 单域名共享根域 TXT 轮换时同步更新 www 兄弟条目并
 
     $rows = collect($cert->fresh()->validation)->keyBy('domain');
     expect($rows['example.com']['value'])->toBe('NewSharedToken')
-        ->and($rows['www.example.com']['value'])->toBe('NewSharedToken')
+        ->and($rows['www.example.com']['value'])->toBe($expectedToken)
         ->and($rows['example.com'])->not->toHaveKey('auto_txt_written')
         ->and($rows['www.example.com'])->not->toHaveKey('auto_txt_written')
-        ->and($rows['www.example.com']['host'])->toBe('_certum.www');
+        ->and($rows['www.example.com']['host'])->toBe('_certum')
+        ->and($rows['www.example.com']['delegation_id'])->toBe($root->id)
+        ->and($rows['www.example.com']['delegation_target'])->toBe($root->target_fqdn);
 })->with([
-    'www 带根域 _certum 无 value' => [['domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum']],
-    'www 无 host 无 value（沿用本地 _certum.www）' => [['domain' => 'www.example.com', 'method' => 'txt']],
+    'www 带根域 _certum 无 value' => [['domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum'], 'NewSharedToken'],
+    'www 显式保留原值' => [['domain' => 'www.example.com', 'method' => 'txt', 'host' => '_certum', 'value' => 'OldSharedToken'], 'OldSharedToken'],
+    'www 无 host 无 value（沿用本地 _certum.www）' => [['domain' => 'www.example.com', 'method' => 'txt'], 'NewSharedToken'],
 ]);
 
 test('跨租户越权请求不会篡改他人验证退避记录或委托 TXT 已写标记', function () {

@@ -8,6 +8,10 @@ export const createDomainValidator = (isDomain: DomainChecker) => {
     value: string,
     callback: DomainValidatorCallback
   ): void => {
-    callback(isDomain(value) ? undefined : new Error("请输入正确的域名格式"));
+    callback(
+      isDomain((value ?? "").replace(/^\*\./, ""))
+        ? undefined
+        : new Error("请输入正确的域名格式")
+    );
   };
 };

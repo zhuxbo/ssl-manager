@@ -1280,7 +1280,10 @@ class Action
         $validation = $this->mergeValidation(
             $upstream, $previous ?? [], $apiDcv, $previousDcv, $singleDomain, $ca,
         );
-        if (! $delegated || ($validation && ! collect($validation)->contains(fn ($row) => strtolower($row['method'] ?? '') === 'txt' && ($row['is_delegate'] ?? null) !== false))) {
+        if (! $delegated) {
+            return $this->normalizeDirectDnsHosts($validation, $dcv, $ca);
+        }
+        if ($validation && ! collect($validation)->contains(fn ($row) => strtolower($row['method'] ?? '') === 'txt' && ($row['is_delegate'] ?? null) !== false)) {
             return $validation;
         }
 
@@ -1302,6 +1305,25 @@ class Action
 
             return $validation;
         }
+    }
+
+    /** 上游可能仍返回含子域的相对主机或 FQDN，入库及 API 响应使用同一验证主机。 */
+    private function normalizeDirectDnsHosts(array $validation, ?array $dcv, string $ca): array
+    {
+        foreach ($validation as &$item) {
+            $method = strtolower($item['method'] ?? $dcv['method'] ?? '');
+            $domain = $item['domain'] ?? '';
+            if (! in_array($method, ['txt', 'cname'], true) || empty($item['host']) || $domain === '') {
+                continue;
+            }
+            $owner = DnsHost::validationOwner($item['host'], $domain, $ca, false, $method);
+            if ($owner !== '' && $owner !== DnsHost::owner($item['host'], $domain)) {
+                $item['host'] = DnsHost::relative($owner, $domain);
+            }
+        }
+        unset($item);
+
+        return $validation;
     }
 
     /**
@@ -1375,7 +1397,9 @@ class Action
         // $result 仅在 processing 分支赋值，其他分支由 ?? 兜底
         $this->success([
             'dcv' => $result['data']['dcv'] ?? $cert->dcv,
-            'validation' => $method === 'delegation' ? $cert->validation : ($result['data']['validation'] ?? $cert->validation),
+            'validation' => $method !== 'delegation' && isset($result['data']['validation'])
+                ? $this->normalizeDirectDnsHosts($result['data']['validation'], $cert->dcv, $order->product->ca)
+                : $cert->validation,
         ]);
     }
 

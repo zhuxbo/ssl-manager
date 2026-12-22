@@ -216,7 +216,7 @@ test('同步 Certum 旧快照换 owner 或验证方法时移除原绑定，旧 T
 
     $cert->refresh();
     expect($cert->dcv)->not->toHaveKey('is_delegate')
-        ->and($cert->validation[0])->toMatchArray(['host' => $host, 'method' => $method, 'error' => []])
+        ->and($cert->validation[0])->toMatchArray(['host' => $method === 'cname' ? '_certum' : $host, 'method' => $method, 'error' => []])
         ->and($cert->validation[0])->not->toHaveKeys(['delegation_target', 'delegation_id', 'auto_txt_written'])
         ->and($cert->validation[0]['value'] ?? '')->toBe($value ?? '')
         ->and($order->fresh()->latest_cert_id)->toBe($cert->id)
@@ -327,8 +327,8 @@ test('同步时按 SAN 补齐 Certum 单域名委托并优先使用逐域 TXT', 
         ->and($rows['example.com']['delegation_id'])->toBe($root->id);
     if ($withWww) {
         expect($rows['www.example.com'])->toMatchArray([
-            'delegation_target' => $root->target_fqdn, 'delegation_valid' => false, 'value' => 'RootToken',
-        ])->and($rows['www.example.com']['delegation_id'])->not->toBe($root->id);
+            'delegation_target' => $root->target_fqdn, 'delegation_valid' => $rows['example.com']['delegation_valid'], 'value' => 'RootToken',
+        ])->and($rows['www.example.com']['delegation_id'])->toBe($root->id);
     }
 })->with([
     ['example.com', null, false],
@@ -397,7 +397,7 @@ test('只同步订单模板与新 SAN 时保留原域独立挑战并为新增域
     expect($cert->dcv)->toMatchArray(['is_delegate' => true, 'ca' => 'certum'])
         ->and($rows->keys()->all())->toBe([$domain, $newDomain])
         ->and($rows[$domain])->toMatchArray(['value' => 'DistinctApiToken', 'delegation_id' => $existing->id])
-        ->and($rows[$newDomain])->toMatchArray(['value' => 'OrderToken', 'delegation_zone' => $newDomain])
+        ->and($rows[$newDomain])->toMatchArray(['value' => 'OrderToken', 'delegation_zone' => 'example.com'])
         ->and($rows[$newDomain]['delegation_id'])->not->toBe($existing->id);
 });
 

@@ -49,11 +49,11 @@ test('DNS 回落只查 Certum 证书域名对应的验证主机', function (stri
 
     expect($response->json('data.results')[$domain])->toMatchArray(['query' => $owner, 'matched' => 'true']);
 })->with([
-    ['*.api.deep.example.co.uk', '_certum.api.deep', '_certum.api.deep.example.co.uk'],
-    ['api.example.com', '_certum.example.com.', '_certum.api.example.com'],
-    ['deep.api.example.com', '_certum.api.example.com.', '_certum.deep.api.example.com'],
+    ['*.api.deep.example.co.uk', '_certum.api.deep', '_certum.example.co.uk'],
+    ['api.example.com', '_certum.example.com.', '_certum.example.com'],
+    ['deep.api.example.com', '_certum.api.example.com.', '_certum.example.com'],
     ['example.com', '_certum', '_certum.example.com'],
-    ['api.example.com', '_pki-validation', '_pki-validation.api.example.com'],
+    ['api.example.com', '_pki-validation', '_pki-validation.example.com'],
 ]);
 
 test('查询保留 TXT 实际 owner 供前端排除 CNAME 链目标记录', function () {
