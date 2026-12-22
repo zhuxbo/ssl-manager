@@ -29,7 +29,7 @@ use Throwable;
  */
 class AliyunCasDeployDeployer extends AbstractDeployer implements HasPollBudget, ResumesRemoteJob
 {
-    use BuildsAliyunConfig, ParsesCasCertIdentifier;
+    use BuildsAliyunConfig, MatchesAliyunDomains, ParsesCasCertIdentifier;
 
     /** bind 短窗首查次数（G2 压窗）：未终态即抛 DeployPollPendingException 走重试/sweep-B 续查同一 jobId。 */
     protected int $maxPollAttempts = 1;
@@ -71,11 +71,9 @@ class AliyunCasDeployDeployer extends AbstractDeployer implements HasPollBudget,
 
     public function certUploader(array $config = []): ?CertUploaderInterface
     {
-        $region = (string) ($config['region'] ?? '');
-
         return new AliyunCasUploader(
             fn (array $credentials): object => $this->makeClient('cas', $credentials),
-            $region,
+            $this->casRegion($config),
         );
     }
 
@@ -94,7 +92,7 @@ class AliyunCasDeployDeployer extends AbstractDeployer implements HasPollBudget,
         [$certId] = $this->parseCertIdentifier((string) $certRef);
 
         /** @var Cas $client */
-        $client = $this->makeClient('cas', array_replace($credentials, ['region' => (string) ($config['region'] ?? '')]));
+        $client = $this->makeClient('cas', array_replace($credentials, ['region' => $this->casRegion($config)]));
 
         // 未指定联系人时取账号下第一个（对齐 certimate ListContact ShowSize=1）
         if ($contactIds === []) {
@@ -135,7 +133,7 @@ class AliyunCasDeployDeployer extends AbstractDeployer implements HasPollBudget,
     public function resumePoll(string $remoteJobId, array $credentials, array $config): void
     {
         /** @var Cas $client */
-        $client = $this->makeClient('cas', array_replace($credentials, ['region' => (string) ($config['region'] ?? '')]));
+        $client = $this->makeClient('cas', array_replace($credentials, ['region' => $this->casRegion($config)]));
         $this->pollDeploymentJob($client, $remoteJobId, $this->resumePollAttempts);
     }
 
@@ -216,13 +214,8 @@ class AliyunCasDeployDeployer extends AbstractDeployer implements HasPollBudget,
 
     protected function makeClient(string $kind, array $credentials): object
     {
-        $region = (string) ($credentials['region'] ?? '');
-        $endpoint = $region === '' || $region === 'cn-hangzhou'
-            ? 'cas.aliyuncs.com'
-            : "cas.$region.aliyuncs.com";
-
         return match ($kind) {
-            'cas' => new Cas($this->aliyunConfig($credentials, $endpoint)),
+            'cas' => new Cas($this->aliyunConfig($credentials, $this->casEndpoint($credentials))),
         };
     }
 

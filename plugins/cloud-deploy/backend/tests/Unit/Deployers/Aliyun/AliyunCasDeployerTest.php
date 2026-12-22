@@ -5,10 +5,24 @@ use AlibabaCloud\SDK\Cas\V20200407\Models\GetUserCertificateDetailResponse;
 use AlibabaCloud\SDK\Cas\V20200407\Models\GetUserCertificateDetailResponseBody;
 use AlibabaCloud\SDK\Cas\V20200407\Models\UploadUserCertificateResponse;
 use AlibabaCloud\SDK\Cas\V20200407\Models\UploadUserCertificateResponseBody;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunAlbDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunApigwDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunCasDeployDeployer;
 use Plugins\CloudDeploy\Deployers\Aliyun\AliyunCasDeployer;
 use Plugins\CloudDeploy\Deployers\Aliyun\AliyunCasUploader;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunCdnDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunDcdnDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunDdosproDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunEsaDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunEsaSaasDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunGaDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunMseDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunNlbDeployer;
 use Plugins\CloudDeploy\Deployers\Aliyun\AliyunProvider;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunVodDeployer;
+use Plugins\CloudDeploy\Deployers\Aliyun\AliyunWafDeployer;
 use Plugins\CloudDeploy\Support\OutboundDestinationException;
+use Plugins\CloudDeploy\Support\OutboundDestinationPolicy;
 use Tests\TestCase;
 
 uses(TestCase::class);
@@ -105,4 +119,40 @@ test('CAS 出站校验错误保留安全原因而不暴露原始地址', functio
     ['mixed_address_scope', '目标同时解析到公网和私网地址'],
     ['invalid_official_host', '目标域名格式无效'],
     ['https://secret.example/?token=SECRET', '目标地址无效'],
+]);
+
+test('所有阿里云 CAS 系部署器均按国内站/国际站归一 storeKind 与 CAS 接入点', function (string $deployerClass) {
+    app()->instance(OutboundDestinationPolicy::class, new OutboundDestinationPolicy(fn () => ['93.184.216.34'], []));
+    $deployer = new $deployerClass;
+
+    expect($deployer->certUploader(['region' => ''])->storeKind())->toBe('cas');
+    expect($deployer->certUploader(['region' => 'cn-shanghai'])->storeKind())->toBe('cas');
+    expect($deployer->certUploader(['region' => 'cn-beijing'])->storeKind())->toBe('cas');
+    expect($deployer->certUploader(['region' => 'ap-southeast-1'])->storeKind())->toBe('cas:ap-southeast-1');
+    expect($deployer->certUploader(['region' => 'eu-central-1'])->storeKind())->toBe('cas:ap-southeast-1');
+
+    $makeClient = new ReflectionMethod($deployer, 'makeClient');
+    $cnClient = $makeClient->invoke($deployer, 'cas', ['access_key_id' => 'AK', 'access_key_secret' => 'SK', 'region' => 'cn-shanghai']);
+    $intlClient = $makeClient->invoke($deployer, 'cas', ['access_key_id' => 'AK', 'access_key_secret' => 'SK', 'region' => 'eu-central-1']);
+
+    $cnEndpoint = (new ReflectionProperty($cnClient, '_endpoint'))->getValue($cnClient);
+    $intlEndpoint = (new ReflectionProperty($intlClient, '_endpoint'))->getValue($intlClient);
+
+    expect($cnEndpoint)->toBe('cas.aliyuncs.com');
+    expect($intlEndpoint)->toBe('cas.ap-southeast-1.aliyuncs.com');
+})->with([
+    AliyunAlbDeployer::class,
+    AliyunApigwDeployer::class,
+    AliyunCasDeployDeployer::class,
+    AliyunCasDeployer::class,
+    AliyunCdnDeployer::class,
+    AliyunDcdnDeployer::class,
+    AliyunDdosproDeployer::class,
+    AliyunEsaDeployer::class,
+    AliyunEsaSaasDeployer::class,
+    AliyunGaDeployer::class,
+    AliyunMseDeployer::class,
+    AliyunNlbDeployer::class,
+    AliyunVodDeployer::class,
+    AliyunWafDeployer::class,
 ]);
