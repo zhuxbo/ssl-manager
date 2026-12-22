@@ -789,3 +789,17 @@ test('多级 www 缺少挑战时不能沿用父域的 TXT 值', function () {
     expect($rows[1])->not->toHaveKey('value')
         ->and($rows[1]['delegation_zone'])->toBe('www.b.example.com');
 });
+
+test('独立补齐委托时唯一通配符别名不会再回落根域', function () {
+    $user = $this->createTestUser();
+    $rows = $this->service->completeValidation(
+        $user->id, '*.www.example.com',
+        [['domain' => 'www.example.com', 'host' => '_dnsauth.www', 'value' => 'WildcardToken']],
+        ['ca' => 'digicert', 'method' => 'txt', 'is_delegate' => true], true,
+    );
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0])->toMatchArray([
+            'domain' => '*.www.example.com', 'delegation_zone' => 'www.example.com',
+            'host' => '_dnsauth.www', 'value' => 'WildcardToken',
+        ]);
+});

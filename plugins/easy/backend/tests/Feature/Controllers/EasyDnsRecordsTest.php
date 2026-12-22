@@ -184,3 +184,15 @@ test('简易申请手动点击重新验证会清除委托 TXT 已写标记并重
         ->and($cert->fresh()->validation[0])->not->toHaveKey('auto_txt_written')
         ->and(Task::where('order_id', $cert->order_id)->orderBy('action')->pluck('action')->all())->toBe(['delegation', 'sync']);
 });
+
+test('简易申请保留唯一通配符别名的直接验证值', function (string $method) {
+    [$cert, $params] = easyDnsOrder('digicert', 5);
+    $cert->update([
+        'alternative_names' => '*.api.example.com', 'dcv' => ['method' => $method],
+        'validation' => [['domain' => 'API.example.com.', 'method' => $method, 'host' => '_token.api', 'value' => 'target.test']],
+    ]);
+    $this->postJson('/api/easy/check', $params)->assertOk()->assertJsonPath('code', 1)
+        ->assertJsonPath('data.dns_records.0.domain', '*.api.example.com')
+        ->assertJsonPath('data.dns_records.0.owner', '_token.example.com')
+        ->assertJsonPath('data.dns_records.0.value', 'target.test');
+})->with(['txt', 'cname']);

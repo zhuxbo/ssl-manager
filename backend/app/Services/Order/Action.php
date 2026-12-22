@@ -1258,18 +1258,21 @@ class Action
             return $previous;
         }
 
-        $singleDomain = (int) $order->product->total_max === 1;
         $ca = $dcv['ca'] ?? $order->product->ca;
+        if ($domains && in_array(strtolower($dcv['method'] ?? $upstream[0]['method'] ?? ''), ['txt', 'cname'], true)) {
+            $upstream = DnsHost::restoreWildcardSan($upstream, $domains);
+            $previous = DnsHost::restoreWildcardSan($previous ?? [], $domains);
+        }
         $delegated = ! empty($dcv['is_delegate']) && strtolower($dcv['method'] ?? '') === 'txt' && $domains;
         if ($delegated) {
             $dcv['ca'] = $ca;
             // 在合并前提供本地所需主机，首次返回的赠送域也能绑定；实际主机变更仍由 mergeValidation 解绑。
-            $zones = CnameDelegationService::requiredZones($domains, $ca, $singleDomain);
+            $zones = CnameDelegationService::requiredZones($domains, $ca);
             $previous ??= [];
             $known = array_map(fn ($row) => DnsHost::normalize($row['domain'] ?? ''), $previous);
             foreach ($upstream as $row) {
                 $domain = $row['domain'] ?? '';
-                $zone = CnameDelegationService::resolveZone($domain, $ca, $singleDomain);
+                $zone = CnameDelegationService::resolveZone($domain, $ca);
                 if (! in_array(DnsHost::normalize($domain), $known, true) && in_array($zone, $zones, true)) {
                     $owner = CnameDelegationService::getDelegationPrefixForCa($ca).'.'.$zone;
                     $previous[] = ['domain' => $domain, 'method' => 'txt', 'host' => DnsHost::normalize($owner).'.'];
@@ -1278,7 +1281,7 @@ class Action
         }
 
         $validation = $this->mergeValidation(
-            $upstream, $previous ?? [], $apiDcv, $previousDcv, $singleDomain, $ca,
+            $upstream, $previous ?? [], $apiDcv, $previousDcv, ca: $ca,
         );
         if (! $delegated) {
             return $this->normalizeDirectDnsHosts($validation, $dcv, $ca);
@@ -1293,7 +1296,6 @@ class Action
                 $domains,
                 $validation,
                 $dcv,
-                $singleDomain,
                 previous: $previous ?? [],
                 inheritRootProxyDomain: in_array($order->latestCert->channel, ['auto', 'deploy'], true),
             );
@@ -1353,8 +1355,7 @@ class Action
                 $cert->alternative_names,
                 $order->user_id,
                 true,
-                (int) $order->product->total_max === 1,
-                $order->product->ca,
+                ca: $order->product->ca,
             );
         } elseif ($cert->status === 'processing') {
             $newDcv = $this->generateDcv(
@@ -1372,8 +1373,7 @@ class Action
                 $cert->alternative_names,
                 $order->user_id,
                 true,
-                (int) $order->product->total_max === 1,
-                $order->product->ca,
+                ca: $order->product->ca,
             ) ?? [];
             $cert->validation = $this->orderValidation(
                 $order, $result['data']['validation'] ?? null, $localValidation, $apiDcv,

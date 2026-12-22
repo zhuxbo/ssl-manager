@@ -1331,3 +1331,94 @@ test('updateDCV 直接验证统一上游子域主机，返回与入库一致', f
     expect($response['data']['validation'][0]['host'])->toBe('_token')
         ->and($cert->fresh()->validation[0]['host'])->toBe('_token');
 })->with([['txt', '_token.shop'], ['cname', '_token.shop.example.co.uk.']]);
+
+test('sync 逐域 DNS 方法缺少订单级方法时仍从唯一通配符别名恢复原 SAN', function () {
+    [$order, $cert] = orderMutationFixture('processing', [], [
+        'alternative_names' => '*.api.example.com', 'dcv' => null, 'validation' => null,
+    ], ['ca' => 'digicert']);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn(['code' => 1, 'data' => [
+        'status' => 'processing',
+        'validation' => [[
+            'domain' => 'api.example.com', 'method' => 'CNAME',
+            'host' => '_token.api', 'value' => 'target.example.net',
+        ]],
+    ]]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $this->orderMutationAction->sync($order->id, true);
+    expect($cert->fresh()->validation)->toBe([[
+        'domain' => '*.api.example.com', 'method' => 'CNAME',
+        'host' => '_token', 'value' => 'target.example.net',
+    ]]);
+});
+
+test('sync 委托主机从首次返回就不匹配时不补绑也不生成其他 SAN 的空挑战', function () {
+    [$order, $cert, , $user] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'api.example.com,other.example.com',
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'digicert'],
+        'validation' => [],
+    ], ['ca' => 'digicert', 'total_max' => 2]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn(['code' => 1, 'data' => [
+        'status' => 'processing', 'dcv' => ['method' => 'TXT'],
+        'validation' => [['domain' => 'api.example.com', 'host' => '_dnsauth.other', 'value' => 'WrongOwner']],
+    ]]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $this->orderMutationAction->sync($order->id, true);
+    $rows = $cert->fresh()->validation;
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0])->toMatchArray(['domain' => 'api.example.com', 'is_delegate' => false, 'host' => '_dnsauth.other'])
+        ->and($rows[0])->not->toHaveKey('delegation_id')
+        ->and(CnameDelegation::where('user_id', $user->id)->exists())->toBeFalse();
+});
+
+test('updateDCV 跳过缺失主机和非 DNS 行后继续处理独立的大写 CNAME 行', function () {
+    [$order, $cert] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'a.example.com,b.example.com,c.example.com,d.example.com', 'csr' => 'unused-csr',
+    ], ['ca' => 'digicert', 'total_max' => 4]);
+    $rows = [
+        ['domain' => 'a.example.com', 'method' => 'txt'],
+        ['domain' => 'b.example.com', 'method' => 'http', 'host' => '_check.b'],
+        ['domain' => 'c.example.com', 'method' => 'CNAME', 'host' => '_hash.c', 'value' => 'target.test'],
+        ['domain' => 'd.example.com', 'method' => 'txt', 'host' => '_other.invalid.', 'value' => 'Token'],
+    ];
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('updateDCV')->once()->with($order->id, 'txt')->andReturn([
+        'code' => 1, 'data' => ['dcv' => ['method' => 'txt'], 'validation' => $rows],
+    ]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    $response = orderMutationSuccess(fn () => $this->orderMutationAction->updateDCV($order->id, 'txt'));
+    $rows[2]['host'] = '_hash';
+    expect($response['data']['validation'])->toBe($rows)
+        ->and($cert->fresh()->validation)->toBe($rows);
+});
+
+test('revalidate 缺失挑战时按同步后的最新方法判断就绪状态', function () {
+    [$order, $cert] = orderMutationFixture('processing', [], [
+        'alternative_names' => 'api.example.com', 'dcv' => ['method' => 'TXT'],
+        'validation' => [['domain' => 'api.example.com', 'method' => 'txt']],
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->with($order->id)->andReturn(['code' => 1, 'data' => [
+        'status' => 'processing', 'dcv' => ['method' => 'HTTP'],
+        'validation' => [['domain' => 'api.example.com', 'method' => 'http', 'content' => 'NewChallenge']],
+    ]]);
+    $api->shouldReceive('revalidate')->once()->with($order->id)->andReturn(['code' => 1]);
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    orderMutationSuccess(fn () => $this->orderMutationAction->revalidate($order->id));
+    expect($cert->fresh()->dcv['method'])->toBe('HTTP')
+        ->and(Task::where('order_id', $order->id)->pluck('action')->all())->toBe(['sync']);
+});
+
+test('sync 拒绝尚未提交的订单且不请求上游挑战', function (string $status, string $message) {
+    [$order] = orderMutationFixture($status);
+    $api = Mockery::mock(Api::class);
+    $api->shouldNotReceive('get');
+    injectOrderMutationApi($this->orderMutationAction, $api);
+
+    orderMutationError(fn () => $this->orderMutationAction->sync($order->id, true), $message);
+})->with([['pending', '订单未提交'], ['unpaid', '订单未支付']]);

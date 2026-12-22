@@ -215,6 +215,8 @@ class CnameDelegationService
             return $validation;
         }
 
+        $validation = DnsHost::restoreWildcardSan($validation, $domains);
+
         return array_filter($validation, function (array $item) use ($allowed, $ca, $singleDomain): bool {
             $domain = DnsHost::normalize($item['domain'] ?? '');
             if (in_array($domain, $allowed, true)) {
@@ -249,7 +251,7 @@ class CnameDelegationService
         string $domains,
         array $validation,
         array $dcv,
-        bool $singleDomain,
+        bool $singleDomain = false,
         bool $useDefaultTarget = false,
         array $previous = [],
         bool $inheritRootProxyDomain = false,
@@ -259,6 +261,7 @@ class CnameDelegationService
         // SAN 与委托域分开处理，避免共用主机时丢失不同的 TXT 值。
         $required = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
         $allowed = self::allowedValidationDomains($domains, $ca, $singleDomain);
+        $validation = DnsHost::restoreWildcardSan($validation, $domains);
         $previousByDomain = [];
         foreach ($previous as $old) {
             $oldDomain = DnsHost::normalize($old['domain'] ?? '');
@@ -698,7 +701,7 @@ class CnameDelegationService
     }
 
     /** @return list<string> */
-    public static function requiredZones(string $domains, string $ca, bool $singleDomain): array
+    public static function requiredZones(string $domains, string $ca, bool $singleDomain = false): array
     {
         $names = array_filter(array_map('trim', explode(',', $domains)), fn (string $name): bool => $name !== '');
         $zones = [];

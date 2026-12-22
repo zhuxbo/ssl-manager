@@ -1326,3 +1326,28 @@ test("多级域名直接验证取注册根域，委托只回落第一层 www，�
     }
   }
 });
+
+test("直接验证仅为唯一 SAN 接受通配符别名", () => {
+  for (const method of ["txt", "cname"]) {
+    const cert = {
+      alternative_names: "*.api.example.com",
+      dcv: { method },
+      validation: [
+        {
+          domain: "API.example.com.",
+          host: "_token.api",
+          value: "target.test",
+          method
+        }
+      ]
+    };
+    const rows = () => orderDcvRows(cert, product("digicert", 5), root);
+    assert.equal(rows()[0].record?.owner, "_token.example.com");
+    assert.equal(rows()[0].record?.value, "target.test");
+    cert.alternative_names += ",api.example.com";
+    assert.equal(
+      rows().find(row => row.domain === "*.api.example.com")?.value,
+      ""
+    );
+  }
+});

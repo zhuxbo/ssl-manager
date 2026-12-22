@@ -624,3 +624,15 @@ test('多跳 CNAME 链在中间跳超时或不可达时返回非权威结果且�
     expect($dcvResult['code'])->toBe(0)
         ->and($dcvResult['dns_tools_down'] ?? false)->toBeTrue();
 });
+
+test('直接验证仅为唯一 SAN 接受通配符别名', function (string $method) {
+    setDnsToolsUrls([]);
+    $type = strtoupper($method);
+    $resolver = Mockery::mock(DnsResolver::class);
+    $resolver->shouldReceive('queryRecords')->once()->with('_token.example.com', $type)
+        ->andReturn([['name' => '_token.example.com', 'type' => $type, 'value' => 'target.test']]);
+    app()->instance(DnsResolver::class, $resolver);
+    $rows = [['domain' => 'API.example.com.', 'method' => $method, 'host' => '_token.api', 'value' => 'target.test']];
+    expect(VerifyUtil::verifyValidation($rows, 'digicert', false, [], '*.api.example.com')['code'])->toBe(1)
+        ->and(VerifyUtil::verifyValidation($rows, 'digicert', false, [], '*.api.example.com,api.example.com')['code'])->toBe(0);
+})->with(['txt', 'cname']);

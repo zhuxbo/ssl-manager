@@ -331,3 +331,38 @@ test('Deploy 更新入口在默认委托代理域未配置时返回统一业务�
 
     expect(ErrorLog::count())->toBe(0);
 });
+
+test('同步唯一通配符别名时只绑定去星号后的委托域', function (string $zone, bool $existing) {
+    $user = $this->createTestUser();
+    $order = $this->createTestOrder($user, $this->createTestProduct(['ca' => 'digicert', 'total_max' => 5]));
+    $san = '*.'.$zone;
+    $binding = $this->createTestDelegation($user, ['zone' => $zone, 'prefix' => '_dnsauth']);
+    $target = $binding->label.'.old.example.net';
+    $cert = $this->createTestCert($order, [
+        'status' => 'processing', 'api_id' => 'wildcard',
+        'common_name' => $san, 'alternative_names' => $san,
+        'dcv' => ['method' => 'txt', 'is_delegate' => true, 'ca' => 'digicert'],
+        'validation' => $existing ? [[
+            'domain' => $san, 'method' => 'txt', 'host' => '_dnsauth.'.$zone.'.',
+            'delegation_id' => $binding->id, 'delegation_zone' => $zone, 'delegation_target' => $target,
+            'value' => 'OldToken', 'auto_txt_written' => true,
+        ]] : [],
+    ]);
+    $api = Mockery::mock(Api::class);
+    $api->shouldReceive('get')->once()->andReturn(['code' => 1, 'data' => [
+        'status' => 'processing', 'dcv' => ['method' => 'txt'],
+        'validation' => [['domain' => strtoupper($zone).'.', 'host' => '_dnsauth.'.$zone.'.', 'value' => 'NewToken']],
+    ]]);
+    app()->instance(Api::class, $api);
+
+    $action = app(Action::class);
+    $action->sync($order->id, true);
+    $rows = $cert->refresh()->validation;
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0])->toMatchArray([
+            'domain' => $san, 'delegation_id' => $binding->id, 'delegation_zone' => $zone,
+            'delegation_target' => $existing ? $target : $binding->target_fqdn, 'value' => 'NewToken',
+        ])->not->toHaveKey('auto_txt_written')
+        ->and($action->isValidationReady($rows, 'txt'))->toBeTrue()
+        ->and(CnameDelegation::where('user_id', $user->id)->count())->toBe(1);
+})->with([['api.example.com', false], ['www.example.com', true]]);

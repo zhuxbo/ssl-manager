@@ -423,8 +423,7 @@ trait ActionTrait
                 $cert['alternative_names'],
                 $params['user_id'] ?? null,
                 ! $automaticDelegation,
-                (int) ($params['product']['total_max'] ?? 0) === 1,
-                $params['product']['ca'] ?? '',
+                ca: $params['product']['ca'] ?? '',
             );
 
             // 如果是委托验证，尝试写入 TXT 记录

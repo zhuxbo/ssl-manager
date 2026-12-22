@@ -910,7 +910,8 @@ test('Deploy 委托预检同时覆盖赠送域和不可替换的旧 SAN', functi
     ]);
 
     $resolver = Mockery::mock(DnsResolver::class);
-    foreach (['example.com', 'www.example.com', 'old.example.net'] as $zone) {
+    $resolver->shouldNotReceive('cnameRecords')->with('_pki-validation.www.example.com');
+    foreach (['example.com', 'old.example.net'] as $zone) {
         $row = $this->createTestDelegation($user, ['zone' => $zone, 'prefix' => '_pki-validation']);
         $resolver->shouldReceive('cnameRecords')->once()->with('_pki-validation.'.$zone)
             ->andReturn($zone === $missing ? [] : [$row->target_fqdn]);
@@ -920,7 +921,7 @@ test('Deploy 委托预检同时覆盖赠送域和不可替换的旧 SAN', functi
     deployPost($token, '/api/deploy/', ['order_id' => $order->id, 'domains' => 'example.com'])
         ->assertOk()->assertJson(['code' => 0, 'msg' => '部分域名 CNAME 委托未配置或验证未通过']);
     expect($order->fresh()->latest_cert_id)->toBe($cert->id);
-})->with(['www.example.com', 'old.example.net']);
+})->with(['example.com', 'old.example.net']);
 
 test('update 本地 CSR 前置校验失败不写签发失败记录', function () {
     [$user, $token] = createDeployAuth();

@@ -1,5 +1,5 @@
 {
-    "test": "P\\Tests\\Feature\\Http\\Controllers\\DcvControllerTest::__pest_evaluable_DNS_回落只查_Certum_证书域名对应的验证主机@('api.example.com', '_certum.example.com.', '_certum.api.example.com') with data ('api.example.com', '_certum.example.com.', '_certum.api.example.com')",
+    "test": "P\\Tests\\Feature\\Http\\Controllers\\DcvControllerTest::__pest_evaluable_DNS_回落只查_Certum_证书域名对应的验证主机@('*.api.deep.example.co.uk', '_certum.api.deep', '_certum.example.co.uk') with data ('*.api.deep.example.co.uk', '_certum.api.deep', '_certum.example.co.uk')",
     "version": "1.0.0",
     "calls": [
         {
@@ -13,7 +13,7 @@
                 "code": "integer",
                 "data": {
                     "results": {
-                        "api.example.com": {
+                        "*.api.deep.example.co.uk": {
                             "domain": "string",
                             "matched": "string",
                             "value": "string",

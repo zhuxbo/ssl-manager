@@ -44,7 +44,7 @@ class EasyDnsRecords
         foreach ($items as $item) {
             $name = DnsHost::normalize($item['domain'] ?? '');
             $key = $name;
-            if ($name === $alias) {
+            if ($name === $alias || $onlyName === '*.'.$name) {
                 $key = $onlyName;
                 $item['domain'] = $expected[$key];
             }

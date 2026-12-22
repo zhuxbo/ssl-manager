@@ -19,9 +19,9 @@ final class DnsValidation
         $delegated = ! empty($dcv['is_delegate']);
         $orderMethod = strtolower($dcv['method'] ?? $validation[0]['method'] ?? '');
         $domains = $domains ?: implode(',', array_column($validation, 'domain'));
-        if ($delegated) {
-            $validation = CnameDelegationService::filterValidationForOrder($validation, $domains, $ca, $single);
-        }
+        $validation = $delegated
+            ? CnameDelegationService::filterValidationForOrder($validation, $domains, $ca, $single)
+            : DnsHost::restoreWildcardSan($validation, $domains);
         // 共用主机不代表共用挑战。只有唯一 SAN 才能以其验证域代替原名。
         $names = array_filter(array_map(DnsHost::normalize(...), explode(',', $domains)));
         $missing = array_fill_keys($names, true);

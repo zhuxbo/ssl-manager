@@ -55,6 +55,24 @@ final class DnsHost
         return $host === '@' ? $domain : $host.'.'.$domain;
     }
 
+    /** 唯一通配符的挑战可能省略星号。先还原 SAN，避免 *.www 被当作直属 www 再次回落。 */
+    public static function restoreWildcardSan(array $rows, string $domains): array
+    {
+        $san = trim($domains);
+        if (! str_starts_with($san, '*.') || str_contains($san, ',')) {
+            return $rows;
+        }
+
+        $base = self::normalize(substr($san, 2));
+        foreach ($rows as $index => $row) {
+            if (self::normalize($row['domain'] ?? '') === $base) {
+                $rows[$index]['domain'] = $san;
+            }
+        }
+
+        return $rows;
+    }
+
     /** 直接验证统一使用注册根域。委托仅回落直属 www，通配符只去掉星号。 */
     public static function validationZone(string $domain, string $ca, bool $single, string $method): string
     {

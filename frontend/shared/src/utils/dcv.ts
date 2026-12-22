@@ -248,11 +248,13 @@ export function orderDcvRows(
   const onlyName = required.size === 1 ? names[0] : undefined;
   const alias = onlyName && zoneFor(onlyName);
   const items = snapshots
-    .map(item =>
-      onlyName && item.domain && normalizeDnsName(item.domain) === alias
+    .map(item => {
+      if (!onlyName || !item.domain) return item;
+      const name = normalizeDnsName(item.domain);
+      return name === alias || normalizeDnsName(onlyName) === `*.${name}`
         ? { ...item, domain: onlyName }
-        : item
-    )
+        : item;
+    })
     .filter(item => item.domain && required.has(normalizeDnsName(item.domain)));
   const present = new Set(items.map(item => normalizeDnsName(item.domain)));
   // 尚未收到逐域快照时，只能使用唯一主机的订单级 DNS 挑战。
