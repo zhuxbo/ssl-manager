@@ -8,7 +8,8 @@
             "request_keys": null,
             "response_status": "2xx",
             "response_schema": {
-                "code": "integer"
+                "code": "integer",
+                "msg": "string"
             }
         },
         {

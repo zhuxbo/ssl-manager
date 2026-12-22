@@ -100,7 +100,7 @@ export function updateDCV(id: number, method: string): Promise<BaseResponse> {
   });
 }
 
-/** 重发 SimplySign 激活邮件（仅 Certum 代码签名/文档签名，10 分钟内限一次） */
+/** 申请重发 SimplySign 激活邮件，受理后 30 分钟内发送 */
 export function regainAccess(id: number): Promise<BaseResponse> {
   return http.post<BaseResponse<null>, any>(
     `/order/regain-access/${id}`,

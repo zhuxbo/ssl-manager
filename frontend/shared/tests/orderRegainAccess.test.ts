@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   canRegainOrderAccess,
   REGAIN_ACCESS_CONFIRM_MESSAGE,
+  REGAIN_ACCESS_SUCCESS_MESSAGE,
   REGAIN_ACCESS_TIMEOUT
 } from "../src/utils/orderRegainAccess.ts";
 
@@ -68,7 +69,11 @@ test("重发提示文案不含英文 Regain access，且两端 operate 均接入
   assert.doesNotMatch(REGAIN_ACCESS_CONFIRM_MESSAGE, /regain\s*access/i);
   assert.equal(
     REGAIN_ACCESS_CONFIRM_MESSAGE,
-    "确认向该证书对应的 SimplySign 账号发送重新激活邮件？10 分钟内仅可发送一次。"
+    "确认重发 SimplySign 激活邮件？受理后，系统将在 30 分钟内发送至该账号的注册邮箱，请勿重复申请。"
+  );
+  assert.equal(
+    REGAIN_ACCESS_SUCCESS_MESSAGE,
+    "重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送，请留意注册邮箱。"
   );
   assert.ok(REGAIN_ACCESS_TIMEOUT >= 180000);
 
@@ -83,6 +88,8 @@ test("重发提示文案不含英文 Regain access，且两端 operate 均接入
     assert.match(source, /canRegainOrderAccess/);
     assert.match(source, /OrderApi\.regainAccess/);
     assert.match(source, /REGAIN_ACCESS_CONFIRM_MESSAGE/);
+    assert.match(source, /res\.msg \|\| REGAIN_ACCESS_SUCCESS_MESSAGE/);
+    assert.match(source, /confirmButtonText: "确认申请"/);
     assert.doesNotMatch(source, /Regain access/i);
   }
 });

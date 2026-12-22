@@ -90,6 +90,7 @@ test('default Sdk::regainAccess 超时、连接异常、5xx 或非 JSON 响应�
     expect($result['code'])->toBe(0)
         ->and($result['delivery_unknown'] ?? false)->toBeTrue();
 })->with([
+    '上游 Manager 受理结果未知' => [new Response(200, [], (string) json_encode(['code' => 0, 'msg' => '上游连接超时，请稍后重试']))],
     'ConnectException' => [new ConnectException('cURL error 28', new Request('POST', 'https://upstream.test/api/v2/regain-access'))],
     'RequestException' => [new RequestException('network error', new Request('POST', 'https://upstream.test/api/v2/regain-access'))],
     'HTTP 500' => [new Response(500, [], '')],

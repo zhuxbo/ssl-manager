@@ -205,7 +205,7 @@ app()->instance(\App\Services\Acme\Api\Api::class, $mockFactory);
 
 - 锁内：普通订单经 `submitByReferId` 直接携带原 `refer_id` 调用 `new/renew/reissue`（45s 预算）；正常首次提交及上游 V2 `resolveReferId()` 幂等重放仅 1 次请求，不再前置调用 `get-order-id-by-refer-id`。仅在收到 `Refer id` 冲突（`Refer id already exists`、HTTP 409、`errors.refer_id`）或结果不确定的传输/网关错误（超时、连接异常、HTTP 502/503/504）且 45s 墙钟预算尚有余量时，按剩余锁预算动态分配 `get-order-id-by-refer-id` 与 `get` 超时，保证单次持锁总墙钟时长 ≤45s（低于 session 锁等待 50s）。若单次提交满 45s 读超时或剩余预算不足未完成认领，写入 `runtime` 缓存标记 `refer_recovery_pending:{refer_id}`（TTL 24h，反查已得 `order_id` 时一并缓存）：下一轮重试在新 45s 预算内给 `get-order-id-by-refer-id` 完整 45s 上限（已缓存 `order_id` 则直接跳过反查、给 `get` 完整 45s），兼容慢速 CA 反查与读取；明确 `Refer id not found` 则清标记，剩余预算 ≥35s 时同轮继续 POST，否则交再下一轮用满 45s POST。反查命中只认领 processing/approving/active；空订单号、缺状态及终态拒绝认领；有 CSR 的请求必须与上游返回 CSR 一致（归一化换行和首尾空白）。单独 SDK new/renew/reissue/cancel 仍为 45s。
 - 锁外也设超时上限**防 FPM worker 被上游挂死永久占用**（`max_execution_time` 不计 socket 阻塞、只有 FPM `request_terminate_timeout` 能兜且部署默认未设，不可靠）：
-  - `regainAccess`（上游经 Certum 面板登录最多 3 跳 + 查询 + 提交，锁外 FPM 同步调用）→ **180s**（前端超时 190s 覆盖后端完整预算；超时/连接异常/5xx/非 JSON 响应标记 `delivery_unknown=true`，保留 10 分钟冷却防重复发信）
+  - `regainAccess`（新版 Gateway 异步受理，成功仅表示已受理，邮件将在 30 分钟内发送。兼容旧版同步上游）→ **180s**（前端超时 190s 覆盖后端完整预算；超时/连接异常/5xx/非 JSON 响应标记 `delivery_unknown=true`，保留 10 分钟冷却防重复发信）
   - `uploadDocument`（唯一调用方 `SubmitDocumentJob`(queue)，被 worker `--timeout 60` 的 SIGALRM 硬杀；单文件 ≤5MB，base64 ~6.7MB 正常网络 <10s）→ **55s**（< worker 60，让 Guzzle 自己先干净断，交给 Job 的 backoff 重试，而非被 SIGALRM 硬杀进程）
   - 其他 `sync` 的 `get`（默认 30s）/`getProducts`/`getOrders`/`revalidate`/`updateDCV` → **30s**（非耗时，仅防 hang）
 

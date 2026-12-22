@@ -172,7 +172,7 @@ const regainAccess = async () => {
       REGAIN_ACCESS_CONFIRM_MESSAGE,
       REGAIN_ACCESS_CONFIRM_TITLE,
       {
-        confirmButtonText: "确认发送",
+        confirmButtonText: "确认申请",
         cancelButtonText: "取消",
         type: "warning"
       }
@@ -182,8 +182,8 @@ const regainAccess = async () => {
   }
   regainingAccess.value = true;
   try {
-    await OrderApi.regainAccess(order.id);
-    message(REGAIN_ACCESS_SUCCESS_MESSAGE, { type: "success" });
+    const res = await OrderApi.regainAccess(order.id);
+    message(res.msg || REGAIN_ACCESS_SUCCESS_MESSAGE, { type: "success" });
   } finally {
     regainingAccess.value = false;
   }

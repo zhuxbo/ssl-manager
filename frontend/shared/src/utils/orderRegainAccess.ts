@@ -1,13 +1,14 @@
 /**
- * 上游经 Certum 面板执行重发激活邮件（最多 3 跳登录 + 查询 + 提交，后端超时 180s）；
+ * Gateway 受理后异步发送。为兼容旧版同步上游，保留 180s 后端超时预算。
  * 前端超时略高于后端上限，避免后端已执行而界面提前超时误报失败。
  */
 export const REGAIN_ACCESS_TIMEOUT = 190000;
 
 export const REGAIN_ACCESS_CONFIRM_TITLE = "重发激活邮件";
 export const REGAIN_ACCESS_CONFIRM_MESSAGE =
-  "确认向该证书对应的 SimplySign 账号发送重新激活邮件？10 分钟内仅可发送一次。";
-export const REGAIN_ACCESS_SUCCESS_MESSAGE = "重新激活邮件已发送";
+  "确认重发 SimplySign 激活邮件？受理后，系统将在 30 分钟内发送至该账号的注册邮箱，请勿重复申请。";
+export const REGAIN_ACCESS_SUCCESS_MESSAGE =
+  "重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送，请留意注册邮箱。";
 
 /** 仅限已签发的 Certum 代码签名与文档签名订单重发激活邮件。 */
 export function canRegainOrderAccess(order: any): boolean {
