@@ -534,7 +534,7 @@ test('check delegation validity returns false when verification fails', function
     expect($result)->toBeFalse();
 });
 
-test('续签按产品类型选择域与前缀', function (string $domain, string $ca, bool $single, string $expectedZone, string $prefix) {
+test('续签按统一规则选择委托域并保留 CA 前缀', function (string $domain, string $ca, bool $single, string $expectedZone, string $prefix) {
     $user = $this->createTestUser();
     $this->service->checkDelegationValidity($user->id, $domain, $ca, $single);
     expect(CnameDelegation::where(['user_id' => $user->id, 'zone' => $expectedZone, 'prefix' => $prefix])->exists())->toBeTrue();
@@ -544,7 +544,10 @@ test('续签按产品类型选择域与前缀', function (string $domain, string
     ['sub.example.com', 'digicert', false, 'sub.example.com', '_dnsauth'],
     ['www.example.com', 'sectigo', true, 'example.com', '_pki-validation'],
     ['sub.example.com', 'sectigo', true, 'sub.example.com', '_pki-validation'],
-    ['www.example.com', 'certum', true, 'www.example.com', '_certum'],
+    ['www.example.com', 'certum', true, 'example.com', '_certum'],
+    ['www.example.com', 'certum', false, 'example.com', '_certum'],
+    ['www.a.api.example.com', 'digicert', false, 'www.a.api.example.com', '_dnsauth'],
+    ['*.www.example.com', 'certum', false, 'www.example.com', '_certum'],
     ['sub.example.com', 'certum', true, 'sub.example.com', '_certum'],
 ]);
 

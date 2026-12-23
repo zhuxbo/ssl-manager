@@ -44,6 +44,7 @@ test("生产委托域校验接受中文、ASCII 和 Punycode 域名并拒绝非�
   for (const domain of [
     "啊沙发沙发的.com",
     "例子.中国",
+    "*.www.example.com",
     "example.com",
     "xn--fiq228c.com"
   ]) {
@@ -52,6 +53,8 @@ test("生产委托域校验接受中文、ASCII 和 Punycode 域名并拒绝非�
 
   for (const domain of [
     "a..com",
+    "*.*.example.com",
+    "api.*.example.com",
     "-bad.com",
     "bad-.com",
     "bad_domain.com",

@@ -18,6 +18,8 @@ env:
 
 jobs:
   build:
+    # Gitea 由 release.sh 在发布站验收后上传同一批包。
+    if: github.server_url == 'https://github.com'
     name: Build Release
     runs-on: ubuntu-latest
 

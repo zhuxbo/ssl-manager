@@ -6,14 +6,25 @@ trait MatchesAliyunDomains
 {
     protected function casRegion(array $config): string
     {
-        return (string) ($config['region'] ?? '');
+        return $this->normalizeCasRegion((string) ($config['region'] ?? ''));
+    }
+
+    /**
+     * 阿里云 SSL 证书服务（CAS）仅区分中国站（cn-hangzhou → cas.aliyuncs.com）与国际站（ap-southeast-1）。
+     * 对齐 Certimate xalibabacloud.IsIntlRegion：空值或 cn-* 均落中国站，非 cn-* 落新加坡国际站。
+     */
+    protected function normalizeCasRegion(string $region): string
+    {
+        $region = strtolower(trim($region));
+
+        return $region !== '' && ! str_starts_with($region, 'cn-') ? 'ap-southeast-1' : '';
     }
 
     protected function casEndpoint(array $credentials): string
     {
-        $region = (string) ($credentials['region'] ?? '');
-
-        return $region === '' || $region === 'cn-hangzhou' ? 'cas.aliyuncs.com' : "cas.$region.aliyuncs.com";
+        return $this->normalizeCasRegion((string) ($credentials['region'] ?? '')) === 'ap-southeast-1'
+            ? 'cas.ap-southeast-1.aliyuncs.com'
+            : 'cas.aliyuncs.com';
     }
 
     protected function hostnameMatches(string $pattern, string $hostname): bool

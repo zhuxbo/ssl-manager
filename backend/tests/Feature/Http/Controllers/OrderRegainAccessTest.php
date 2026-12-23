@@ -74,15 +74,15 @@ test('Admin、User 与 V2 发送重新激活邮件支持 Certum 代码签名和�
     $docsign = createCertumSigningOrder($owner, Product::TYPE_DOCSIGN, [], ['ca' => 'Certum']);
 
     $mockApi = Mockery::mock(Api::class);
-    $mockApi->shouldReceive('regainAccess')->once()->with($codesign['order']->id)->andReturn(['code' => 1]);
+    $mockApi->shouldReceive('regainAccess')->once()->with($codesign['order']->id)->andReturn(['code' => 1, 'msg' => '重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送，请留意注册邮箱。', 'data' => ['request_id' => '15', 'status' => 'pending']]);
     $mockApi->shouldReceive('regainAccess')->once()->with($docsign['order']->id)->andReturn(['code' => 1]);
     app()->instance(Api::class, $mockApi);
 
-    // 1. Admin 对代码签名发送成功
+    // 1. Admin 对代码签名提交申请成功
     $this->actingAsAdmin()
         ->postJson("/api/admin/order/regain-access/{$codesign['order']->id}")
         ->assertOk()
-        ->assertJson(['code' => 1]);
+        ->assertJson(['code' => 1, 'msg' => '重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送，请留意注册邮箱。']);
 
     // 2. 10 分钟内 User 与 V2 对同一订单均被共享限流拦截（不触发上游调用）
     resetAuthContext($this);
@@ -90,23 +90,23 @@ test('Admin、User 与 V2 发送重新激活邮件支持 Certum 代码签名和�
         ->postJson("/api/order/regain-access/{$codesign['order']->id}")
         ->assertOk()
         ->assertJson(['code' => 0])
-        ->assertJsonPath('msg', fn (string $msg) => str_contains($msg, '10 分钟内仅可发送一次'));
+        ->assertJsonPath('msg', fn (string $msg) => str_contains($msg, '请勿重复申请'));
 
     resetAuthContext($this);
     $this->withHeaders(['Authorization' => 'Bearer '.$v2Token])
         ->postJson('/api/v2/regain-access', ['order_id' => $codesign['order']->id])
         ->assertOk()
         ->assertJson(['code' => 0])
-        ->assertJsonPath('msg', fn (string $msg) => str_contains($msg, '10 分钟内仅可发送一次'));
+        ->assertJsonPath('msg', fn (string $msg) => str_contains($msg, '请勿重复申请'));
 
-    // 3. User 对文档签名发送成功
+    // 3. User 对文档签名提交申请成功
     resetAuthContext($this);
     $this->actingAsUser($owner)
         ->postJson("/api/order/regain-access/{$docsign['order']->id}")
         ->assertOk()
-        ->assertJson(['code' => 1]);
+        ->assertJson(['code' => 1, 'msg' => '重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送，请留意注册邮箱。']);
 
-    // 4. 释放冷却后 V2 可再次发送
+    // 4. 释放冷却后 V2 可再次申请
     Cache::store('runtime')->forget('regainAccess_'.md5((string) json_encode([$codesign['order']->id])));
     $mockApi->shouldReceive('regainAccess')->once()->with($codesign['order']->id)->andReturn(['code' => 1]);
 
@@ -114,7 +114,7 @@ test('Admin、User 与 V2 发送重新激活邮件支持 Certum 代码签名和�
     $this->withHeaders(['Authorization' => 'Bearer '.$v2Token])
         ->postJson('/api/v2/regain-access', ['order_id' => $codesign['order']->id])
         ->assertOk()
-        ->assertJson(['code' => 1]);
+        ->assertJson(['code' => 1, 'msg' => '重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送，请留意注册邮箱。']);
 });
 
 test('上游明确失败时不消耗 10 分钟冷却，可立即重试', function () {
@@ -183,14 +183,14 @@ test('上游失败缺少 msg 时回落默认文案，且仅 debug 模式返回 e
     $nonDebug = $this->actingAsAdmin()
         ->postJson("/api/admin/order/regain-access/{$order->id}")
         ->assertOk()
-        ->assertJson(['code' => 0, 'msg' => '重新激活邮件发送失败']);
+        ->assertJson(['code' => 0, 'msg' => '重发申请提交失败，请稍后再试。']);
     expect($nonDebug->json('errors'))->toBeNull();
 
     config(['app.debug' => true]);
     $this->actingAsAdmin()
         ->postJson("/api/admin/order/regain-access/{$order->id}")
         ->assertOk()
-        ->assertJson(['code' => 0, 'msg' => '重新激活邮件发送失败', 'errors' => ['detail' => 'raw']]);
+        ->assertJson(['code' => 0, 'msg' => '重发申请提交失败，请稍后再试。', 'errors' => ['detail' => 'raw']]);
 });
 
 test('上游发送结果未知（delivery_unknown）时保留 10 分钟冷却防重复发信', function () {
@@ -207,14 +207,35 @@ test('上游发送结果未知（delivery_unknown）时保留 10 分钟冷却防
     $this->actingAsAdmin()
         ->postJson("/api/admin/order/regain-access/{$order->id}")
         ->assertOk()
-        ->assertJson(['code' => 0, 'msg' => '上游连接超时，请稍后重试']);
+        ->assertJson(['code' => 0, 'msg' => '暂时无法确认重发申请是否已受理，请先查收邮件，勿重复申请。']);
 
     $second = $this->actingAsAdmin()
         ->postJson("/api/admin/order/regain-access/{$order->id}")
         ->assertOk()
         ->assertJson(['code' => 0]);
 
-    expect($second->json('msg'))->toContain('10 分钟内仅可发送一次');
+    expect($second->json('msg'))->toContain('请勿重复申请');
+});
+
+test('V2 保留上游超时提示，供下游 Manager 识别受理结果未知', function () {
+    $owner = $this->createTestUser();
+    $order = createCertumSigningOrder($owner, Product::TYPE_CODESIGN)['order'];
+    $mockApi = Mockery::mock(Api::class);
+    $mockApi->shouldReceive('regainAccess')->once()->with($order->id)
+        ->andReturn(['code' => 0, 'msg' => '上游连接超时，请稍后重试', 'delivery_unknown' => true]);
+    app()->instance(Api::class, $mockApi);
+
+    $this->withHeaders(['Authorization' => 'Bearer '.ApiToken::createToken($owner->id)])
+        ->postJson('/api/v2/regain-access', ['order_id' => $order->id])
+        ->assertOk()
+        ->assertJson(['code' => 0, 'msg' => '上游连接超时，请稍后重试']);
+
+    resetAuthContext($this);
+    $this->actingAsUser($owner)
+        ->postJson("/api/order/regain-access/{$order->id}")
+        ->assertOk()
+        ->assertJsonPath('code', 0)
+        ->assertJsonPath('msg', fn (string $msg) => str_contains($msg, '请勿重复申请'));
 });
 
 test('拒绝非 Certum、SSL/SMIME、非 active 及缺少 api_id 的订单', function () {

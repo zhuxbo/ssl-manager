@@ -79,16 +79,17 @@ class AliyunVodDeployer extends AbstractDeployer implements ReceivesRemoteCertif
         if (! in_array($pattern, ['', 'exact', 'wildcard', 'certsan'], true)) {
             $this->fail("Aliyun VOD 不支持的域名匹配模式: $pattern");
         }
-        $region = (string) ($config['region'] ?? '');
-        $credentials = array_replace($credentials, ['region' => $region]);
+        $region = trim((string) ($config['region'] ?? ''));
+        $vodCredentials = array_replace($credentials, ['region' => $region]);
         $certificate = is_array($certRef) ? (string) ($certRef['cert'] ?? '') : '';
         $remoteCertId = is_array($certRef) ? (string) ($certRef['remote_cert_id'] ?? '') : (string) $certRef;
         [$certId, $certRegion] = $this->parseCertIdentifier($remoteCertId);
+        $casCredentials = array_replace($credentials, ['region' => $this->normalizeCasRegion($certRegion)]);
 
-        $this->guardSdk(function () use ($credentials, $pattern, $domain, $certificate, $certId, $certRegion) {
+        $this->guardSdk(function () use ($casCredentials, $vodCredentials, $pattern, $domain, $certificate, $certId, $certRegion) {
             // 反查 CertName（vod 绑定必填；RemoteCertStore 命中时上传被跳过，只能按 certId 取）
             /** @var Cas $cas */
-            $cas = $this->makeClient('cas', $credentials);
+            $cas = $this->makeClient('cas', $casCredentials);
             $detail = $cas->getUserCertificateDetail(new GetUserCertificateDetailRequest([
                 'certId' => $certId,
                 'certFilter' => true,
@@ -96,7 +97,7 @@ class AliyunVodDeployer extends AbstractDeployer implements ReceivesRemoteCertif
             $certName = $detail->body?->name ?? '';
 
             /** @var Vod $client */
-            $client = $this->makeClient('vod', $credentials);
+            $client = $this->makeClient('vod', $vodCredentials);
             $domains = match ($pattern) {
                 '', 'exact' => [$domain],
                 'wildcard' => str_starts_with($domain, '*.') ? $this->findMatchingDomains($client, $domain, $pattern, $certificate) : [$domain],
@@ -143,14 +144,14 @@ class AliyunVodDeployer extends AbstractDeployer implements ReceivesRemoteCertif
 
     protected function makeClient(string $kind, array $credentials): object
     {
+        $vodRegion = trim((string) ($credentials['region'] ?? ''));
+        $vodEndpoint = ($vodRegion === '' || $vodRegion === 'cn-hangzhou')
+            ? 'vod.cn-shanghai.aliyuncs.com'
+            : "vod.$vodRegion.aliyuncs.com";
+
         return match ($kind) {
             'cas' => new Cas($this->aliyunConfig($credentials, $this->casEndpoint($credentials))),
-            'vod' => new Vod($this->aliyunConfig(
-                $credentials,
-                ($credentials['region'] ?? '') !== ''
-                    ? 'vod.'.(string) $credentials['region'].'.aliyuncs.com'
-                    : 'vod.cn-hangzhou.aliyuncs.com',
-            )),
+            'vod' => new Vod($this->aliyunConfig($credentials, $vodEndpoint)),
         };
     }
 

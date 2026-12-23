@@ -711,6 +711,11 @@ jobs:
       - name: upgrade storage 防删守卫 + 信号还原演练（验收⑦）
         run: bash deploy/test/test-upgrade-preserve-guard.sh
 
+      - name: 发布站校验与 Gitea / GitHub 同步
+        run: |
+          bash build/tests/release-common-test.sh
+          python3 -B build/tests/test_release_sync.py
+
       - name: 发布包内容审计正反例
         run: bash build/tests/package-audit-test.sh
 

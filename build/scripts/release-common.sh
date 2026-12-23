@@ -315,6 +315,8 @@ generate_public_release_verify_script() {
 import hashlib
 import json
 import time
+import sys
+from pathlib import Path
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
@@ -391,6 +393,10 @@ for attempt in range(1, 6):
                 fail(f'{name} 公网下载大小不一致')
             if digest.hexdigest() != asset.get('sha256'):
                 fail(f'{name} 公网下载 sha256 不一致')
+            if len(sys.argv) > 1:
+                local = Path(sys.argv[1]) / name
+                if hashlib.sha256(local.read_bytes()).hexdigest() != digest.hexdigest():
+                    raise SystemExit(f'{name} 与本地待同步包不一致')
 
         for script_name in ('install.sh', 'upgrade.sh'):
             with open_with_retry(urljoin(base_url, script_name)) as response:

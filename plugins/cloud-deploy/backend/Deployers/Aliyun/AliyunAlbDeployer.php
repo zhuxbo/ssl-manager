@@ -98,11 +98,11 @@ class AliyunAlbDeployer extends AbstractDeployer implements ReceivesRemoteCertif
         $certificateId = is_array($certRef) ? (string) ($certRef['remote_cert_id'] ?? '') : (string) $certRef;
         $domain = (string) ($config['domain'] ?? '');
 
-        $this->guardSdk(function () use ($credentials, $region, $target, $listenerId, $loadBalancerId, $domain, $certificatePem, $certificateId) {
+        $this->guardSdk(function () use ($credentials, $config, $region, $target, $listenerId, $loadBalancerId, $domain, $certificatePem, $certificateId) {
             /** @var Alb $client */
             $client = $this->makeClient('alb', $credentials, $region);
             /** @var Cas $cas */
-            $cas = $this->makeClient('cas', $credentials);
+            $cas = $this->makeClient('cas', array_replace($credentials, ['region' => $this->casRegion($config)]));
             $listenerIds = $target === 'loadbalancer'
                 ? $this->findLoadBalancerListeners($client, $loadBalancerId)
                 : [$listenerId];

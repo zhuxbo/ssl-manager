@@ -19,7 +19,7 @@ use Throwable;
  */
 class AliyunCasDeployer extends AbstractDeployer implements UploadOnlyDeployerInterface
 {
-    use BuildsAliyunConfig;
+    use BuildsAliyunConfig, MatchesAliyunDomains;
 
     public function provider(): string
     {
@@ -50,11 +50,9 @@ class AliyunCasDeployer extends AbstractDeployer implements UploadOnlyDeployerIn
 
     public function certUploader(array $config = []): ?CertUploaderInterface
     {
-        $region = (string) ($config['region'] ?? '');
-
         return new AliyunCasUploader(
             fn (array $credentials): object => $this->makeClient('cas', $credentials),
-            $region,
+            $this->casRegion($config),
         );
     }
 
@@ -72,13 +70,8 @@ class AliyunCasDeployer extends AbstractDeployer implements UploadOnlyDeployerIn
 
     protected function makeClient(string $kind, array $credentials): object
     {
-        $region = (string) ($credentials['region'] ?? '');
-        $endpoint = $region === '' || $region === 'cn-hangzhou'
-            ? 'cas.aliyuncs.com'
-            : "cas.$region.aliyuncs.com";
-
         return match ($kind) {
-            'cas' => new Cas($this->aliyunConfig($credentials, $endpoint)),
+            'cas' => new Cas($this->aliyunConfig($credentials, $this->casEndpoint($credentials))),
         };
     }
 

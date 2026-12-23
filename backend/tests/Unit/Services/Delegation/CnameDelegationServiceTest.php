@@ -668,7 +668,7 @@ test('supported prefixes derives from config and dedups', function () {
     expect(array_count_values($prefixes)['_dnsauth'])->toBe(1);
 });
 
-test('委托按产品、CA 与 SAN 计算独立域', function (string $domains, string $ca, bool $single, array $expected) {
+test('委托对所有产品与 CA 按同一规则计算验证域', function (string $domains, string $ca, bool $single, array $expected) {
     expect(CnameDelegationService::requiredZones($domains, $ca, $single))->toBe($expected);
 })->with([
     ['www.example.co.uk', 'sectigo', true, ['example.co.uk']],
@@ -677,26 +677,32 @@ test('委托按产品、CA 与 SAN 计算独立域', function (string $domains, 
     ['shop.example.com', 'digicert', true, ['shop.example.com']],
     ['www.example.com', 'digicert', true, ['example.com']],
     ['example.com', 'Certum', true, ['example.com']],
-    ['www.example.com', 'Certum', true, ['www.example.com', 'example.com']],
-    ['example.com,www.example.com', 'Certum', true, ['example.com', 'www.example.com']],
+    ['www.example.com', 'Certum', true, ['example.com']],
+    ['example.com,www.example.com', 'Certum', true, ['example.com']],
     ['www.api.example.com', 'Certum', true, ['www.api.example.com']],
+    ['wwww.b.example.com', 'sectigo', false, ['wwww.b.example.com']],
+    ['wwww.example.com', 'digicert', true, ['wwww.example.com']],
+    ['WWW.A.B.EXAMPLE.CO.UK.,*.a.b.example.co.uk,a.b.example.co.uk', 'unknown', false, ['www.a.b.example.co.uk', 'a.b.example.co.uk']],
+    ['a.www.example.com', 'digicert', false, ['a.www.example.com']],
+    ['www.www.example.com', 'sectigo', false, ['www.www.example.com']],
+    ['www.com', 'certum', true, ['www.com']],
     ['*.www.example.com', 'Certum', true, ['www.example.com']],
     ['*.example.com,example.com', 'Certum', true, ['example.com']],
     ['shop.example.com', 'Certum', true, ['shop.example.com']],
-    ['www.example.com,api.example.com', 'sectigo', false, ['www.example.com', 'api.example.com']],
-    ['WWW.XN--FIQ228C.COM.', 'certum', false, ['www.中文.com']],
+    ['www.example.com,api.example.com', 'sectigo', false, ['example.com', 'api.example.com']],
+    ['WWW.XN--FIQ228C.COM.', 'certum', false, ['中文.com']],
 ]);
 
 test('多域名子域独立保存状态且与根域共用 label，保留已有精确域的历史目标', function () {
     $user = $this->createTestUser();
     $root = $this->service->createOrGet($user->id, 'example.com', '_certum');
     $root->update(['valid' => true, 'label' => str_repeat('a', 64)]);
-    expect($this->service->findDelegation($user->id, 'www.example.com', 'certum'))->toBeNull();
-    $www = $this->service->createOrGet($user->id, 'www.example.com', '_certum');
+    expect($this->service->findDelegation($user->id, 'www.example.com', 'certum')->id)->toBe($root->id);
+    $shop = $this->service->createOrGet($user->id, 'shop.example.com', '_certum');
     $legacy = $this->createTestDelegation($user, ['zone' => 'api.example.com', 'prefix' => '_certum']);
-    expect($www->id)->not->toBe($root->id)
-        ->and($www->label)->toBe($root->label)
-        ->and($www->valid)->toBeFalse()
+    expect($shop->id)->not->toBe($root->id)
+        ->and($shop->label)->toBe($root->label)
+        ->and($shop->valid)->toBeFalse()
         ->and($this->service->createOrGet($user->id, 'api.example.com', '_certum')->target_fqdn)->toBe($legacy->target_fqdn);
 });
 
@@ -751,13 +757,49 @@ test('补齐条目保留逐 SAN 的凭据边界与独立委托状态', function 
     expect($rows)->toHaveCount(2)
         ->and($rows[$reported]['value'])->toBe('PrivateToken')
         ->and($rows[$missing])->not->toHaveKey('value');
-    if ($single) {
-        expect($rows[$missing]['delegation_id'])->not->toBe($rows[$reported]['delegation_id'])
-            ->and($rows[$missing]['delegation_valid'])->toBeFalse();
-    } else {
-        expect($rows[$missing]['delegation_id'])->toBe($rows[$reported]['delegation_id']);
-    }
+    expect($rows[$missing]['delegation_id'])->toBe($rows[$reported]['delegation_id'])
+        ->and($rows[$missing]['delegation_valid'])->toBeTrue();
 })->with([
     ['example.com,www.example.com', true, 'example.com', 'www.example.com'],
     ['*.example.com,example.com', false, '*.example.com', 'example.com'],
 ]);
+
+test('多级 www 使用完整委托域，通配符与父域共用委托并保留独立挑战', function () {
+    $user = $this->createTestUser();
+    $rows = $this->service->completeValidation(
+        $user->id, 'api.example.com,www.api.example.com,*.api.example.com', [
+            ['domain' => 'api.example.com', 'host' => '_dnsauth.api', 'value' => 'ParentToken'],
+            ['domain' => 'www.api.example.com', 'host' => '_dnsauth.www.api', 'value' => 'WwwToken'],
+            ['domain' => '*.api.example.com', 'host' => '_dnsauth.api', 'value' => 'WildcardToken'],
+        ], ['ca' => 'digicert', 'method' => 'txt', 'is_delegate' => true], false,
+    );
+    expect($rows[1]['delegation_id'])->not->toBe($rows[0]['delegation_id'])
+        ->and($rows[2]['delegation_id'])->toBe($rows[0]['delegation_id'])
+        ->and(array_column($rows, 'host'))->toBe(['_dnsauth.api', '_dnsauth.www.api', '_dnsauth.api'])
+        ->and(array_column($rows, 'value'))->toBe(['ParentToken', 'WwwToken', 'WildcardToken']);
+});
+
+test('多级 www 缺少挑战时不能沿用父域的 TXT 值', function () {
+    $user = $this->createTestUser();
+    $rows = $this->service->completeValidation(
+        $user->id, 'b.example.com,www.b.example.com',
+        [['domain' => 'b.example.com', 'host' => '_certum.b', 'value' => 'ParentToken']],
+        ['ca' => 'certum', 'method' => 'txt', 'is_delegate' => true], false,
+    );
+    expect($rows[1])->not->toHaveKey('value')
+        ->and($rows[1]['delegation_zone'])->toBe('www.b.example.com');
+});
+
+test('独立补齐委托时唯一通配符别名不会再回落根域', function () {
+    $user = $this->createTestUser();
+    $rows = $this->service->completeValidation(
+        $user->id, '*.www.example.com',
+        [['domain' => 'www.example.com', 'host' => '_dnsauth.www', 'value' => 'WildcardToken']],
+        ['ca' => 'digicert', 'method' => 'txt', 'is_delegate' => true], true,
+    );
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0])->toMatchArray([
+            'domain' => '*.www.example.com', 'delegation_zone' => 'www.example.com',
+            'host' => '_dnsauth.www', 'value' => 'WildcardToken',
+        ]);
+});

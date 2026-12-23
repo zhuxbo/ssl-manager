@@ -226,6 +226,10 @@ class AutoDcvTxtService
         $hasChanges = false;
         $error = null;
 
+        $byDomain = [];
+        foreach ($validation as $row) {
+            $byDomain[DnsHost::normalize($row['domain'] ?? '')] = $row;
+        }
         foreach (CnameDelegationService::filterValidationForOrder(
             $validation, $cert->alternative_names ?? '', $ca, $singleDomain,
         ) as $index => $item) {
@@ -274,9 +278,9 @@ class AutoDcvTxtService
 
             $requiredZone = CnameDelegationService::resolveZone($domain, $ca, $singleDomain);
             $requiredPrefix = CnameDelegationService::getDelegationPrefixForCa($ca);
-            $exactSan = CnameDelegationService::resolveZone($domain, $ca);
-            // 历史非 Certum 单域记录可能仍使用 SAN 展开前缀。
-            if ($prefix !== $requiredPrefix || ($zone !== $requiredZone && ! ($singleDomain && $ca !== 'certum' && $zone === $exactSan))) {
+            $exactSan = DomainUtil::convertToUnicode(DnsHost::normalize(preg_replace('/^\*\./', '', trim($domain))));
+            // 历史 www 记录可能仍使用 SAN 展开前缀。
+            if ($prefix !== $requiredPrefix || ($zone !== $requiredZone && $zone !== $exactSan)) {
                 $error = '验证主机与委托域不匹配';
 
                 continue;
@@ -320,11 +324,12 @@ class AutoDcvTxtService
             if ($sameBinding && ($item['auto_txt_written'] ?? false) === true) {
                 continue;
             }
-            $target = $item['delegation_target'] ?? null;
+            $frozen = $sameBinding ? null : CnameDelegationService::frozenZoneTarget($delegation, $byDomain);
+            $target = $frozen ?? $item['delegation_target'] ?? null;
             $writeProxyDomain = is_string($target) && $target !== ''
                 ? $this->delegationService->proxyDomainFromTarget($delegation, $target)
                 : $delegation->proxy_domain;
-            if (! $sameBinding && $previousId && $writeProxyDomain === null) {
+            if (! $sameBinding && $previousId && $frozen === null && $writeProxyDomain === null) {
                 $writeProxyDomain = $delegation->proxy_domain;
             }
             if ($writeProxyDomain === null) {

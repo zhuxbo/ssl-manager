@@ -57,11 +57,11 @@ trait OrderController
     }
 
     /**
-     * 发送重新激活邮件（仅 Certum 代码签名/文档签名，10 分钟内限一次）
+     * 申请重发 SimplySign 激活邮件，受理后 30 分钟内发送。
      */
     public function regainAccess(int $id): void
     {
-        $this->action->regainAccess($id);
+        $this->action->regainAccess($id, forWeb: true);
     }
 
     /**

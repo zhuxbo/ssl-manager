@@ -300,7 +300,7 @@ paths:
     post:
       tags: [订单操作]
       summary: 重发激活邮件
-      description: 仅支持 Certum 代码签名与文档签名已签发订单，向对应 SimplySign 账号重发重新激活邮件。同一订单 10 分钟内限一次。
+      description: 仅支持已签发的 Certum 代码签名和文档签名证书。code=1 表示重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送至注册邮箱。请勿重复申请。同一订单在本系统内 10 分钟内只能提交一次。
       requestBody:
         required: true
         content:

@@ -69,26 +69,30 @@ compat-snapshot 失败处理：
 
 #### 3.1 发布前：合并 dev 领先的提交到 main
 
-日常 `finish-check` 快检不产生发布签字。合入 main 前，对本次聚合 diff 按 `skills/finish-check.md` 完成完整检查和独立审核，将真实 `REVIEW_PASS:` 写入 PR body（或已授权的 commit body），满足 PR→main 门禁。发布所需检查不能以此前某个小改的快检替代。
+日常 `finish-check` 快检不产生发布签字。合入 main 前，对本次聚合 diff 按 `skills/finish-check.md` 完成完整检查和独立审核，将真实 `REVIEW_PASS:` 写入 PR body，满足 PR→main 门禁。发布所需检查不能以此前某个小改的快检替代。
 
-确认当前在 dev 分支且工作区干净，然后通过 PR 合并：
+主仓库为 Gitea `origin`，使用已登录并能识别该远端的 `tea`（需支持 `api -i -R origin` 和 `release assets create`）。配置 `GITHUB_MAIN_PUSH_URL` 时另需 `gh` 已登录 github.com，可读 Actions、创建与合并 PR，并有 Git 快进推送 GitHub `dev` 的权限。使用 Git 2.38+ 的 `merge-tree --write-tree` 预检合并结果。先核对目标仓库和权限，不在配置、日志或 PR 中写凭据。
 
-```
-# 1. 推送 dev 最新提交
+确认当前在 dev、工作区干净。使用本次聚合复审通过的报告，签字必须独立成行写入 Gitea PR 正文，供后续镜像 PR 复用。不要把内部报告全文公开。
+
+```bash
+# VERSION 为已确认的版本号，REVIEW_REPORT 为本轮实际复审报告路径
 git push origin dev
-
-# 2. 创建 PR (dev → main)
-gh pr create --base main --head dev --title "release: v<版本号>" --body "release v<版本号>"
-
-# 3. 等待 CI / 审核通过后合并（squash 或 merge 由仓库策略决定）
-gh pr merge --merge   # 或 --squash，按项目惯例
-
-# 4. 切到 main 拉取最新
-git checkout main
-git pull origin main
+signature=$(grep '^REVIEW_PASS: .*[^[:space:]]' "$REVIEW_REPORT") || exit 1
+tea pulls create -R origin --base main --head dev --title "release: 发布 v$VERSION" --description "$signature"
 ```
 
-如果 dev 没有领先 main 的提交，跳过 PR，直接 `git checkout main && git pull`。
+已有同一候选的 PR 时复用并检查签字。按 PR 编号与候选 SHA 核对 Gitea 的 PR 检查（CI、Security Check、REVIEW_PASS Gate），等适用任务全部成功，分支条件跳过项单列。合并前复核 dev 仍是审核提交，使用 Gitea 原生合并接口锁定 head，合并后核验合并结果和源码树。
+
+```bash
+tea api -R origin -X POST -f do=merge -f head_commit_id="$(git rev-parse HEAD)" "repos/{owner}/{repo}/pulls/$PR_NUMBER/merge"
+git checkout main
+git pull --ff-only origin main
+```
+
+`tea api` 可能在 HTTP 错误时退出 0。使用 `tea api -R origin "repos/{owner}/{repo}/pulls/$PR_NUMBER"` 确认 merged、merge_commit_sha、head.sha 与预期一致。dev 没有领先提交时跳过创建和合并，直接同步 main。开启 GitHub 镜像且尚未同步时，当前 main 必须能关联有上述签字的已合并 dev → main PR。
+
+按当前 main SHA、push 事件和 main 分支核对 Gitea Actions 的 CI、Security Check，包含 main 专属检查。可与 §3.2 并行等待，两者全部通过再执行 §3.3。不要用同 SHA 的其他分支或标签工作流代替。
 
 #### 3.2 当前 main 完整 mutation 强制门禁
 
@@ -127,7 +131,18 @@ bash build/release.sh <版本号>
 - main/dev 的远程目录和 `releases.json` 记录分别只保留最新 `KEEP_VERSIONS` 条（默认各 5 条）
 - 每台目标服务器上传后必须通过远程文件/哈希/latest 链接校验和公网全量下载哈希校验，任一失败则发布失败
 
-发布站验收通过后，脚本按 `build/release.conf` 的 `GITHUB_MAIN_PUSH_URL` 将本次正式版提交快进推送到 GitHub `main`。推送范围仅包含 `refs/heads/main`，版本 tag 和 `latest` 仍由脚本推送到 `origin`。如果 GitHub 拒绝推送，脚本会报告发布站已通过验收及待同步的提交，并以失败状态退出。
+脚本在移动标签前预检 Gitea 权限和已配置的 GitHub 同步条件。发布站验收还会将每个公网包与本地包逐一对比。验收通过后自动完成以下操作。
+
+1. 核对 `origin/main`、版本标签、`latest` 指向当前提交。通过 `tea` 发布 Gitea 版本页的 full、upgrade、script 和 `checksums.txt`，更新 latest 页的 full、script，下载回读并校验 SHA256。新页先建草稿，已有页只替换内容变化的附件。Gitea 跳过 GitHub 专用的 Release job，无需重跑标签工作流。
+2. 若配置了 `GITHUB_MAIN_PUSH_URL`，只向 GitHub `dev` 快进推送发布提交，使用原 Gitea PR 审核签字创建或复用匹配的 dev → main PR。等待该 PR 的 CI、Security Check 和 REVIEW_PASS Gate 全部成功，复核双方提交，按固定 head 合并。禁止强推 GitHub 或放宽分支保护。GitHub 不接收发布标签。
+3. 验证 GitHub main 是发布提交或其直接合并结果，源码树相同，main push 的 CI 和 Security Check 成功。每次等待上限 90 分钟。记录两端 PR、发布页、提交和检查结果。GitHub 合并提交 SHA 可以不同。
+
+若发布站已通过但后续同步失败，保留原 main 和 `build/temp/packages`。查明原因，只有确认运行器失联等基础设施故障才重试对应失败任务。修复后执行 `bash build/release.sh --sync-only <版本号>`，原来指定单站时沿用 `--server`。它重新验证 mutation 证据、发布站、标签与本地包，不移动标签、不构建、不重新上传发布站。已完成的阶段按远端实际状态复核，未全部通过不得报告完成。只读复核可在仓库根目录执行：
+
+```bash
+source build/release.conf
+python3 build/scripts/release_sync.py verify "$VERSION" "$(git rev-parse HEAD)" --github "${GITHUB_MAIN_PUSH_URL:-}"
+```
 
 #### 3.4 发布后：同步分支 + 切回 dev
 
