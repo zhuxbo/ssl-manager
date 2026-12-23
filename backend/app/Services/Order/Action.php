@@ -1189,9 +1189,9 @@ class Action
     }
 
     /**
-     * 发送 SimplySign 重新激活邮件（仅限 Certum 代码签名和文档签名，10 分钟内限一次）
+     * 申请重发 SimplySign 激活邮件，本地限制同一订单 10 分钟内提交一次。
      */
-    public function regainAccess(int $orderId): void
+    public function regainAccess(int $orderId, bool $forWeb = false): void
     {
         $order = FindUtil::Order($orderId);
         $product = FindUtil::Product($order->product_id);
@@ -1199,15 +1199,15 @@ class Action
 
         if (strtolower($product->ca) !== 'certum'
             || ! in_array($product->product_type, [Product::TYPE_CODESIGN, Product::TYPE_DOCSIGN], true)) {
-            $this->error('此订单不支持发送重新激活邮件');
+            $this->error('此订单不支持重发 SimplySign 激活邮件');
         }
 
-        $cert->status !== 'active' && $this->error('仅已签发状态的订单支持发送重新激活邮件');
+        $cert->status !== 'active' && $this->error('仅已签发的证书可以申请重发 SimplySign 激活邮件');
         empty($cert->api_id) && $this->error('订单尚未提交，无法执行此操作');
 
         $cacheKey = 'regainAccess_'.md5(json_encode([$orderId]));
         $later = $this->checkDuplicate('regainAccess', [$orderId], 600);
-        $later && $this->error("10 分钟内仅可发送一次重新激活邮件，请在 $later 秒后再试");
+        $later && $this->error('请勿重复申请。若申请已受理，SimplySign 激活邮件将在 30 分钟内发送。');
 
         try {
             $result = $this->api->regainAccess($orderId);
@@ -1217,13 +1217,17 @@ class Action
         }
 
         if (($result['code'] ?? 0) !== 1) {
-            // 明确失败才释放冷却；结果未知（超时/连接异常/5xx）时上游可能已发信，保留 10 分钟限制。
+            // 明确失败才释放冷却；结果未知（超时/连接异常/5xx）时上游可能已受理，保留 10 分钟限制。
             empty($result['delivery_unknown']) && Cache::store('runtime')->forget($cacheKey);
             $errors = config('app.debug') ? ($result['errors'] ?? null) : null;
-            $this->error($result['msg'] ?? '重新激活邮件发送失败', $errors);
+            // V2 保留原错误文案，下游 Manager SDK 据此识别受理结果未知并保留冷却。
+            $message = $forWeb && ! empty($result['delivery_unknown'])
+                ? '暂时无法确认重发申请是否已受理，请先查收邮件，勿重复申请。'
+                : ($result['msg'] ?? '重发申请提交失败，请稍后再试。');
+            $this->error($message, $errors);
         }
 
-        $this->success();
+        $this->response('重发申请已受理，SimplySign 激活邮件将在 30 分钟内发送，请留意注册邮箱。', code: 1);
     }
 
     /**
@@ -1258,18 +1262,21 @@ class Action
             return $previous;
         }
 
-        $singleDomain = (int) $order->product->total_max === 1;
         $ca = $dcv['ca'] ?? $order->product->ca;
+        if ($domains && in_array(strtolower($dcv['method'] ?? $upstream[0]['method'] ?? ''), ['txt', 'cname'], true)) {
+            $upstream = DnsHost::restoreWildcardSan($upstream, $domains);
+            $previous = DnsHost::restoreWildcardSan($previous ?? [], $domains);
+        }
         $delegated = ! empty($dcv['is_delegate']) && strtolower($dcv['method'] ?? '') === 'txt' && $domains;
         if ($delegated) {
             $dcv['ca'] = $ca;
             // 在合并前提供本地所需主机，首次返回的赠送域也能绑定；实际主机变更仍由 mergeValidation 解绑。
-            $zones = CnameDelegationService::requiredZones($domains, $ca, $singleDomain);
+            $zones = CnameDelegationService::requiredZones($domains, $ca);
             $previous ??= [];
             $known = array_map(fn ($row) => DnsHost::normalize($row['domain'] ?? ''), $previous);
             foreach ($upstream as $row) {
                 $domain = $row['domain'] ?? '';
-                $zone = CnameDelegationService::resolveZone($domain, $ca, $singleDomain);
+                $zone = CnameDelegationService::resolveZone($domain, $ca);
                 if (! in_array(DnsHost::normalize($domain), $known, true) && in_array($zone, $zones, true)) {
                     $owner = CnameDelegationService::getDelegationPrefixForCa($ca).'.'.$zone;
                     $previous[] = ['domain' => $domain, 'method' => 'txt', 'host' => DnsHost::normalize($owner).'.'];
@@ -1278,9 +1285,12 @@ class Action
         }
 
         $validation = $this->mergeValidation(
-            $upstream, $previous ?? [], $apiDcv, $previousDcv, $singleDomain, $ca,
+            $upstream, $previous ?? [], $apiDcv, $previousDcv, ca: $ca,
         );
-        if (! $delegated || ($validation && ! collect($validation)->contains(fn ($row) => strtolower($row['method'] ?? '') === 'txt' && ($row['is_delegate'] ?? null) !== false))) {
+        if (! $delegated) {
+            return $this->normalizeDirectDnsHosts($validation, $dcv, $ca);
+        }
+        if ($validation && ! collect($validation)->contains(fn ($row) => strtolower($row['method'] ?? '') === 'txt' && ($row['is_delegate'] ?? null) !== false)) {
             return $validation;
         }
 
@@ -1290,7 +1300,6 @@ class Action
                 $domains,
                 $validation,
                 $dcv,
-                $singleDomain,
                 previous: $previous ?? [],
                 inheritRootProxyDomain: in_array($order->latestCert->channel, ['auto', 'deploy'], true),
             );
@@ -1302,6 +1311,25 @@ class Action
 
             return $validation;
         }
+    }
+
+    /** 上游可能仍返回含子域的相对主机或 FQDN，入库及 API 响应使用同一验证主机。 */
+    private function normalizeDirectDnsHosts(array $validation, ?array $dcv, string $ca): array
+    {
+        foreach ($validation as &$item) {
+            $method = strtolower($item['method'] ?? $dcv['method'] ?? '');
+            $domain = $item['domain'] ?? '';
+            if (! in_array($method, ['txt', 'cname'], true) || empty($item['host']) || $domain === '') {
+                continue;
+            }
+            $owner = DnsHost::validationOwner($item['host'], $domain, $ca, false, $method);
+            if ($owner !== '' && $owner !== DnsHost::owner($item['host'], $domain)) {
+                $item['host'] = DnsHost::relative($owner, $domain);
+            }
+        }
+        unset($item);
+
+        return $validation;
     }
 
     /**
@@ -1331,8 +1359,7 @@ class Action
                 $cert->alternative_names,
                 $order->user_id,
                 true,
-                (int) $order->product->total_max === 1,
-                $order->product->ca,
+                ca: $order->product->ca,
             );
         } elseif ($cert->status === 'processing') {
             $newDcv = $this->generateDcv(
@@ -1350,8 +1377,7 @@ class Action
                 $cert->alternative_names,
                 $order->user_id,
                 true,
-                (int) $order->product->total_max === 1,
-                $order->product->ca,
+                ca: $order->product->ca,
             ) ?? [];
             $cert->validation = $this->orderValidation(
                 $order, $result['data']['validation'] ?? null, $localValidation, $apiDcv,
@@ -1375,7 +1401,9 @@ class Action
         // $result 仅在 processing 分支赋值，其他分支由 ?? 兜底
         $this->success([
             'dcv' => $result['data']['dcv'] ?? $cert->dcv,
-            'validation' => $method === 'delegation' ? $cert->validation : ($result['data']['validation'] ?? $cert->validation),
+            'validation' => $method !== 'delegation' && isset($result['data']['validation'])
+                ? $this->normalizeDirectDnsHosts($result['data']['validation'], $cert->dcv, $order->product->ca)
+                : $cert->validation,
         ]);
     }
 

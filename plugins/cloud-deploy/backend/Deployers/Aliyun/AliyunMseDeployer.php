@@ -52,10 +52,7 @@ class AliyunMseDeployer extends AbstractDeployer implements ReceivesRemoteCertif
 
     public function certUploader(array $config = []): ?CertUploaderInterface
     {
-        $region = trim((string) ($config['region'] ?? ''));
-        $casRegion = $region !== '' && ! str_starts_with($region, 'cn-') ? 'ap-southeast-1' : '';
-
-        return new AliyunCasUploader(fn (array $credentials): object => $this->makeClient('cas', $credentials), $casRegion);
+        return new AliyunCasUploader(fn (array $credentials): object => $this->makeClient('cas', $credentials), $this->casRegion($config));
     }
 
     public function bind(string|array $certRef, array $credentials, array $config): void

@@ -56,9 +56,7 @@ class AliyunCdnDeployer extends AbstractDeployer implements ReceivesRemoteCertif
 
     public function certUploader(array $config = []): ?CertUploaderInterface
     {
-        $region = (string) ($config['region'] ?? '');
-
-        return new AliyunCasUploader(fn (array $credentials): object => $this->makeClient('cas', $credentials), $region);
+        return new AliyunCasUploader(fn (array $credentials): object => $this->makeClient('cas', $credentials), $this->casRegion($config));
     }
 
     /**
@@ -130,11 +128,8 @@ class AliyunCdnDeployer extends AbstractDeployer implements ReceivesRemoteCertif
 
     protected function makeClient(string $kind, array $credentials): object
     {
-        $region = (string) ($credentials['region'] ?? '');
-        $casEndpoint = $region === '' || $region === 'cn-hangzhou' ? 'cas.aliyuncs.com' : "cas.$region.aliyuncs.com";
-
         return match ($kind) {
-            'cas' => new Cas($this->aliyunConfig($credentials, $casEndpoint)),
+            'cas' => new Cas($this->aliyunConfig($credentials, $this->casEndpoint($credentials))),
             'cdn' => new Cdn($this->aliyunConfig($credentials, 'cdn.aliyuncs.com')),
         };
     }

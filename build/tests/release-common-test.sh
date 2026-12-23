@@ -66,7 +66,15 @@ generate_release_verify_script \
     "dev/v$TARGET_VERSION" "$LATEST_DIR" 5 | python3 >/dev/null
 
 generate_public_release_verify_script \
-    "file://$RELEASE_DIR" "$TARGET_VERSION" dev 5 | python3 >/dev/null
+    "file://$RELEASE_DIR" "$TARGET_VERSION" dev 5 | python3 - "$TARGET_DIR" >/dev/null
+
+cp -R "$TARGET_DIR" "$TEST_TMP/packages"
+printf 'different' >"$TEST_TMP/packages/ssl-manager-script-$TARGET_VERSION.zip"
+if generate_public_release_verify_script \
+    "file://$RELEASE_DIR" "$TARGET_VERSION" dev 5 | python3 - "$TEST_TMP/packages" >/dev/null 2>&1; then
+    echo "未拒绝与公网发布内容不一致的本地包" >&2
+    exit 1
+fi
 
 printf 'tampered\n' >>"$TARGET_DIR/ssl-manager-full-$TARGET_VERSION.zip"
 if generate_release_verify_script \

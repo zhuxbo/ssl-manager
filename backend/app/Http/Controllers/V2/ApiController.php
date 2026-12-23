@@ -622,7 +622,7 @@ class ApiController extends Controller
     }
 
     /**
-     * 发送重新激活邮件（仅支持 Certum 代码签名与文档签名，10 分钟内限一次）
+     * 申请重发 SimplySign 激活邮件，受理后 30 分钟内发送。
      */
     public function regainAccess(): void
     {

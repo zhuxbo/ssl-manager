@@ -24,7 +24,7 @@ build/
 
 1. 提交代码并推送
 2. 构建并发布到远程服务器：`./build/release.sh <版本号>`
-   - 正式版在 main 分支发布时自动向 `origin` 推送版本 tag 和 `latest`。配置 `GITHUB_MAIN_PUSH_URL` 后，发布站验收通过时会同步 GitHub `main` 分支
+   - 正式版在 main 分支发布时自动向 `origin` 推送版本 tag 和 `latest`。发布站验收通过后通过 `tea` 发布 Gitea 版本附件和 latest 附件，逐个下载核对 SHA256。配置 `GITHUB_MAIN_PUSH_URL` 时再通过 GitHub `dev` → `main` PR 同步源码
    - 测试版无需 tag
 
 ## 构建命令
@@ -99,14 +99,18 @@ build/
 
 ### GitHub Actions
 
-| Workflow      | 触发条件      | 功能                            |
-| ------------- | ------------- | ------------------------------- |
-| `release.yml` | 推送 `v*` tag | 构建、打包、创建 GitHub Release |
-| `ci.yml`      | PR/push       | 代码检查、构建测试              |
+| Workflow      | 触发条件             | 功能                            |
+| ------------- | -------------------- | ------------------------------- |
+| `release.yml` | GitHub 推送 `v*` tag | 构建、打包、创建 GitHub Release |
+| `ci.yml`      | PR/push              | 代码检查、构建测试              |
 
 GitHub Release 仅用于代码存档，实际部署使用自建 release 服务。
 
 ## 发布
+
+正式版需要 Git 2.38+、Python 3 和已登录 Gitea 的 `tea`（支持 `api -i` 和 `release assets create`，通过 `origin` 定位仓库）。配置 GitHub 镜像时还需要已登录的 `gh`，Gitea 合入 PR 正文须包含独立审核的 `REVIEW_PASS:` 签字。脚本等待 GitHub PR 检查成功后合并，再核对 main 源码树和检查结果。详情见 [正式发布流程](../skills/remote-release.md)。
+
+发布站已验收、后续同步中断时，保留原提交和本地包，排除故障后使用 `bash build/release.sh --sync-only <版本号>` 重新验收并继续同步，不重打标签或重新部署。
 
 ### 服务器设置
 
@@ -153,7 +157,7 @@ SERVERS=(
 SSH_USER="release"
 SSH_KEY="~/.ssh/release"
 KEEP_VERSIONS=5
-# 正式版发布后同步 GitHub main，需具备目标仓库的分支推送权限
+# 可选 GitHub 镜像，需要 GitHub dev 快进推送、PR 创建和合并权限以及 Actions 读取权限
 GITHUB_MAIN_PUSH_URL="git@github.com:zhuxbo/ssl-manager.git"
 ```
 

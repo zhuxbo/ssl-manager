@@ -109,7 +109,7 @@ test('批量创建委托', function () {
     // 控制器按 ca 选择：resolveZone 派生每个 zone、createOrGet 收 prefix
     $mockService->shouldReceive('createOrGet')
         ->once()
-        ->with($user->id, 'www.example.com', '_dnsauth')
+        ->with($user->id, 'example.com', '_dnsauth')
         ->andReturn($delegation);
     $mockService->shouldReceive('createOrGet')
         ->once()

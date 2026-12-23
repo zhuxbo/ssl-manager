@@ -10,6 +10,7 @@ use AlibabaCloud\SDK\Vod\V20170321\Models\SetVodDomainSSLCertificateResponse;
 use AlibabaCloud\SDK\Vod\V20170321\Vod;
 use AlibabaCloud\Tea\Exception\TeaError;
 use Plugins\CloudDeploy\Deployers\Aliyun\AliyunVodDeployer;
+use Plugins\CloudDeploy\Support\OutboundDestinationPolicy;
 use Tests\TestCase;
 
 uses(TestCase::class);
@@ -39,10 +40,56 @@ test('阿里云 VOD 走证书服务（CAS）', function () {
     expect($deployer->usesRemoteCertStore())->toBeTrue();
     expect($deployer->certUploader())->not->toBeNull();
     expect($deployer->certUploader()->storeKind())->toBe('cas');
+    expect($deployer->certUploader(['region' => 'cn-shanghai'])->storeKind())->toBe('cas');
+    expect($deployer->certUploader(['region' => 'eu-central-1'])->storeKind())->toBe('cas:ap-southeast-1');
     expect($deployer->provider())->toBe('aliyun');
     expect($deployer->product())->toBe('vod');
     expect(array_column($deployer->configSchema(), 'key'))->toContain('region')->toContain('domain_match_pattern')->toContain('domain');
 });
+
+test('VOD 地域 cn-shanghai 路由：CAS 走中国站 cas.aliyuncs.com，VOD 走 vod.cn-shanghai.aliyuncs.com', function () {
+    $seenRegions = [];
+    $cas = Mockery::mock(Cas::class);
+    $cas->shouldReceive('getUserCertificateDetail')->once()->andReturn(vodCasDetailResponse('clouddeploy_sh'));
+    $vod = Mockery::mock(Vod::class);
+    $vod->shouldReceive('setVodDomainSSLCertificate')->once()->andReturn(new SetVodDomainSSLCertificateResponse);
+
+    $deployer = aliyunVodDeployerWith(function (string $kind, array $credentials) use (&$seenRegions, $cas, $vod) {
+        $seenRegions[$kind] = $credentials['region'] ?? null;
+
+        return $kind === 'cas' ? $cas : $vod;
+    });
+
+    $deployer->bind('555-cn-hangzhou', ['access_key_id' => 'AK', 'access_key_secret' => 'SK'], [
+        'region' => 'cn-shanghai',
+        'domain' => 'video.example.com',
+    ]);
+
+    expect($seenRegions)->toBe(['cas' => '', 'vod' => 'cn-shanghai']);
+});
+
+test('VOD 真实 client 接入点：CAS 按国内/国际站路由，VOD 空值或 cn-hangzhou 回落上海', function (string $kind, string $region, string $expectedEndpoint) {
+    app()->instance(OutboundDestinationPolicy::class, new OutboundDestinationPolicy(fn () => ['93.184.216.34'], []));
+    $deployer = new AliyunVodDeployer;
+    $method = new ReflectionMethod($deployer, 'makeClient');
+    $client = $method->invoke($deployer, $kind, [
+        'access_key_id' => 'AK',
+        'access_key_secret' => 'SK',
+        'region' => $region,
+    ]);
+    $endpointProp = new ReflectionProperty($client, '_endpoint');
+
+    expect($endpointProp->getValue($client))->toBe($expectedEndpoint);
+})->with([
+    ['cas', '', 'cas.aliyuncs.com'],
+    ['cas', 'cn-shanghai', 'cas.aliyuncs.com'],
+    ['cas', 'ap-southeast-1', 'cas.ap-southeast-1.aliyuncs.com'],
+    ['cas', 'eu-central-1', 'cas.ap-southeast-1.aliyuncs.com'],
+    ['vod', '', 'vod.cn-shanghai.aliyuncs.com'],
+    ['vod', 'cn-hangzhou', 'vod.cn-shanghai.aliyuncs.com'],
+    ['vod', 'cn-shanghai', 'vod.cn-shanghai.aliyuncs.com'],
+    ['vod', 'ap-southeast-1', 'vod.ap-southeast-1.aliyuncs.com'],
+]);
 
 test('bind wildcard：DescribeVodUserDomains 在线分页后批量设置证书', function () {
     $cas = Mockery::mock(Cas::class);

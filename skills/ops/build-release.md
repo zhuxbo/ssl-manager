@@ -27,6 +27,7 @@ build/
 1. 提交代码并推送
 2. 构建并发布到远程服务器：`./build/release.sh <版本号>`
    - 正式版先按 `skills/remote-release.md` 在当前 main fingerprint 完成全部 6 个精确 mutation 分片的加权汇总；可复用有效分片缓存，但 `release.sh` 只接受当前 fingerprint 的汇总 gate 证据，验证后才创建/更新 tag 并 push
+   - 正式版经发布站验收后，使用 tea 发布并回读 Gitea 附件；配置 GitHub 镜像时经 dev → main PR 和 CI 同步。前置条件、失败恢复和验收见 `skills/remote-release.md`
    - 测试版无需 tag
 
 ### 首次启用请求排空锁的兼容边界
@@ -278,10 +279,10 @@ bash build/release.sh --test
 
 ### GitHub Actions
 
-| Workflow    | 触发条件     | 功能                     |
-| ----------- | ------------ | ------------------------ |
-| release.yml | 推送 v\* tag | 构建、打包、创建 Release |
-| ci.yml      | PR/push      | 代码检查、构建测试       |
+| Workflow    | 触发条件            | 功能                            |
+| ----------- | ------------------- | ------------------------------- |
+| release.yml | GitHub 推送 v\* tag | 构建、打包、创建 GitHub Release |
+| ci.yml      | PR/push             | 代码检查、构建测试              |
 
 GitHub Release 仅用于代码存档，实际部署使用自建 release 服务。
 

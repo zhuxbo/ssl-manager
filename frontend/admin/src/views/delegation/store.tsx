@@ -66,7 +66,7 @@ export const useDelegationStore = (
               lineHeight: "1.5"
             }
           },
-          "单域名证书：其他品牌 www 回落根域（填 example.com），Certum 委托 www 不回落（需分别添加 example.com 与 www.example.com）；其他子域与多域名按实际域名填写"
+          "填写证书域名。www.example.com 委托到 example.com，www.b.example.com 保留完整域名，通配符只去掉开头的 *."
         )
     },
     {
@@ -188,7 +188,7 @@ export const useDelegationStore = (
               lineHeight: "1.5"
             }
           },
-          "支持逗号、换行符分隔多个域名；单域名其他品牌 www 回落根域，Certum 委托 www 不回落（需同时填根域与 www）"
+          "多个域名用逗号或换行分隔。只有根域下第一层 www 回落根域，通配符只去掉开头的 *."
         )
     },
     {

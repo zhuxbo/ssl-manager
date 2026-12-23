@@ -19,14 +19,16 @@ description: Source API 接入 - 新增上游来源的开发指南。修改 Orde
 
 ## DNS 验证记录
 
-单域名产品取 `product.total_max == 1`。Certum 单域名可能同时返回根域和赠送的 www，SAN 条数不能用来判断产品类型。
+非 ACME 的 SSL 产品按验证方式选择主机，所有 CA、品牌、单域名和多域名产品使用同一规则。前缀仍按 CA 和挑战确定。下表以注册根域 `example.com` 为例，列出验证前缀后的域名。
 
-| 产品与方式                          | 必查主机                                                               |
-| ----------------------------------- | ---------------------------------------------------------------------- |
-| 非 Certum 单域名，TXT、CNAME 或委托 | 裸根域和直属 `www` 查注册根域对应前缀，其他子域与子域通配符查自身主机  |
-| Certum 单域名直接 TXT               | 裸根域和直属 `www` 查根域的 `_certum`，其他子域与子域通配符查自身主机  |
-| Certum 单域名包含直属 www，委托     | `_certum` 和 `_certum.www` 各自的 CNAME 及冻结目标的 TXT（不回落根域） |
-| 多域名产品，所有 CA                 | 每条 SAN 自身的验证主机，www 也逐条检查；通配符查询时去掉 `*.`         |
+| 证书域名                                          | TXT 或直接 CNAME | 委托 CNAME            |
+| ------------------------------------------------- | ---------------- | --------------------- |
+| `example.com`、`www.example.com`、`*.example.com` | `example.com`    | `example.com`         |
+| `api.example.com`                                 | `example.com`    | `api.example.com`     |
+| `a.api.example.com`                               | `example.com`    | `a.api.example.com`   |
+| `www.api.example.com`                             | `example.com`    | `www.api.example.com` |
+| `*.api.example.com`                               | `example.com`    | `api.example.com`     |
+| `*.www.example.com`                               | `example.com`    | `www.example.com`     |
 
 Gateway 的逐域 host 可能是历史裸前缀、根域相对记录或 FQDN。主机写法变化而实际查询主机相同时保留原绑定。TXT 值区分大小写，CNAME 目标按域名比较；委托 CNAME 支持最多 8 跳链路追踪且不阻塞验证，前端检测弹窗在多跳时展示解析提示。DNS 检测从 `/api/dns/query` 读取原始记录，逐项验证；订单级验证方式相同，各 SAN 的 token 仍可能不同。
 
@@ -203,7 +205,7 @@ app()->instance(\App\Services\Acme\Api\Api::class, $mockFactory);
 
 - 锁内：普通订单经 `submitByReferId` 直接携带原 `refer_id` 调用 `new/renew/reissue`（45s 预算）；正常首次提交及上游 V2 `resolveReferId()` 幂等重放仅 1 次请求，不再前置调用 `get-order-id-by-refer-id`。仅在收到 `Refer id` 冲突（`Refer id already exists`、HTTP 409、`errors.refer_id`）或结果不确定的传输/网关错误（超时、连接异常、HTTP 502/503/504）且 45s 墙钟预算尚有余量时，按剩余锁预算动态分配 `get-order-id-by-refer-id` 与 `get` 超时，保证单次持锁总墙钟时长 ≤45s（低于 session 锁等待 50s）。若单次提交满 45s 读超时或剩余预算不足未完成认领，写入 `runtime` 缓存标记 `refer_recovery_pending:{refer_id}`（TTL 24h，反查已得 `order_id` 时一并缓存）：下一轮重试在新 45s 预算内给 `get-order-id-by-refer-id` 完整 45s 上限（已缓存 `order_id` 则直接跳过反查、给 `get` 完整 45s），兼容慢速 CA 反查与读取；明确 `Refer id not found` 则清标记，剩余预算 ≥35s 时同轮继续 POST，否则交再下一轮用满 45s POST。反查命中只认领 processing/approving/active；空订单号、缺状态及终态拒绝认领；有 CSR 的请求必须与上游返回 CSR 一致（归一化换行和首尾空白）。单独 SDK new/renew/reissue/cancel 仍为 45s。
 - 锁外也设超时上限**防 FPM worker 被上游挂死永久占用**（`max_execution_time` 不计 socket 阻塞、只有 FPM `request_terminate_timeout` 能兜且部署默认未设，不可靠）：
-  - `regainAccess`（上游经 Certum 面板登录最多 3 跳 + 查询 + 提交，锁外 FPM 同步调用）→ **180s**（前端超时 190s 覆盖后端完整预算；超时/连接异常/5xx/非 JSON 响应标记 `delivery_unknown=true`，保留 10 分钟冷却防重复发信）
+  - `regainAccess`（新版 Gateway 异步受理，成功仅表示已受理，邮件将在 30 分钟内发送。兼容旧版同步上游）→ **180s**（前端超时 190s 覆盖后端完整预算；超时/连接异常/5xx/非 JSON 响应标记 `delivery_unknown=true`，保留 10 分钟冷却防重复发信）
   - `uploadDocument`（唯一调用方 `SubmitDocumentJob`(queue)，被 worker `--timeout 60` 的 SIGALRM 硬杀；单文件 ≤5MB，base64 ~6.7MB 正常网络 <10s）→ **55s**（< worker 60，让 Guzzle 自己先干净断，交给 Job 的 backoff 重试，而非被 SIGALRM 硬杀进程）
   - 其他 `sync` 的 `get`（默认 30s）/`getProducts`/`getOrders`/`revalidate`/`updateDCV` → **30s**（非耗时，仅防 hang）
 
